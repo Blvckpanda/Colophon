@@ -8,23 +8,24 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import fs from 'node:fs';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { convert } from '../src/index.js';
 import { findChromium } from '../src/browser.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const fixture = path.join(here, 'fixtures', 'ai-deck-links.html');
-const out = (n) => path.join(here, 'out', n);
 const skip = findChromium() ? false : 'Chromium not available';
 
 test('links survive the merge, outline + metadata land', { skip }, async () => {
-  const result = await convert(fixture, {
-    out: out('links.pdf'),
-    outline: true,
-    author: 'Test Author',
-    verify: false,
-  });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'colophon-doc-features-'));
   try {
+    const result = await convert(fixture, {
+      out: path.join(dir, 'links.pdf'),
+      outline: true,
+      author: 'Test Author',
+      verify: false,
+    });
     const { PDFDocument, PDFName } = await import('pdf-lib');
     const doc = await PDFDocument.load(fs.readFileSync(result.master));
     assert.equal(doc.getPageCount(), 2);
@@ -58,6 +59,6 @@ test('links survive the merge, outline + metadata land', { skip }, async () => {
     assert.equal(doc.getAuthor(), 'Test Author');
     assert.equal(doc.getTitle(), 'Links Fixture');
   } finally {
-    await fs.promises.rm(result.master, { force: true });
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

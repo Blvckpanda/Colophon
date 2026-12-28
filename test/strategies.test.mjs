@@ -7,21 +7,22 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import fs from 'node:fs';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { convert } from '../src/index.js';
 import { findChromium } from '../src/browser.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const fixture = (name) => path.join(here, 'fixtures', name);
-const out = (name) => path.join(here, 'out', name);
 const skip = findChromium() ? false : 'Chromium not available';
 
 async function convertAndClean(fixtureName, outName, options = {}) {
-  const result = await convert(fixture(fixtureName), { out: out(outName), ...options });
-  for (const f of [result.master, result.email].filter(Boolean)) {
-    await fs.promises.rm(f, { force: true });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'colophon-strategies-'));
+  try {
+    return await convert(fixture(fixtureName), { out: path.join(dir, outName), ...options });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
-  return result;
 }
 
 function assertOnePagePerSection(result) {

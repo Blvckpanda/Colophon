@@ -92,13 +92,13 @@ export function flowCss(opts = {}) {
     if (opts.pageFooter) {
       boxes.push(
         '@bottom-left { content: ' + cssString(opts.pageFooter) +
-          '; font: 9pt system-ui, sans-serif; color: #555; }'
+          '; font: 9pt system-ui, sans-serif; color: #555; font-variant-ligatures: none; }'
       );
     }
     if (opts.pageNumbers) {
       boxes.push(
         '@bottom-center { content: counter(page) " / " counter(pages); ' +
-          'font: 9pt system-ui, sans-serif; color: #555; }'
+          'font: 9pt system-ui, sans-serif; color: #555; font-variant-ligatures: none; }'
       );
     }
     rules.push('@page { ' + boxes.join(' ') + ' }');

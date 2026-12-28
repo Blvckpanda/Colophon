@@ -24,8 +24,8 @@ page holds **status, evidence, and blockers**.
 | Roadmap milestone 5 — Paged Media Acid Test | Pending | — |
 | Roadmap milestone 6 — print + e-invoice profiles | Pending | — |
 | npm first-publish bootstrap | Blocked on maintainer action | `colophon-pdf` is a new package; a package must exist before a Trusted Publisher can be configured. See [RELEASING.md](RELEASING.md) |
-| GitHub repository rename (`Tympan` → `Colophon`) | Pending maintainer action | Docs/package target `Blvckpanda/Colophon`; the repository has not been renamed yet |
-| CI at commit `cb7edf1` | **Failed** | Receipt producer assertion and tests run before Chromium install; fixes are in the working tree and awaiting a new CI run |
+| GitHub repository rename (`Tympan` → `Colophon`) | Done | Repository is live at `Blvckpanda/Colophon` |
+| CI on `main` | **Local gates passing (299/299); awaiting CI run** | Fixes for clean-checkout temp dirs (`test/out/`) and Linux footer ligature extraction (`font-variant-ligatures: none`) ready for push |
 
 ## Milestones
 
@@ -47,7 +47,7 @@ page holds **status, evidence, and blockers**.
 - [ ] `npm run docs:check` green
 - [ ] `npm run smoke` green on Chromium
 - [ ] Commit + push reviewed changes
-- [ ] Rename GitHub repo to `Blvckpanda/Colophon` (or configure publishers for the old name)
+- [x] Rename GitHub repo to `Blvckpanda/Colophon` (or configure publishers for the old name)
 - [ ] First publish of `colophon-pdf` (bootstrap path in [RELEASING.md](RELEASING.md))
 - [ ] Configure Trusted Publisher for `colophon-pdf` and complete a successful OIDC publish within 2 days
 - [ ] Deprecate old `tympan` package / update `tympan` Trusted Publisher if the repo is renamed

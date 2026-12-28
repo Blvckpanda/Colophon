@@ -12,6 +12,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import fs from 'node:fs';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { convert } from '../src/index.js';
 import { findChromium } from '../src/browser.js';
@@ -20,9 +21,10 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const fixture = path.join(here, 'fixtures', 'ai-deck-wide.html');
 
 test('detects and applies the source container max-width (wide fixture)', { skip: !findChromium() ? 'Chromium not available' : false }, async (t) => {
-  const out = path.join(here, 'out', 'wide.pdf');
-  const result = await convert(fixture, { out, verify: false });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'colophon-wide-'));
+  const out = path.join(dir, 'wide.pdf');
   try {
+    const result = await convert(fixture, { out, verify: false });
     // What the document asked for is still detected and reported…
     assert.equal(result.contentWidthRequested, 1100);
     // …but the layout is capped at the sheet's text column, so nothing scales.
@@ -33,8 +35,6 @@ test('detects and applies the source container max-width (wide fixture)', { skip
       assert.equal(p.widthScale, 1, `page ${p.index} must not be width-scaled`);
     }
   } finally {
-    for (const f of [result.master, result.email].filter(Boolean)) {
-      await fs.promises.rm(f, { force: true });
-    }
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
