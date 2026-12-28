@@ -100,7 +100,7 @@ test('overflowReasons: section and flow reasons name the section and the budget'
   assert.deepEqual(section.map((r) => r.sectionId), ['two', 'three']);
   assert.equal(section[0].page, 3);
   assert.equal(section[0].reason, 'one-page-per-section');
-  assert.match(section[0].detail, /budget 2/);
+  assert.match(section[0].detail, /2-page budget/);
   assert.equal(section[0].floorReached, false);
 
   const analysis = { pages: [{}, {}, {}, {}] };
