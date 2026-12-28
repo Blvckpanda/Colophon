@@ -147,6 +147,32 @@ test('minify: Gen>0 strays keep their number and their generation', () => {
   assert.ok(pdf.toString('latin1').endsWith('%%EOF\n'));
 });
 
+test('minify: preserves XMP Metadata streams uncompressed and headers >= 1.5', () => {
+  const xmp = '<x:xmpmeta><rdf:RDF><pdfaid:part>4</pdfaid:part></rdf:RDF></x:xmpmeta>';
+  const bufFor = (header) =>
+    Buffer.from([
+      `${header}\n`,
+      `1 0 obj<</Type/Metadata/Subtype/XML/Length ${xmp.length}>>stream\n`,
+      xmp,
+      '\nendstream endobj\n',
+      '2 0 obj<</Type/Catalog/Metadata 1 0 R>>endobj\n',
+      'xref\n0 3\ntrailer<</Size 3/Root 2 0 R>>\n%%EOF',
+    ].join(''), 'latin1');
+
+  for (const [inputVer, expectedVer] of [
+    ['%PDF-1.4', '%PDF-1.5'],
+    ['%PDF-1.6', '%PDF-1.6'],
+    ['%PDF-1.7', '%PDF-1.7'],
+    ['%PDF-2.0', '%PDF-2.0'],
+  ]) {
+    const { pdf, stats } = minifyPdf(bufFor(inputVer));
+    const s = pdf.toString('latin1');
+    assert.ok(s.startsWith(`${expectedVer}\n`), `${inputVer} -> ${expectedVer}`);
+    assert.ok(s.includes('<pdfaid:part>4</pdfaid:part>'), `${inputVer}: XMP packet stays uncompressed`);
+    assert.equal(stats.streamsRecompressed, 0, `${inputVer}: Metadata stream is not deflated`);
+  }
+});
+
 test('minify: an ObjStm full of dicts reads back with every object intact', () => {
   // Force more than one batch: 40 tiny dictionaries split into two
   // object streams at OBJSTM_MAX_OBJECTS, proving the batch loop and

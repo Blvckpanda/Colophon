@@ -161,7 +161,9 @@ function serializeStream(o, src, stats) {
   // No leading \b before the slashes: in a dict body `/Length` is preceded
   // by `<` or a newline — non-word chars — so `\b\/` never matches there and
   // every stream would silently take the verbatim path.
-  if (/\/Filter\b/.test(o.dict) || !/\/Length\s+\d+\b/.test(o.dict)) {
+  // XMP metadata streams (`/Type /Metadata`) must remain uncompressed per
+  // PDF/A and PDF/X rules so readers and validators can scan them verbatim.
+  if (/\/Filter\b/.test(o.dict) || /\/Type\s*\/Metadata\b/.test(o.dict) || !/\/Length\s+\d+\b/.test(o.dict)) {
     // Already filtered, or an indirect /Length (`/Length 9 0 R`) — recompress
     // would mean rewriting another object. Copied verbatim.
     // The newline separating this object's `endobj` from the next object's
@@ -282,7 +284,11 @@ export function minifyPdf(src) {
   const put = (buf) => { parts.push(buf); at += buf.length; };
   const objStart = (num) => { offsets.set(num, at); };
 
-  const outHeader = source.headerLine === '%PDF-2.0' ? '%PDF-2.0' : '%PDF-1.5';
+  const verMatch = /^%PDF-(\d+)\.(\d+)$/.exec(source.headerLine);
+  const outHeader =
+    verMatch && (Number(verMatch[1]) > 1 || Number(verMatch[2]) >= 5)
+      ? source.headerLine
+      : '%PDF-1.5';
   put(Buffer.from(
     `${outHeader}\n${source.marker ?? '%\xe2\xe3\xcf\xd3'}\n`,
     'latin1'

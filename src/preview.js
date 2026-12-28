@@ -1,5 +1,5 @@
 /**
- * preview.js — `tympan preview`: see where the cut will fall, before converting.
+ * preview.js — `colophon preview`: see where the cut will fall, before converting.
  *
  * Printing is the only way to be CERTAIN about a page break (the printer closes
  * its loop by counting the pages Chromium actually produced). Everything else
@@ -155,6 +155,15 @@ export async function buildPreviewReport(options) {
   }
 }
 
+function escapeHtml(s) {
+  return String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 /**
  * The preview page: vanilla JS, no build step, no dependency.
  * Pure string builder so the shape is testable without a server.
@@ -162,7 +171,7 @@ export async function buildPreviewReport(options) {
  * @returns {string} HTML
  */
 export function previewPage(opts = {}) {
-  const title = opts.title || 'colophon preview';
+  const title = escapeHtml(opts.title || 'colophon preview');
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -729,7 +738,23 @@ export async function createPreviewServer(options = {}) {
   browser = await chromium.launch(launchOptions(options));
   await refresh('initial');
 
+  const allowedHosts = new Set(['127.0.0.1', 'localhost', '::1']);
+  const isLoopbackHost = (req) => {
+    const host = String(req.headers.host || '');
+    const colon = host.lastIndexOf(':');
+    let name = (colon === -1 ? host : host.slice(0, colon)).toLowerCase().trim();
+    if (name.endsWith('.')) name = name.slice(0, -1);
+    if (name.startsWith('[') && name.endsWith(']')) name = name.slice(1, -1);
+    const port = colon === -1 ? 80 : Number(host.slice(colon + 1));
+    return allowedHosts.has(name) && port === req.socket.localPort;
+  };
+
   const server = http.createServer(async (req, res) => {
+    if (!isLoopbackHost(req)) {
+      res.writeHead(403, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: 'refused: loopback Host header required' }));
+      return;
+    }
     const url = new URL(req.url, 'http://127.0.0.1');
     if (url.pathname === '/') {
       const page = previewPage({ title: `colophon preview — ${path.basename(input)}` });
@@ -772,6 +797,11 @@ export async function createPreviewServer(options = {}) {
       return;
     }
     if (url.pathname === '/refresh') {
+      if (req.method !== 'POST') {
+        res.writeHead(405, { 'content-type': 'application/json; charset=utf-8' });
+        res.end('{"error":"method not allowed; use POST"}');
+        return;
+      }
       await refresh('requested');
       res.writeHead(202, { 'content-type': 'application/json' });
       res.end('{"ok":true}');

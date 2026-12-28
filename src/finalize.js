@@ -260,7 +260,7 @@ export async function finalizePdf(inputPath, outputPath, opts = {}) {
   if (opts.pdfa4 || opts.tagged2) {
     bytes = setPdf2Header(bytes);
   } else if (printSpec) {
-    bytes = setPdfHeaderVersion(bytes, printSpec.pdfx === 'X-6' ? '2.0' : '1.7');
+    bytes = setPdfHeaderVersion(bytes, printSpec.pdfx === 'X-6' ? '2.0' : '1.6');
   } else if (einvoiceSpec) {
     bytes = setPdfHeaderVersion(bytes, '1.7');
   }

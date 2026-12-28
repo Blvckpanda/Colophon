@@ -5,6 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Colophon — HTML in. Verified PDF out.</title>
   <meta name="description" content="Colophon is a print compiler for the web: HTML/CSS in, verified PDF out. Two layout engines, contract profiles, deterministic render receipts and proof sheets.">
+  <meta property="og:title" content="Colophon — HTML in. Verified PDF out.">
+  <meta property="og:description" content="A print compiler for the web: two layout engines, 8 contract profiles, deterministic render receipts, proof sheets, capture/replay, and the Paged Media Acid Test.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://blvckpanda.github.io/Colophon/">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="Colophon — HTML in. Verified PDF out.">
+  <meta name="twitter:description" content="HTML/CSS in, verified PDF out. Deterministic render receipts, proof sheets, and fail-closed standards gates.">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23101214'/%3E%3Ctext x='6' y='24' font-family='system-ui,sans-serif' font-weight='700' font-size='22' fill='%23f4f1ea'%3Ec%3C/text%3E%3Ccircle cx='23' cy='21' r='3.5' fill='%23155e46'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -15,8 +23,8 @@
     <nav aria-label="Primary">
       <a href="#how">How it works</a>
       <a href="#proof">Proof</a>
+      <a href="https://github.com/Blvckpanda/Colophon/blob/main/docs/README.md">Docs</a>
       <a href="https://github.com/Blvckpanda/Colophon">GitHub</a>
-      <a href="https://www.npmjs.com/package/colophon-pdf">npm</a>
     </nav>
   </header>
 
@@ -29,7 +37,7 @@
         <div class="cmd"><code><span class="p">$</span> npx -y colophon-pdf brief.html --receipt brief.receipt.json --proof</code><button type="button" data-copy>Copy</button></div>
         <a class="btn ghost" href="https://github.com/Blvckpanda/Colophon">View on GitHub</a>
       </div>
-      <p class="fine">Open source, MIT. Needs Node 20+ and Chromium (<span class="mono">npx playwright install chromium</span>). npm package <span class="mono">colophon-pdf</span>; command <span class="mono">colophon</span>.</p>
+      <p class="fine">Open source, MIT. Needs Node 20+ and Chromium (<span class="mono">npx playwright install chromium</span>). 0.10.0 is pre-release: clone from <a href="https://github.com/Blvckpanda/Colophon">GitHub</a> until the first <span class="mono">colophon-pdf</span> npm publish (command: <span class="mono">colophon</span>).</p>
     </section>
 
     <section class="wrap strip" aria-label="At a glance">
@@ -55,7 +63,7 @@
       <div class="split">
         <div>
           <p class="eyebrow">The proof pair</p>
-          <h2>A receipt for CI.<br>A proof sheet for humans.</h2>
+          <h2>A receipt for CI. <br>A proof sheet for humans.</h2>
           <p>The receipt is JSON: product and engine identity, input and output hashes, profile and layout, checks, warnings, quality, and a content-derived receipt id. It is deterministic by default and written even when verification fails.</p>
           <p>The proof sheet is a one-page PDF built from the receipt. It states its own scope: these are Colophon's checks, not a third-party PDF/UA or PDF/A certificate.</p>
           <p class="links"><a href="https://github.com/Blvckpanda/Colophon/blob/main/docs/RECEIPT.md">Read the receipt spec</a> · <a href="https://github.com/Blvckpanda/Colophon/blob/main/docs/ROADMAP.md">See what is next</a></p>
@@ -86,7 +94,9 @@
   <span class="k">"status"</span>: <span class="v">"passed"</span>,
   <span class="k">"profile"</span>: <span class="v">"document"</span>,
   <span class="k">"layout"</span>: <span class="v">"flow"</span>,
-  <span class="k">"pageBudget"</span>: { <span class="k">"max"</span>: 2, <span class="k">"pages"</span>: 2, <span class="k">"ok"</span>: true },
+  <span class="k">"pageBudget"</span>: {
+    <span class="k">"max"</span>: 2, <span class="k">"pages"</span>: 2, <span class="k">"ok"</span>: true
+  },
   <span class="k">"output"</span>: {
     <span class="k">"file"</span>: <span class="v">"statement.pdf"</span>,
     <span class="k">"sha256"</span>: <span class="v">"7f3c9a1e…"</span>,
@@ -133,11 +143,11 @@
         <div><code>--profile print</code><p>PDF/X-4/X-6: GTS_PDFX output intent, bleed/trim/crop boxes, marks, spot colors, structural preflight, optional external validator.</p></div>
         <div><code>--profile einvoice</code><p>Factur-X/ZUGFeRD on PDF/A-3b: embedded CII XML, Factur-X XMP, fail-closed veraPDF 3b + Mustangproject gates.</p></div>
       </div>
-      <p class="fine">Profiles compose with presets (<span class="mono">--preset book --profile accessible</span>); explicit flags win. The PDF 1.7 claims cannot combine at the pinned validator model; the PDF 2.0 pair (<span class="mono">archive4</span> + <span class="mono">tagged2</span>) can combine when both validator runs pass. PDF/A-4/4f and PDF/UA-2 are validator-gated fail-closed; print and e-invoice run their preflight/validator gates (verification pending); PDF/A-4e is roadmap work — measured claims are in <a href="https://github.com/Blvckpanda/Colophon/blob/main/docs/STANDARDS.md">docs/STANDARDS.md</a>.</p>
+      <p class="fine">Profiles compose with presets (<span class="mono">--preset book --profile accessible</span>); explicit flags win. The PDF 1.7 claims cannot combine at the pinned validator model; the PDF 2.0 pair (<span class="mono">--profile archive4 --tagged2</span>) can combine when both validator runs pass. PDF/A-4/4f, PDF/UA-2, and e-invoice gates require local veraPDF / Mustangproject installations (fail-closed); print runs built-in preflight plus optional external <span class="mono">--pdfx-validator</span>. PDF/A-4e is roadmap work — measured claims are in <a href="https://github.com/Blvckpanda/Colophon/blob/main/docs/STANDARDS.md">docs/STANDARDS.md</a>.</p>
     </section>
 
     <section class="wrap band" id="also">
-      <p class="eyebrow">Also shipped in 0.10.0</p>
+      <p class="eyebrow">In the 0.10.0 line</p>
       <h2>Everything around the page.</h2>
       <div class="grid4">
         <div><h3>Page budgets</h3><p><span class="mono">--max-pages N</span> runs a bounded fit plan — readable shrink ladder, flow reflow, optional alternate template — records the strategy and scale in the receipt and proof sheet, and fails only if the budget still cannot be met.</p></div>
@@ -146,6 +156,7 @@
         <div><h3>Safe &amp; steady</h3><p>File and SSRF gate on by default; offline/allowlists explicit. Exact-pinned engine, fixed metadata epoch, content-derived ID, byte-identical repeats.</p></div>
       </div>
       <p class="fine" style="margin-top:22px"><strong>Capture bundle &amp; replay:</strong> <span class="mono">colophon bundle</span> writes one self-contained snapshot + asset archive + engine pins + expected hashes; <span class="mono">colophon replay</span> reproduces the PDF bytes and receipt offline, refusing tampered bundles or engine drift unless explicitly allowed. <a href="https://github.com/Blvckpanda/Colophon/blob/main/docs/BUNDLE.md">Read the bundle spec</a>.</p>
+      <p class="fine" style="margin-top:10px"><strong>Paged Media Acid Test:</strong> <span class="mono">colophon acid</span> runs a public, versioned 30-case corpus across modern CSS, paged media, international scripts, standards, security, and scale — publishing pinned-environment scorecards with honest known-gap failures and validator skips. <a href="https://github.com/Blvckpanda/Colophon/blob/main/docs/ACID.md">Read the Acid Test spec</a>.</p>
     </section>
 
     <section class="wrap band close">
@@ -163,7 +174,7 @@
   <footer>
     <div class="wrap">
       <span>colophon · MIT · Node 20+ · formerly Tympan</span>
-      <span><a href="https://github.com/Blvckpanda/Colophon">GitHub</a> · <a href="https://www.npmjs.com/package/colophon-pdf">npm</a></span>
+      <span><a href="https://github.com/Blvckpanda/Colophon">GitHub</a> · <a href="https://github.com/Blvckpanda/Colophon/releases">Releases</a></span>
     </div>
   </footer>
 

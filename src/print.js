@@ -23,9 +23,10 @@
  *     a CMYK output intent) are recorded in the result and receipt.
  *
  * The tail is applied by finalize.js only on the flow path (like the other
- * standards tails). PDF/X-4 keeps a `%PDF-1.7` header; PDF/X-6 upgrades to
- * `%PDF-2.0`. The structural preflight is always recorded; an external PDF/X
- * validator is optional (`--pdfx-validator`) and fail-closed when configured.
+ * standards tails). PDF/X-4 uses a `%PDF-1.6` header (ISO 15930-7); PDF/X-6
+ * upgrades to `%PDF-2.0` (ISO 15930-9). The structural preflight is always
+ * recorded; an external PDF/X validator is optional (`--pdfx-validator`) and
+ * fail-closed when configured.
  */
 import zlib from 'node:zlib';
 import {
@@ -38,6 +39,7 @@ import {
 } from 'pdf-lib';
 import { PRODUCER } from './brand.js';
 import { loadSrgbProfile, TAGGED_XMP_DATE } from './tagged.js';
+import { inspectFonts, stripTrailerInfo } from './pdf2.js';
 
 export const PDFX_STANDARDS = Object.freeze(['X-4', 'X-6']);
 export const PRINT_DEFAULT_PDFX = 'X-4';
@@ -202,6 +204,7 @@ export function normalizeSpotColors(list) {
   }
   const out = [];
   const names = new Set();
+  const rgbHexes = new Set();
   for (let i = 0; i < entries.length; i++) {
     let parsed;
     try {
@@ -210,7 +213,9 @@ export function normalizeSpotColors(list) {
       throw new Error(`spotColors[${i}]: ${e && e.message ? e.message : e}`);
     }
     if (names.has(parsed.name)) throw new Error(`duplicate spot color name: ${parsed.name}`);
+    if (rgbHexes.has(parsed.hex)) throw new Error(`duplicate spot color rgb: ${parsed.hex}`);
     names.add(parsed.name);
+    rgbHexes.add(parsed.hex);
     out.push(parsed);
   }
   return out;
@@ -703,7 +708,20 @@ export function applyPrintTail(doc, spec, meta = {}) {
       }
     }
 
-    // Bleed background fill (in DeviceCMYK, painted under everything).
+    // Page geometry numbers (needed before painting the bleed background).
+    const mediaW = round4(width + 2 * offset);
+    const mediaH = round4(height + 2 * offset);
+    const trimX = round4(offset);
+    const trimY = round4(offset);
+    const trimW = round4(width);
+    const trimH = round4(height);
+    const bleedX = round4(offset - spec.bleedPt);
+    const bleedY = round4(offset - spec.bleedPt);
+    const bleedW = round4(width + 2 * spec.bleedPt);
+    const bleedH = round4(height + 2 * spec.bleedPt);
+
+    // Bleed background fill (in DeviceCMYK, painted inside BleedBox only so
+    // the crop-mark margin stays white and marks remain visible on dark sheets).
     const bgRefs = [];
     if (meta.bgColor && typeof meta.bgColor === 'object') {
       const { r = 1, g = 1, b = 1 } = meta.bgColor;
@@ -712,7 +730,7 @@ export function applyPrintTail(doc, spec, meta = {}) {
       const c = max >= 1 - 1e-9 ? 0 : (1 - r - k) / max;
       const m = max >= 1 - 1e-9 ? 0 : (1 - g - k) / max;
       const y = max >= 1 - 1e-9 ? 0 : (1 - b - k) / max;
-      const stream = `${PDF_NUMBER(c)} ${PDF_NUMBER(m)} ${PDF_NUMBER(y)} ${PDF_NUMBER(k)} k\n0 0 ${PDF_NUMBER(width + 2 * offset)} ${PDF_NUMBER(height + 2 * offset)} re\nf\n`;
+      const stream = `q\n${PDF_NUMBER(c)} ${PDF_NUMBER(m)} ${PDF_NUMBER(y)} ${PDF_NUMBER(k)} k\n${PDF_NUMBER(bleedX)} ${PDF_NUMBER(bleedY)} ${PDF_NUMBER(bleedW)} ${PDF_NUMBER(bleedH)} re\nf\nQ\n`;
       bgRefs.push(addContentStream(doc, stream));
     }
 
@@ -760,21 +778,25 @@ export function applyPrintTail(doc, spec, meta = {}) {
 
     // Page boxes: MediaBox expands, TrimBox is the original sheet, BleedBox
     // is trim plus bleed on every side; CropBox mirrors MediaBox.
-    const mediaW = round4(width + 2 * offset);
-    const mediaH = round4(height + 2 * offset);
-    const trimX = round4(offset);
-    const trimY = round4(offset);
-    const trimW = round4(width);
-    const trimH = round4(height);
-    const bleedX = round4(offset - spec.bleedPt);
-    const bleedY = round4(offset - spec.bleedPt);
-    const bleedW = round4(width + 2 * spec.bleedPt);
-    const bleedH = round4(height + 2 * spec.bleedPt);
     const setBox = (name, arr) => page.node.set(PDFName.of(name), ctx.obj(arr));
     setBox('MediaBox', [0, 0, mediaW, mediaH]);
     setBox('CropBox', [0, 0, mediaW, mediaH]);
     setBox('BleedBox', [bleedX, bleedY, round4(bleedX + bleedW), round4(bleedY + bleedH)]);
     setBox('TrimBox', [trimX, trimY, round4(trimX + trimW), round4(trimY + trimH)]);
+  }
+
+  // ISO 15930-7 (PDF/X-4) expects /Trapped in /Info; ISO 15930-9 (PDF/X-6,
+  // PDF 2.0) forbids trailer /Info without catalog /PieceInfo.
+  if (spec.pdfx === 'X-6') {
+    stripTrailerInfo(doc);
+  } else if (ctx.trailerInfo && ctx.trailerInfo.Info) {
+    const infoDict =
+      ctx.trailerInfo.Info instanceof PDFRef
+        ? ctx.lookupMaybe(ctx.trailerInfo.Info, PDFDict)
+        : ctx.trailerInfo.Info instanceof PDFDict
+          ? ctx.trailerInfo.Info
+          : null;
+    if (infoDict) infoDict.set(PDFName.of('Trapped'), PDFName.of('False'));
   }
 
   // Keep the unused helper referenced for linting clarity.
@@ -784,7 +806,7 @@ export function applyPrintTail(doc, spec, meta = {}) {
     applied: true,
     standard,
     pdfx: spec.pdfx,
-    headerVersion: spec.pdfx === 'X-6' ? '2.0' : '1.7',
+    headerVersion: spec.pdfx === 'X-6' ? '2.0' : '1.6',
     bleedIn: spec.bleed,
     bleedPt: spec.bleedPt,
     cropMarks: spec.cropMarks,
@@ -853,17 +875,36 @@ function boxInside(inner, outer, eps = 0.01) {
   );
 }
 
+function resolveObjDict(ctx, value) {
+  if (value instanceof PDFDict) return value;
+  if (value instanceof PDFRawStream) return value.dict;
+  if (value instanceof PDFRef) {
+    try {
+      const looked = ctx.lookup(value);
+      if (looked instanceof PDFDict) return looked;
+      if (looked && looked.dict instanceof PDFDict) return looked.dict;
+    } catch {
+      return null;
+    }
+  }
+  if (value && value.dict instanceof PDFDict) return value.dict;
+  return null;
+}
+
 function scanTransparency(doc) {
   const ctx = doc.context;
   let alphaStates = 0;
   let softMasks = 0;
   const seen = new Set();
+  const seenResources = new Set();
   const visitResources = (resources) => {
     if (!resources) return;
+    if (seenResources.has(resources)) return;
+    seenResources.add(resources);
     const gsDict = resources.lookupMaybe(PDFName.of('ExtGState'), PDFDict);
     if (gsDict) {
       for (const [, value] of gsDict.entries()) {
-        const gs = value instanceof PDFRef ? ctx.lookupMaybe(value, PDFDict) : value instanceof PDFDict ? value : null;
+        const gs = resolveObjDict(ctx, value);
         if (!gs) continue;
         const ref = ctx.getObjectRef(gs);
         const key = ref ? String(ref) : null;
@@ -889,9 +930,14 @@ function scanTransparency(doc) {
     const xobjects = resources.lookupMaybe(PDFName.of('XObject'), PDFDict);
     if (xobjects) {
       for (const [, value] of xobjects.entries()) {
-        const xo = value instanceof PDFRef ? ctx.lookupMaybe(value, PDFDict) : value instanceof PDFDict ? value : null;
+        const xo = resolveObjDict(ctx, value);
         if (!xo) continue;
         if (xo.has(PDFName.of('SMask')) && String(xo.get(PDFName.of('SMask'))) !== '/None') softMasks++;
+        const subtype = String(xo.get(PDFName.of('Subtype')) || '').replace(/^\//, '');
+        if (subtype === 'Form') {
+          const nested = resolveObjDict(ctx, xo.get(PDFName.of('Resources')));
+          if (nested) visitResources(nested);
+        }
       }
     }
   };
@@ -975,50 +1021,23 @@ export function checkPrintStructure(doc, spec, extra = {}) {
     add('error', 'output-intent-profile', 'PDF/X output intent lacks DestOutputProfile or OutputConditionIdentifier');
   }
 
-  // Embedded fonts.
-  const unembedded = [];
-  const fontSeen = new Set();
-  for (const page of doc.getPages()) {
-    const resources = page.node.Resources ? page.node.Resources() : null;
-    if (!resources) continue;
-    const fonts = resources.lookupMaybe(PDFName.of('Font'), PDFDict);
-    if (!fonts) continue;
-    for (const [, value] of fonts.entries()) {
-      const f = value instanceof PDFRef ? ctx.lookupMaybe(value, PDFDict) : value instanceof PDFDict ? value : null;
-      if (!f) continue;
-      const ref = ctx.getObjectRef(f);
-      const key = ref ? String(ref) : null;
-      if (key) {
-        if (fontSeen.has(key)) continue;
-        fontSeen.add(key);
-      }
-      const subtype = String(f.get(PDFName.of('Subtype')) || '').replace(/^\//, '');
-      if (subtype === 'Type3') continue;
-      let embedded = false;
-      if (subtype === 'Type0') {
-        const descs = f.get(PDFName.of('DescendantFonts'));
-        const arr = descs instanceof PDFRef ? ctx.lookupMaybe(descs, PDFArray) : descs instanceof PDFArray ? descs : null;
-        if (arr && arr.size()) {
-          const df = arr.get(0) instanceof PDFRef ? ctx.lookupMaybe(arr.get(0), PDFDict) : arr.get(0);
-          const fdVal = df instanceof PDFDict ? df.get(PDFName.of('FontDescriptor')) : null;
-          const fd = fdVal instanceof PDFRef ? ctx.lookupMaybe(fdVal, PDFDict) : fdVal instanceof PDFDict ? fdVal : null;
-          embedded = !!fd && ['FontFile', 'FontFile2', 'FontFile3'].some((k) => fd.has(PDFName.of(k)));
-        }
-      } else {
-        const fdVal = f.get(PDFName.of('FontDescriptor'));
-        const fd = fdVal instanceof PDFRef ? ctx.lookupMaybe(fdVal, PDFDict) : fdVal instanceof PDFDict ? fdVal : null;
-        embedded = !!fd && ['FontFile', 'FontFile2', 'FontFile3'].some((k) => fd.has(PDFName.of(k)));
-      }
-      if (!embedded) unembedded.push(String(f.get(PDFName.of('BaseFont')) || '(unnamed)').replace(/^\//, ''));
-    }
-  }
+  // Embedded fonts (pages + Form XObjects, shared with pdf2.js).
+  const fontReport = inspectFonts(doc);
+  const unembedded = fontReport.unembedded;
   if (unembedded.length) {
     add('error', 'font-not-embedded', `font(s) not embedded: ${unembedded.join(', ')}`, { unembedded: unembedded.slice(0, 20) });
   }
 
-  // Encryption.
+  // Encryption and PDF/X-6 /Info restriction.
   if (ctx.trailerInfo && ctx.trailerInfo.Encrypt) {
     add('error', 'encrypted', 'PDF/X requires an unencrypted PDF (trailer /Encrypt is present)');
+  }
+  if (spec.pdfx === 'X-6' && ctx.trailerInfo && ctx.trailerInfo.Info && !doc.catalog.has(PDFName.of('PieceInfo'))) {
+    add(
+      'error',
+      'info-dictionary-present',
+      'PDF/X-6 (ISO 15930-9 / PDF 2.0) forbids trailer /Info without catalog /PieceInfo'
+    );
   }
 
   // Page boxes.

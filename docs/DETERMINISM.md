@@ -37,7 +37,11 @@ It does **not** mean:
 5. **No save-time metadata churn.** Documents are saved with
    `updateMetadata: false`; metadata is written by Colophon in a fixed order.
 6. **Deterministic writers.** PDF minify, stamp, split, outline, dedupe, and
-   the standards tails have no random IDs or wall-clock dates.
+   the standards tails have no random IDs or wall-clock dates. `--minify`
+   keeps `/Type /Metadata` XMP streams uncompressed and preserves PDF headers
+   `>= 1.5`; `--watermark` preserves non-1.7 PDF headers (such as `%PDF-1.6`
+   and `%PDF-2.0`). PDF/A-4 and PDF/X-6 omit trailer `/Info` without
+   `/PieceInfo` (per ISO 19005-4 §6.1.3 / ISO 15930-9).
 
 The content hash is computed by `hashInput()` over the source bytes (or URL
 string) plus output-affecting options. It is not a security hash of everything

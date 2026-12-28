@@ -250,6 +250,23 @@ export function setPdfHeaderVersion(bytes, version) {
   return out;
 }
 
+/**
+ * Remove the trailer `/Info` dictionary when the document does not carry
+ * catalog `/PieceInfo` (ISO 19005-4 §6.1.3 / PDF/A-4 and ISO 15930-9 /
+ * PDF/X-6 forbid `/Info` without `/PieceInfo`). Returns true when removed.
+ */
+export function stripTrailerInfo(doc) {
+  const ctx = doc.context;
+  if (!ctx || !ctx.trailerInfo || !ctx.trailerInfo.Info) return false;
+  if (doc.catalog.has(PDFName.of('PieceInfo'))) return false;
+  const infoRef = ctx.trailerInfo.Info;
+  delete ctx.trailerInfo.Info;
+  if (infoRef instanceof PDFRef) {
+    try { ctx.delete(infoRef); } catch { /* already gone */ }
+  }
+  return true;
+}
+
 /* ----------------------------------------------------- structure helpers */
 
 const DICT = (ctx, value) => {
@@ -297,6 +314,16 @@ function addElementAF(ctx, dict, ref) {
   af.push(ref);
 }
 
+function nameTreeKeyBytes(key) {
+  if (key instanceof PDFHexString) {
+    const hex = key.asString();
+    const padded = hex.length % 2 === 0 ? hex : `${hex}0`;
+    return Buffer.from(padded, 'hex');
+  }
+  if (key instanceof PDFString) return Buffer.from(key.asString(), 'latin1');
+  return Buffer.from(String(key ?? ''), 'latin1');
+}
+
 function addEmbeddedFileName(doc, name, specRef) {
   const ctx = doc.context;
   let names = DICT(ctx, doc.catalog.get(PDFName.of('Names')));
@@ -322,6 +349,19 @@ function addEmbeddedFileName(doc, name, specRef) {
   }
   arr.push(PDFHexString.fromText(name));
   arr.push(specRef);
+  // ISO 32000-2 §7.9.6: Name tree /Names keys must be sorted in ascending
+  // unsigned byte order.
+  const pairs = [];
+  for (let i = 0; i + 1 < arr.size(); i += 2) {
+    pairs.push([arr.get(i), arr.get(i + 1)]);
+  }
+  pairs.sort((a, b) => Buffer.compare(nameTreeKeyBytes(a[0]), nameTreeKeyBytes(b[0])));
+  const sorted = ctx.obj([]);
+  for (const [k, v] of pairs) {
+    sorted.push(k);
+    sorted.push(v);
+  }
+  ef.set(PDFName.of('Names'), sorted);
 }
 
 function asciiFallback(name) {
@@ -705,6 +745,7 @@ export function applyPdf2Tail(doc, opts = {}) {
     });
     info.attachments++;
   }
+  if (opts.pdfa4) stripTrailerInfo(doc);
   return { ...info, hasStructureRoot: !!structure };
 }
 
@@ -862,38 +903,44 @@ export function applyPdf2Destinations(doc) {
     }
   }
 
-  // Outline bookmarks: keep /Dest for PDF 1.x readers and add /SD.
+  // Outline bookmarks: keep /Dest for PDF 1.x readers and add /SD recursively
+  // across both sibling (/Next) and child (/First) chains.
   const outlines = DICT(ctx, doc.catalog.get(PDFName.of('Outlines')));
   if (outlines) {
     const seenItems = new Set();
-    let item = DICT(ctx, outlines.get(PDFName.of('First')));
-    while (item) {
-      const itemRef = ctx.getObjectRef(item);
-      const key = itemRef ? String(itemRef) : null;
-      if (key) {
-        if (seenItems.has(key)) break;
-        seenItems.add(key);
-      }
-      const a = item.get(PDFName.of('A'));
-      if (a !== undefined) {
-        patchAction(a);
-      } else {
-        const dest = item.get(PDFName.of('Dest'));
-        if (dest !== undefined) {
-          stats.destinations++;
-          const arr = resolveDestArray(dest);
-          const first = arr && arr.size() ? arr.get(0) : null;
-          const sd = first instanceof PDFRef ? sdFor(first) : null;
-          if (sd) {
-            item.set(PDFName.of('SD'), sd);
-            stats.structureDestinations++;
-          } else {
-            stats.missing++;
+    const walkOutline = (firstVal) => {
+      let item = DICT(ctx, firstVal);
+      while (item) {
+        const itemRef = ctx.getObjectRef(item);
+        const key = itemRef ? String(itemRef) : null;
+        if (key) {
+          if (seenItems.has(key)) break;
+          seenItems.add(key);
+        }
+        const a = item.get(PDFName.of('A'));
+        if (a !== undefined) {
+          patchAction(a);
+        } else {
+          const dest = item.get(PDFName.of('Dest'));
+          if (dest !== undefined) {
+            stats.destinations++;
+            const arr = resolveDestArray(dest);
+            const first = arr && arr.size() ? arr.get(0) : null;
+            const sd = first instanceof PDFRef ? sdFor(first) : null;
+            if (sd) {
+              item.set(PDFName.of('SD'), sd);
+              stats.structureDestinations++;
+            } else {
+              stats.missing++;
+            }
           }
         }
+        const child = item.get(PDFName.of('First'));
+        if (child !== undefined) walkOutline(child);
+        item = DICT(ctx, item.get(PDFName.of('Next')));
       }
-      item = DICT(ctx, item.get(PDFName.of('Next')));
-    }
+    };
+    walkOutline(outlines.get(PDFName.of('First')));
   }
   return stats;
 }
@@ -903,8 +950,24 @@ export function applyPdf2Destinations(doc) {
 export function inspectFonts(doc) {
   const ctx = doc.context;
   const seen = new Set();
+  const seenXObjects = new Set();
   const unembedded = [];
   let total = 0;
+  const objDict = (value) => {
+    if (value instanceof PDFDict) return value;
+    if (value instanceof PDFRawStream) return value.dict;
+    if (value instanceof PDFRef) {
+      try {
+        const looked = ctx.lookup(value);
+        if (looked instanceof PDFDict) return looked;
+        if (looked && looked.dict instanceof PDFDict) return looked.dict;
+      } catch {
+        return null;
+      }
+    }
+    if (value && value.dict instanceof PDFDict) return value.dict;
+    return null;
+  };
   const checkFont = (fontDict) => {
     if (!fontDict) return;
     const ref = ctx.getObjectRef(fontDict);
@@ -943,7 +1006,12 @@ export function inspectFonts(doc) {
     const xobjects = DICT(ctx, resources.get(PDFName.of('XObject')));
     if (xobjects) {
       for (const [, value] of xobjects.entries()) {
-        const xo = DICT(ctx, value);
+        const key = value instanceof PDFRef ? String(value) : null;
+        if (key) {
+          if (seenXObjects.has(key)) continue;
+          seenXObjects.add(key);
+        }
+        const xo = objDict(value);
         if (!xo || NAME(xo.get(PDFName.of('Subtype'))) !== 'Form') continue;
         inspectResources(DICT(ctx, xo.get(PDFName.of('Resources'))));
       }
@@ -1092,6 +1160,14 @@ export function checkPdf2Structure(doc, opts = {}, extra = {}) {
     }
     if (embedded.issues.length) {
       add('error', claim, 'embedded-file-rules', embedded.issues.join('; '), { issues: embedded.issues });
+    }
+    if (ctx.trailerInfo && ctx.trailerInfo.Info && !doc.catalog.has(PDFName.of('PieceInfo'))) {
+      add(
+        'error',
+        claim,
+        'info-dictionary-present',
+        'PDF/A-4 (ISO 19005-4 §6.1.3) forbids trailer /Info without catalog /PieceInfo'
+      );
     }
   }
 

@@ -12,9 +12,9 @@ current state.
 | Tagged output, PDF/UA-1-shaped | `--tagged` / `--profile accessible` | Chromium's structure tag tree at the engine pin + deterministic tail (`/Lang`, title-bar preference, XMP with PDF/UA-1 identifier, link alt descriptions) | Shipped; measured with known residue |
 | PDF/A-2b-shaped archive output | `--pdfa` / `--profile archive` | pdfaid XMP + `GTS_PDFA1` OutputIntent bound to the vendored sRGB profile | Shipped; measured fully compliant on artifacts tried |
 | PDF/UA-2 | `--tagged2` / `--profile accessible2` | PDF 2.0 header, pdfuaid:part 2/rev 2024 XMP, single Document root in the PDF 2.0 namespace, FENote notes, Associated Files (MathML), structure destinations; veraPDF `ua2` gate | Shipped; validator-gated fail-closed |
-| PDF/A-4 and PDF/A-4f | `--pdfa4` / `--pdfa4f` / `--profile archive4` | PDF 2.0 header, pdfaid:part 4/rev 2020 XMP (`conformance F` for 4f), sRGB OutputIntent, embedded-font preflight, embedded-file rules; veraPDF `4`/`4f` gate | Shipped; validator-gated fail-closed |
+| PDF/A-4 and PDF/A-4f | `--pdfa4` / `--pdfa4f` / `--profile archive4` | PDF 2.0 header, pdfaid:part 4/rev 2020 XMP (`conformance F` for 4f), trailer `/Info` omitted without `/PieceInfo` (ISO 19005-4 §6.1.3), sRGB OutputIntent, embedded-font preflight (including Form XObjects), sorted `/EmbeddedFiles` name tree; veraPDF `4`/`4f` gate | Shipped; validator-gated fail-closed |
 | Combined PDF/A-4 + PDF/UA-2 | `--profile archive4 --tagged2` (or both flags) | Both PDF 2.0 tails and XMP claims together; both veraPDF flavours must pass | Shipped; allowed only when both validations pass |
-| PDF/X-4 / PDF/X-6 | `--profile print` / `--print` + `--pdfx X-4\|X-6` | GTS_PDFX OutputIntent with embedded ICC profile, PDF/X XMP (`pdfxid:GTS_PDFXVersion`, `pdf:Trapped`, title), bleed/trim/crop boxes, DeviceCMYK crop marks, optional spot-color Separation rewrite; built-in structural preflight; optional external `--pdfx-validator` (fail-closed when configured). `X-6` uses `%PDF-2.0` | Shipped; preflight always recorded, external validator optional |
+| PDF/X-4 / PDF/X-6 | `--profile print` / `--print` + `--pdfx X-4\|X-6` | GTS_PDFX OutputIntent with embedded ICC profile, PDF/X XMP (`pdfxid:GTS_PDFXVersion`, `pdf:Trapped`, title), bleed/trim/crop boxes, DeviceCMYK bleed fill (inside `BleedBox` only) and crop marks, optional spot-color Separation rewrite; built-in structural preflight; optional external `--pdfx-validator` (fail-closed when configured). `X-4` uses `%PDF-1.6` (ISO 15930-7) with `/Trapped /False` in `/Info`; `X-6` uses `%PDF-2.0` (ISO 15930-9) and omits trailer `/Info` without `/PieceInfo` | Shipped; preflight always recorded, external validator optional |
 | Factur-X / ZUGFeRD | `--profile einvoice` / `--einvoice` + `--einvoice-xml <file>` | PDF/A-3b archival path: embedded CII XML as `factur-x.xml` with `/AFRelationship /Alternative`, PDF/A-3b + Factur-X extension schema XMP (`fx:DocumentType`, `DocumentFileName`, `Version`, `ConformanceLevel`), sRGB `GTS_PDFA1` intent; structural preflight; **mandatory veraPDF `3b` + Mustangproject gates** | Shipped; validator-gated fail-closed |
 | PDF 2.0 base output | `--pdfa4` / `--tagged2` | Header `%PDF-2.0`; no claim without one of the profiles above | Shipped as the path under the two profiles |
 
@@ -120,7 +120,7 @@ artifact.
   `--validator` / `COLOPHON_VERAPDF` / `verapdf`) and Mustangproject
   (`--no-notices --action validate --source <pdf>`; `--facturx-validator` /
   `COLOPHON_MUSTANG` / `mustang`; `.jar` runs with `java -jar`, `.mjs`/`.js`
-  with `node`). Both validator identities/versions and findings are recorded
+  with `node`; version probed via `--help` first with `--version` fallback). Both validator identities/versions and findings are recorded
   in `standardsValidation` (`claims` for veraPDF, `additionalValidators[0]` for
   Factur-X). A missing binary, timeout, unparseable XML report, non-zero exit,
   or invalid verdict fails verification and the CLI exits 1 while keeping the

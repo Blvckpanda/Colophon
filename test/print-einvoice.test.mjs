@@ -121,7 +121,8 @@ test('spot colors: parse strings/objects, validate names and rewrite RG operator
   assert.equal(obj.hex, '#0000ff');
   assert.throws(() => parseSpotColor('Bad:c,m,y,k:#ff0000'), /channel/);
   assert.throws(() => parseSpotColor('Bad:0,1,0,0:red'), /#rgb/);
-  assert.throws(() => normalizeSpotColors(['A:0,1,0,0:#ff0000', 'A:0,0,1,0:#00ff00']), /duplicate/);
+  assert.throws(() => normalizeSpotColors(['A:0,1,0,0:#ff0000', 'A:0,0,1,0:#00ff00']), /duplicate spot color name/);
+  assert.throws(() => normalizeSpotColors(['A:0,1,0,0:#ff0000', 'B:0,0,1,0:#ff0000']), /duplicate spot color rgb/);
   assert.throws(() => parseSpotColor('A/B:0,1,0,0:#ff0000'), /invalid spot color name/);
 
   const spots = normalizeSpotColors(['Red:0,1,0,0:#ff0000']);
@@ -186,6 +187,24 @@ test('einvoice options: XML root, conformance inference/override, conflicts', ()
   assert.throws(() => normalizeEinvoiceOptions({ einvoice: true }), /requires einvoiceXml/);
   assert.throws(() => normalizeEinvoiceOptions({ einvoice: true, einvoiceXml: '<Invoice/>' }), /CrossIndustryInvoice/);
   assert.throws(
+    () => normalizeEinvoiceOptions({
+      einvoice: true,
+      einvoiceXml: '<?xml version="1.0"?><!DOCTYPE foo SYSTEM "http://169.254.169.254/xxe.dtd">' + TINY_CII.replace(/^<\?xml[^>]*\?>\s*/, ''),
+    }),
+    /DOCTYPE or ENTITY/
+  );
+  assert.throws(
+    () => normalizeEinvoiceOptions({
+      einvoice: true,
+      einvoiceXml: TINY_CII.replace('</rsm:CrossIndustryInvoice>', '<!ENTITY xxe "boom"></rsm:CrossIndustryInvoice>'),
+    }),
+    /DOCTYPE or ENTITY/
+  );
+  assert.equal(
+    isCrossIndustryInvoiceXml('<!DOCTYPE foo>' + TINY_CII.replace(/^<\?xml[^>]*\?>\s*/, '')),
+    false
+  );
+  assert.throws(
     () => normalizeEinvoiceOptions({ einvoice: true, einvoiceXml: '<rsm:CrossIndustryInvoice/>' }),
     /cannot determine the Factur-X conformance/
   );
@@ -225,6 +244,7 @@ test('einvoice XMP: PDF/A-3b identification and Factur-X extension schema', () =
 
 test('print tail: output intent, page boxes, bleed/crop marks, spot rewrite, preflight', async () => {
   const doc = await PDFDocument.create();
+  doc.setTitle('Print synthetic');
   const page = doc.addPage([595.28, 841.89]);
   const contentRef = doc.context.register(
     doc.context.flateStream(
@@ -240,9 +260,9 @@ test('print tail: output intent, page boxes, bleed/crop marks, spot rewrite, pre
     bleed: 0.25,
     spotColors: ['Brand:0,1,0,0:#ff0000'],
   });
-  const tail = applyPrintTail(doc, spec, { title: 'Print synthetic' });
+  const tail = applyPrintTail(doc, spec, { title: 'Print synthetic', bgColor: { r: 0.08, g: 0.09, b: 0.11 } });
   assert.equal(tail.standard, 'PDF/X-4');
-  assert.equal(tail.headerVersion, '1.7');
+  assert.equal(tail.headerVersion, '1.6');
   assert.equal(tail.bleedPt, 18);
   assert.equal(tail.offsetPt, 18 + 9);
   assert.equal(tail.spotColors[0].replacements, 1);
@@ -256,6 +276,16 @@ test('print tail: output intent, page boxes, bleed/crop marks, spot rewrite, pre
   assert.match(text, /\/GTS_PDFX/);
   assert.match(text, /\/Separation/);
   assert.match(text, /\/ColorSpace/);
+  assert.match(text, /\/Trapped\s*\/False/, 'PDF/X-4 Info dict carries /Trapped /False');
+  // Bleed fill must paint inside BleedBox (9 9 631.28 877.89), wrapped in q...Q,
+  // leaving the 9pt crop-mark margin clear.
+  const firstContentRef = doc.getPages()[0].node.get(PDFName.of('Contents'));
+  const firstArr = firstContentRef instanceof PDFArray ? firstContentRef : doc.context.lookup(firstContentRef, PDFArray);
+  const bgStream = doc.context.lookup(firstArr.get(0));
+  const zlibMod = await import('node:zlib');
+  const bgDecoded = zlibMod.inflateSync(Buffer.from(bgStream.contents)).toString('latin1');
+  assert.match(bgDecoded, /^q\n/);
+  assert.match(bgDecoded, /9 9 631\.28 877\.89 re\nf\nQ\n$/);
   const pageObj = doc.getPages()[0];
   const media = pageObj.node.get(PDFName.of('MediaBox'));
   const trim = pageObj.node.get(PDFName.of('TrimBox'));
@@ -281,12 +311,15 @@ test('print tail: output intent, page boxes, bleed/crop marks, spot rewrite, pre
   assert.equal(numberAt(bleedArr, 1), 9);
   assert.ok(numberAt(mediaArr, 2) > 595.28);
 
-  // X-6 tail records PDF/X-6 and a 2.0 header version; missing title is an error.
+  // X-6 tail records PDF/X-6, a 2.0 header version, omits trailer /Info;
+  // missing title is an error.
   const doc2 = await PDFDocument.create();
+  doc2.setTitle('Will be stripped');
   doc2.addPage([300, 400]);
   const spec6 = normalizePrintOptions({ print: true, pdfx: 'X-6', cropMarks: false });
   const tail6 = applyPrintTail(doc2, spec6, {});
   assert.equal(tail6.headerVersion, '2.0');
+  assert.equal(doc2.context.trailerInfo.Info, undefined, 'PDF/X-6 omits trailer /Info without /PieceInfo');
   const pre6 = checkPrintStructure(doc2, spec6, { tail: tail6 });
   assert.equal(pre6.ok, false);
   assert.ok(pre6.findings.some((f) => f.code === 'xmp-title' && f.severity === 'error'));
@@ -452,6 +485,24 @@ test('Mustang XML parser and Factur-X validator gate (pass, fail, missing)', () 
     assert.equal(missing.ok, false);
     assert.match(missing.error, /not found/);
     assert.equal(probeFacturxValidator({ facturxValidatorPath: path.join(dir, 'missing-tool') }).available, false);
+
+    // Real Mustang-CLI prints its version on --help and exits non-zero on bare --version.
+    const helpOnly = path.join(dir, 'mustang-help.mjs');
+    fs.writeFileSync(
+      helpOnly,
+      `const args = process.argv.slice(2);
+if (args.includes('--version')) { process.stderr.write('Missing argument for option: version\\n'); process.exit(1); }
+if (args.includes('--help')) { process.stdout.write('Mustangproject.org 2.15.0\\n'); process.exit(0); }
+process.stdout.write('<?xml version="1.0"?><validation><summary status="valid"/></validation>');
+process.exit(0);
+`
+    );
+    const helpProbe = probeFacturxValidator({ facturxValidatorPath: helpOnly });
+    assert.equal(helpProbe.available, true);
+    assert.equal(helpProbe.version, '2.15.0');
+    const helpRun = validateWithFacturx(file, { facturxValidatorPath: helpOnly });
+    assert.equal(helpRun.ok, true);
+    assert.equal(helpRun.validator.version, '2.15.0');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -507,8 +558,9 @@ test('print profile end-to-end: PDF/X-4 and X-6 tails and receipts', { skip }, a
     assert.equal(result.verification.ok, true);
     const bytes = fs.readFileSync(out);
     const text = bytes.toString('latin1');
-    assert.match(text, /^%PDF-1\.7/);
+    assert.match(text, /^%PDF-1\.6/);
     assert.match(text, /\/GTS_PDFX/);
+    assert.match(text, /\/Trapped\s*\/False/);
     assert.match(text, /\/TrimBox/);
     assert.match(text, /\/BleedBox/);
     assert.match(text, /pdfxid:GTS_PDFXVersion>PDF\/X-4/);
@@ -531,7 +583,22 @@ test('print profile end-to-end: PDF/X-4 and X-6 tails and receipts', { skip }, a
     });
     assert.equal(x6.print.standard, 'PDF/X-6');
     assert.equal(x6.standardsValidation.ok, true, JSON.stringify(x6.standardsValidation));
-    assert.match(fs.readFileSync(x6.master).subarray(0, 8).toString('latin1'), /^%PDF-2\.0/);
+    const x6Text = fs.readFileSync(x6.master).toString('latin1');
+    assert.match(x6Text, /^%PDF-2\.0/);
+    assert.doesNotMatch(x6Text, /\/Info\s+\d+\s+0\s+R/);
+
+    // Regression: HTML containing an <img> XObject stream must not throw
+    // "Expected instance of PDFDict, but got instance of PDFRawStream".
+    const imgSrc = path.join(dir, 'with-image.html');
+    const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    fs.writeFileSync(imgSrc, `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Image Print</title></head><body><h1>Brochure</h1><img src="${tinyPng}" alt="dot" width="16" height="16"></body></html>`);
+    const withImg = await convert(imgSrc, {
+      out: path.join(dir, 'print-img.pdf'),
+      profile: 'print',
+      title: 'Image Print',
+    });
+    assert.equal(withImg.verification.ok, true, JSON.stringify(withImg.standardsValidation));
+    assert.equal(withImg.print.preflight.ok, true);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

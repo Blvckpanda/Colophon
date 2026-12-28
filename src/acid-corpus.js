@@ -28,7 +28,7 @@ import zlib from 'node:zlib';
 /** Schema identifier carried by the emitted corpus manifest. */
 export const ACID_SCHEMA = 'colophon-paged-media-acid';
 /** Version of the corpus content and checks. Bump on any corpus change. */
-export const ACID_CORPUS_VERSION = '1.1.0';
+export const ACID_CORPUS_VERSION = '1.1.1';
 /** Placeholder materialized at run/emit time with a deterministic gzip bomb. */
 export const ACID_ZIP_BOMB_PLACEHOLDER = '{{ACID_ZIP_BOMB_B64}}';
 
@@ -51,6 +51,7 @@ const ZIP_BOMB_PAYLOAD = ZIP_BOMB_UNIT.repeat(ZIP_BOMB_REPEAT);
 const FONT_FILES = {
   variable: 'acid-variable-inter.woff2',
   devanagari: 'acid-devanagari-noto.woff2',
+  japanese: 'acid-japanese-noto.woff2',
 };
 const fontBase64Cache = {};
 
@@ -115,6 +116,14 @@ const pattern = (value, opts = {}) => ({
   ...(opts.description ? { description: opts.description } : {}),
 });
 
+/** Escape a literal marker and allow arbitrary whitespace between glyphs (for
+ * Chromium/Skia Type3 variable-font text extraction, which inserts gaps around
+ * hyphens and glyph pairs). */
+const flexGlyphPattern = (str) =>
+  Array.from(String(str))
+    .map((ch) => ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    .join('\\s*');
+
 const KNOWN = {
   shadow: 'Shadow DOM content is not serialized into section HTML today (outerHTML does not include shadow roots).',
   canvas: 'Canvas bitmaps are not serialized into section HTML today (outerHTML prints an empty canvas).',
@@ -128,6 +137,7 @@ const KNOWN = {
 function buildCases() {
   const variableFont = fontBase64('variable');
   const devanagariFont = fontBase64('devanagari');
+  const japaneseFont = fontBase64('japanese');
   const longSectionBody = Array.from({ length: 8 }, (_, i) =>
     section(
       `long-s${i + 1}`,
@@ -336,7 +346,12 @@ function buildCases() {
 <p class="vary-bold">Bold variable-weight text ACID-VAR-BOLD.</p>`
         ),
       }),
-      checks: [text('ACID-VARIABLE-FONT'), text('ACID-VAR-LIGHT'), text('ACID-VAR-BOLD'), { type: 'minPages', value: 1 }],
+      checks: [
+        pattern(flexGlyphPattern('ACID-VARIABLE-FONT'), { description: 'variable-font heading present (whitespace-flexible for Type3 extraction)' }),
+        pattern(flexGlyphPattern('ACID-VAR-LIGHT'), { description: 'light variable-weight text present (whitespace-flexible for Type3 extraction)' }),
+        pattern(flexGlyphPattern('ACID-VAR-BOLD'), { description: 'bold variable-weight text present (whitespace-flexible for Type3 extraction)' }),
+        { type: 'minPages', value: 1 },
+      ],
     },
     {
       id: 'css-canvas',
@@ -617,7 +632,8 @@ ${filler('footnote', 2)}`
         title: 'Acid — Vertical writing',
         lang: 'ja',
         head: `<style>
-  .vertical { writing-mode: vertical-rl; text-orientation: mixed; width: 240px; height: 420px; border: 1px solid #333; padding: 8px; }
+  @font-face { font-family: 'AcidJapanese'; src: url("data:font/woff2;base64,${japaneseFont}") format('woff2'); font-weight: 400; font-style: normal; }
+  .vertical { font-family: 'AcidJapanese', sans-serif; writing-mode: vertical-rl; text-orientation: mixed; width: 240px; height: 420px; border: 1px solid #333; padding: 8px; }
 </style>`,
         body: section(
           'vertical',

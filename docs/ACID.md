@@ -38,7 +38,7 @@ are documented in [API.md](API.md) and declared in `types/index.d.ts`.
 ## Corpus: schema, version, and identity
 
 - **Schema:** `colophon-paged-media-acid` (`ACID_SCHEMA`).
-- **Version:** `ACID_CORPUS_VERSION` (`1.1.0` for this revision). Bump it
+- **Version:** `ACID_CORPUS_VERSION` (`1.1.1` for this revision). Bump it
   whenever a case's HTML, options, checks, or known-gap metadata changes.
 - **Hash:** `acidCorpusHash()` is SHA-256 over every case's id, metadata, checks,
   and template HTML, sorted by id (first 16 hex characters). The zip-bomb gzip
@@ -46,9 +46,10 @@ are documented in [API.md](API.md) and declared in `types/index.d.ts`.
   template HTML, so it does not drift with zlib output differences.
 - **Emitted corpus:** `colophon acid --emit <dir>` writes one `<id>.html` per
   case plus `manifest.json` (schema, version, hash, and case metadata with
-  `file` names). The package ships the generator and the two vendored fonts
-  under `assets/fonts/` (OFL 1.1; see `assets/fonts/OFL.txt`), so the corpus is
-  public and reproducible without network access.
+  `file` names). The package ships the generator and the three vendored fonts
+  under `assets/fonts/` (OFL 1.1; see `assets/fonts/OFL.txt`) — Inter Variable,
+  Noto Sans Devanagari, and a Noto Sans JP kana/punctuation subset — so the
+  corpus is public and reproducible without network access.
 - **Offline by construction:** all cases use inline data URIs or bundled font
   data, and every case except the SSRF attack runs with `offline: true`. The
   SSRF case uses literal private/metadata addresses that the request gate blocks
@@ -70,7 +71,7 @@ case runs under both `section` and `flow`; flow-only profiles run under `flow`).
 | `css-flex` | Flex | section, flow | Text marker, ≥1 page | Pass |
 | `css-container-queries` | Container queries | section, flow | Marker revealed by a 260 px container's `@container` rule | Pass |
 | `css-shadow-dom` | Shadow DOM | section, flow | Light-DOM marker; shadow-root text | **Known gap:** shadow content is not serialized by `outerHTML` |
-| `css-variable-fonts` | Variable fonts | section, flow | Embedded Inter variable font renders two weights and keeps markers | Pass |
+| `css-variable-fonts` | Variable fonts | section, flow | Embedded Inter variable font renders two weights and keeps markers (whitespace-flexible for Skia Type3 glyph-spacing) | Pass |
 | `css-canvas` | Canvas | section, flow | Light-DOM marker; ≥1 image XObject | **Known gap:** canvas bitmaps are not serialized into sections |
 
 ### Paged media (`paged-media`)
@@ -91,7 +92,7 @@ case runs under both `section` and `flow`; flow-only profiles run under `flow`).
 |---|---|---|---|---|
 | `intl-rtl-bidi` | RTL, bidi | section, flow | Arabic RTL document with LTR markers preserved | Pass |
 | `intl-cjk` | CJK | section, flow | Japanese/Chinese paragraphs with marker preserved | Pass |
-| `intl-vertical` | Vertical writing | section, flow | `writing-mode: vertical-rl`; Japanese text-layer pattern | Pass |
+| `intl-vertical` | Vertical writing | section, flow | Bundled Noto Sans JP kana subset; `writing-mode: vertical-rl`; Japanese text-layer pattern | Pass |
 | `intl-indic` | Indic shaping | section, flow | Bundled Noto Sans Devanagari; Devanagari text-layer pattern | Pass |
 
 ### Standards (`standards`)

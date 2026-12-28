@@ -9,6 +9,7 @@
  *
  * Needs Chromium for the measurement tests; they skip cleanly without it.
  */
+import http from 'node:http';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -64,6 +65,9 @@ test('previewPage: carries the overlay contract the server serves', () => {
     assert.ok(page.includes(hook), `page must contain ${hook}`);
   }
   assert.doesNotMatch(page, /<script src=/, 'no external scripts: the preview works offline');
+  const escaped = previewPage({ title: '</title><script>alert(1)</script>' });
+  assert.ok(!escaped.includes('<script>alert(1)</script>'), 'title must be HTML-escaped');
+  assert.ok(escaped.includes('&lt;/title&gt;&lt;script&gt;alert(1)&lt;/script&gt;'));
 });
 
 test('preview: the measurement agrees with the converter page for page', async (t) => {
@@ -161,6 +165,19 @@ test('preview server: serves the page, the sheets, the stream and a refresh', as
     assert.equal(payload.event, 'report');
     assert.equal(payload.report.pages.length, 4);
     await reader.cancel();
+
+    // Security: forged Host header is refused (403) and GET /refresh is 405.
+    const forgedStatus = await new Promise((resolve, reject) => {
+      const req = http.request(
+        { hostname: '127.0.0.1', port: server.port, path: '/', headers: { host: `evil.example:${server.port}` } },
+        (res) => { res.resume(); resolve(res.statusCode); }
+      );
+      req.on('error', reject);
+      req.end();
+    });
+    assert.equal(forgedStatus, 403);
+    const getRefresh = await fetch(server.url + '/refresh', { method: 'GET' });
+    assert.equal(getRefresh.status, 405);
 
     // Live reload: saving the file re-measures and the page reports the change.
     const res = await fetch(server.url + '/refresh', { method: 'POST' });

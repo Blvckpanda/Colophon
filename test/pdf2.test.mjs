@@ -353,24 +353,33 @@ test('tagged2 tail: Document root namespace, FENote, MathML Associated File', as
 
 test('pdfa4/4f tail: embedded-file rules and preflight', async () => {
   const doc = await PDFDocument.create();
+  doc.setTitle('Will be stripped for PDF/A-4');
   doc.addPage([595.28, 841.89]);
   const tail = applyStandardsTail(doc, {
     pdfa4: true,
     pdfa4Conformance: '4f',
     title: 'Synthetic 4f',
     attachments: normalizeAttachments([
+      { name: 'z.txt', data: 'last', mimeType: 'text/plain', description: 'last', afRelationship: 'Supplement' },
       { name: 'data.txt', data: 'hello world', mimeType: 'text/plain', description: 'sample', afRelationship: 'Supplement' },
+      { name: 'a.txt', data: 'first', mimeType: 'text/plain', description: 'first', afRelationship: 'Supplement' },
     ]),
   });
-  assert.equal(tail.pdf2.attachments, 1);
+  assert.equal(tail.pdf2.attachments, 3);
+  assert.equal(doc.context.trailerInfo.Info, undefined, 'PDF/A-4 omits trailer /Info without /PieceInfo');
   const preflight = checkPdf2Structure(doc, { pdfa4: true, pdfa4Conformance: '4f' }, {
     tail: tail.pdf2,
     destinations: null,
   });
   assert.equal(preflight.ok, true, JSON.stringify(preflight.findings));
-  assert.equal(preflight.structure.embeddedFiles.count, 1);
-  assert.equal(preflight.structure.embeddedFiles.files[0].valid, true);
-  assert.equal(preflight.structure.embeddedFiles.files[0].afRelationship, 'Supplement');
+  assert.equal(preflight.structure.embeddedFiles.count, 3);
+  assert.deepEqual(
+    preflight.structure.embeddedFiles.files.map((f) => f.name),
+    ['a.txt', 'data.txt', 'z.txt'],
+    'EmbeddedFiles name tree keys are sorted in ascending byte order'
+  );
+  assert.ok(preflight.structure.embeddedFiles.files.every((f) => f.valid));
+  assert.equal(preflight.structure.embeddedFiles.files[1].afRelationship, 'Supplement');
 
   const saved = setPdf2Header(await doc.save({ useObjectStreams: false, updateMetadata: false }));
   const facts = inspectTagged(saved);
@@ -379,13 +388,35 @@ test('pdfa4/4f tail: embedded-file rules and preflight', async () => {
   assert.equal(facts.pdfaRev, '2020');
   assert.equal(facts.pdfaConformance, 'F');
   assert.equal(facts.outputIntent, true);
-  assert.equal(facts.embeddedFileCount, 1);
-  assert.ok(facts.afRelationshipCount >= 1);
+  assert.equal(facts.embeddedFileCount, 3);
+  assert.ok(facts.afRelationshipCount >= 3);
   const text = Buffer.from(saved).toString('latin1');
+  assert.doesNotMatch(text, /\/Info\s+\d+\s+0\s+R/);
   assert.match(text, /\/F\s*\(data\.txt\)/);
   assert.match(text, /\/UF\s*</);
   assert.match(text, /\/Subtype\s*\/text#2Fplain/);
   assert.match(text, /\/ModDate\s*\(D:20000101000000Z\)/);
+});
+
+test('inspectFonts: detects unembedded fonts inside Form XObjects', async () => {
+  const doc = await PDFDocument.create();
+  const page = doc.addPage([200, 200]);
+  const ctx = doc.context;
+  const unembeddedFont = ctx.register(ctx.obj({ Type: 'Font', Subtype: 'Type1', BaseFont: 'Helvetica' }));
+  const formRef = ctx.register(
+    ctx.flateStream(Buffer.from('BT /F1 12 Tf (hi) Tj ET', 'latin1'), {
+      Type: 'XObject',
+      Subtype: 'Form',
+      BBox: [0, 0, 100, 100],
+      Resources: ctx.obj({ Font: ctx.obj({ F1: unembeddedFont }) }),
+    })
+  );
+  page.node.set(PDFName.of('Resources'), ctx.obj({ XObject: ctx.obj({ Fm0: formRef }) }));
+  const preflight = checkPdf2Structure(doc, { pdfa4: true, pdfa4Conformance: '4' }, {});
+  assert.ok(
+    preflight.findings.some((f) => f.code === 'font-not-embedded' && /Helvetica/.test(f.description)),
+    JSON.stringify(preflight.findings)
+  );
 });
 
 test('structure destinations: GoTo links and outline items gain /SD', async () => {
@@ -403,13 +434,15 @@ test('structure destinations: GoTo links and outline items gain /SD', async () =
   const dest = ctx.obj([pageRef, PDFName.of('Fit')]);
   const annotRef = ctx.register(ctx.obj({ Type: 'Annot', Subtype: 'Link', Dest: dest }));
   page.node.set(PDFName.of('Annots'), ctx.obj([annotRef]));
-  const itemRef = ctx.register(ctx.obj({ Title: PDFString.of('Start'), Dest: dest }));
-  const outlinesRef = ctx.register(ctx.obj({ Type: 'Outlines', First: itemRef, Last: itemRef, Count: 1 }));
+  const childRef = ctx.register(ctx.obj({ Title: PDFString.of('Child'), Dest: dest }));
+  const itemRef = ctx.register(ctx.obj({ Title: PDFString.of('Start'), Dest: dest, First: childRef, Last: childRef, Count: 1 }));
+  childRef && ctx.lookup(childRef, PDFDict).set(PDFName.of('Parent'), itemRef);
+  const outlinesRef = ctx.register(ctx.obj({ Type: 'Outlines', First: itemRef, Last: itemRef, Count: 2 }));
   doc.catalog.set(PDFName.of('Outlines'), outlinesRef);
 
   const stats = applyPdf2Destinations(doc);
-  assert.equal(stats.destinations, 2);
-  assert.equal(stats.structureDestinations, 2);
+  assert.equal(stats.destinations, 3);
+  assert.equal(stats.structureDestinations, 3);
   assert.equal(stats.missing, 0);
 
   const annot = ctx.lookup(annotRef, PDFDict);
@@ -419,6 +452,8 @@ test('structure destinations: GoTo links and outline items gain /SD', async () =
   assert.equal(annot.has(PDFName.of('Dest')), false, 'explicit page /Dest converted to GoTo action');
   const item = ctx.lookup(itemRef, PDFDict);
   assert.ok(item.get(PDFName.of('SD')) instanceof PDFArray, 'outline item carries /SD');
+  const child = ctx.lookup(childRef, PDFDict);
+  assert.ok(child.get(PDFName.of('SD')) instanceof PDFArray, 'nested child outline item carries /SD');
 });
 
 /* -------------------------------------------------------- browser-backed */

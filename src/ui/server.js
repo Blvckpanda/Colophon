@@ -1,5 +1,5 @@
 /**
- * ui/server.js — zero-dependency local preview server for tympan.
+ * ui/server.js — zero-dependency local preview server for colophon.
  *
  * Serves one inline UI page that:
  *   - accepts pasted HTML or a local file path

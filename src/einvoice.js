@@ -65,16 +65,17 @@ function decodeXml(value) {
     .replace(/&amp;/g, '&');
 }
 
-/** Check that an XML string's root element is CrossIndustryInvoice (any prefix). */
+/** Check that an XML string's root element is CrossIndustryInvoice (any prefix),
+ * rejecting DOCTYPE/ENTITY declarations to prevent XXE in downstream parsers. */
 export function isCrossIndustryInvoiceXml(xml) {
   if (typeof xml !== 'string' || !xml.trim()) return false;
-  // Strip the XML declaration, processing instructions, comments and doctype
+  if (/<!(?:DOCTYPE|ENTITY)\b/i.test(xml)) return false;
+  // Strip the XML declaration, processing instructions, and comments
   // so the first real element is the document root.
   const cleaned = xml
     .replace(/^\uFEFF/, '')
     .replace(/<\?[\s\S]*?\?>/g, '')
     .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/<!DOCTYPE[\s\S]*?>/gi, '')
     .trim();
   const m = /^<([A-Za-z_][\w.-]*:)?CrossIndustryInvoice(?:\s|\/|>)/.exec(cleaned);
   return !!m;
@@ -179,6 +180,9 @@ export function normalizeEinvoiceOptions(options = {}) {
   const xmlBytes = Buffer.byteLength(xml, 'utf8');
   if (xmlBytes > FACTURX_MAX_XML_BYTES) {
     throw new Error(`einvoiceXml exceeds ${FACTURX_MAX_XML_BYTES} bytes (got ${xmlBytes})`);
+  }
+  if (/<!(?:DOCTYPE|ENTITY)\b/i.test(xml)) {
+    throw new Error('einvoiceXml must not contain DOCTYPE or ENTITY declarations');
   }
   if (!isCrossIndustryInvoiceXml(xml)) {
     throw new Error('einvoiceXml must be a CII CrossIndustryInvoice XML document (UN/CEFACT CrossIndustryInvoice root)');

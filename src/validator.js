@@ -420,6 +420,22 @@ export function parseMustangXml(xml) {
 }
 
 /**
+ * Probe the Mustangproject CLI binary. Real Mustang-CLI prints its version on
+ * `--help` (exit 0) and rejects a bare `--version` (it expects an argument);
+ * test doubles and wrapper scripts may answer `--version` instead.
+ */
+function probeMustangBinary(command, timeoutMs) {
+  const helpRes = runProcess(command, ['--help'], timeoutMs);
+  if (helpRes.ok && helpRes.status === 0) {
+    const combined = `${helpRes.stdout}\n${helpRes.stderr}`.trim();
+    if (!/<(?:[A-Za-z_][\w.-]*:)?validation\b/i.test(combined)) {
+      return helpRes;
+    }
+  }
+  return runProcess(command, ['--version'], timeoutMs);
+}
+
+/**
  * Probe the configured Mustangproject CLI without validating an artifact.
  * @param {object} [options] { facturxValidatorPath?, validatorTimeoutMs? }
  */
@@ -429,7 +445,7 @@ export function probeFacturxValidator(options = {}) {
     Number.isFinite(options.validatorTimeoutMs) && options.validatorTimeoutMs > 0
       ? Math.floor(options.validatorTimeoutMs)
       : DEFAULT_VALIDATOR_TIMEOUT_MS;
-  const res = runProcess(command, ['--version'], timeoutMs);
+  const res = probeMustangBinary(command, timeoutMs);
   if (!res.ok) {
     return {
       name: FACTURX_VALIDATOR_NAME,
@@ -468,7 +484,7 @@ export function validateWithFacturx(file, options = {}) {
     Number.isFinite(options.validatorTimeoutMs) && options.validatorTimeoutMs > 0
       ? Math.floor(options.validatorTimeoutMs)
       : DEFAULT_VALIDATOR_TIMEOUT_MS;
-  const versionRes = runProcess(command, ['--version'], timeoutMs);
+  const versionRes = probeMustangBinary(command, timeoutMs);
   let rawVersion = null;
   let version = null;
   if (versionRes.ok && versionRes.status === 0) {
