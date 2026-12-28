@@ -124,12 +124,12 @@ test('identical input converts to byte-identical output (determinism)', async (t
     }
 
     // The determinism record lives in the output: fixed epoch, content
-    // /ID, tympan:<hash> keyword, tympan producer.
+    // /ID, colophon:<hash> keyword, colophon producer.
     const doc = await PDFDocument.load(b1, { updateMetadata: false });
-    assert.ok(doc.getProducer().startsWith('tympan '), 'producer is tympan');
+    assert.ok(doc.getProducer().startsWith('colophon '), 'producer is colophon');
     assert.equal(doc.getCreationDate().toISOString(), '2000-01-01T00:00:00.000Z');
     assert.equal(doc.getModificationDate().toISOString(), '2000-01-01T00:00:00.000Z');
-    assert.match(doc.getKeywords(), /^tympan:[0-9a-f]{16}$/, 'content-hash keyword present');
+    assert.match(doc.getKeywords(), /^colophon:[0-9a-f]{16}$/, 'content-hash keyword present');
     assert.ok(doc.context.trailerInfo.ID, 'trailer /ID present');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

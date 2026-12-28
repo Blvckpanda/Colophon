@@ -222,7 +222,7 @@ export function formatBytesReport(reports, opts = {}) {
   const ok = reports.filter((r) => r.ok);
   const total = ok.reduce((n, r) => n + (r.totalBytes ?? (r.audit && r.audit.totalBytes)), 0);
   lines.push(
-    `tympan bytes: ${reports.length} document(s), ${kb(total)} total` +
+    `colophon bytes: ${reports.length} document(s), ${kb(total)} total` +
       (ok.length - reports.length ? `, ${reports.length - ok.length} failed` : '')
   );
   return lines.join('\n');

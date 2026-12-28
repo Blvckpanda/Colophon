@@ -1,8 +1,8 @@
 /**
- * index.js — public library entry point.
+ * index.js — public library entry point for Colophon.
  *
  * @example
- *   import { convert } from 'tympan';
+ *   import { convert } from 'colophon-pdf';
  *   const { master, email, detection, verification } = await convert('deck.html', {
  *     email: true,
  *     probe: /www\.example\.city/,
@@ -11,13 +11,12 @@
  *
  * @example
  *   // Batch: one warm browser for many inputs.
- *   import { convertMany } from 'tympan';
+ *   import { convertMany } from 'colophon-pdf';
  *   const { ok, entries } = await convertMany(['a.html', 'b.html'], {
  *     perInput: (input) => ({ out: `dist/${input.replace(/\.html$/, '')}.pdf` }),
  *   });
  */
-export {
-  convert,
+export { convert,
   convertMany,
   measureSections,
   resolveGeometry,
@@ -35,7 +34,34 @@ export { stampPdf, placementFor, fontSizeFor, STAMP_OPACITY } from './stamp.js';
 export { splitPdf } from './split.js';
 export { findChromium, launchOptions } from './browser.js';
 export { downscaleImagesInPage, mergeFooter } from './email.js';
-export { verifyOutputs, extractPages, probeRegex } from './verify.js';
+export { verifyOutputs, applyPageBudget, extractPages, probeRegex } from './verify.js';
+export { PRODUCT, PRODUCT_NAME, PACKAGE_NAME, VERSION, PRODUCER, RECEIPT_SCHEMA_VERSION, env } from './brand.js';
+export { PRESETS, PRESET_NAMES, presetDefaults, applyPreset } from './presets.js';
+export { PROFILES, PROFILE_NAMES, profileDefaults, applyProfile } from './profiles.js';
+export {
+  buildReceipt,
+  writeReceipt,
+  buildProofSheetPdf,
+  writeProofSheet,
+  sha256Hex,
+  PROOF_PAGE_SIZE,
+} from './receipt.js';
+export {
+  BUNDLE_FORMAT,
+  BUNDLE_FORMAT_VERSION,
+  BUNDLE_EXTENSION,
+  MAX_BUNDLE_BYTES,
+  MAX_SOURCE_HTML_BYTES,
+  stableStringify,
+  computeBundleHash,
+  defaultBundlePath,
+  defaultReplayPath,
+  validateBundle,
+  loadBundle,
+  assertEngineCompatible,
+  bundle,
+  replay,
+} from './bundle.js';
 export {
   TARGET_FILL,
   fillRatio,

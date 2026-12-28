@@ -15,7 +15,7 @@
  *      text probe on the last page.
  *
  * Determinism (v0.5): every output carries fixed timestamps, a
- * content-derived /ID and a `tympan:<hash>` keyword over the source bytes
+ * content-derived /ID and a `colophon:<hash>` keyword over the source bytes
  * plus output-affecting options — identical input produces byte-identical
  * output under the pinned engine.
  */
@@ -36,9 +36,10 @@ import {
   PORTRAIT_CONTENT_W,
   DEFAULT_CONTENT_MAX_WIDTH,
   clampViewportSizedBlocksInPage,
+  captureSnapshotInPage,
 } from './template.js';
 import { detectSectionsInPage, capturePreludeInPage, withPrelude } from './detect.js';
-import { verifyOutputs } from './verify.js';
+import { verifyOutputs, applyPageBudget } from './verify.js';
 import { judgePage, summarizeQuality } from './metrics.js';
 import { auditSourceInPage } from './lint.js';
 import { auditAccessibilityInPage } from './a11y.js';
@@ -53,6 +54,7 @@ import { PDF_A_PART, PDF_A_CONFORMANCE } from './tagged.js';
 import { inlineLocalAssets } from './assets.js';
 import { estimateTocPages, buildTocHtml } from './toc.js';
 import { applyPreset, PRESET_NAMES } from './presets.js';
+import { applyProfile } from './profiles.js';
 
 /** Final page geometry in pt (PDF points, 72/inch) — landscape values. */
 export const PAGE_GEOMETRY = {
@@ -66,7 +68,7 @@ export const DEFAULT_MARGINS = { top: 0.4, bottom: 0.4, left: 0.5, right: 0.5 };
 
 /** Temp workspace for per-section PDFs (caller cleans up). */
 export function makeWorkdir() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'tympan-'));
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'colophon-'));
 }
 
 /**
@@ -85,6 +87,8 @@ export async function loadAndExtract(browser, inputPath, selector, opts = {}) {
     offline: opts.offline,
     allowNet: opts.allowNet,
     mainUrl: url,
+    capture: opts.capture,
+    replay: opts.replay,
     onProgress: opts.onProgress,
   });
   await gate.arm();
@@ -138,11 +142,11 @@ export async function loadAndExtract(browser, inputPath, selector, opts = {}) {
   const docTitle = await page.evaluate(() => (document.title || '').trim() || null);
   // Read-only audit of the source, gathered on the visit we already make: the
   // document's own print CSS, fixed/viewport-sized blocks and images that
-  // failed to load. `tympan lint` explains these; nothing here changes output.
+  // failed to load. `colophon lint` explains these; nothing here changes output.
   const audit = await page.evaluate(auditSourceInPage);
   // The accessibility audit (SPEC §4 Phase 2's lint half) costs a second
   // body walk with per-element computed styles, so it runs only when lint
-  // asks for it: `tympan lint --a11y`. Nothing here changes output either.
+  // asks for it: `colophon lint --a11y`. Nothing here changes output either.
   const a11y = opts.auditA11y ? await page.evaluate(auditAccessibilityInPage) : null;
   const footerHtml = await page.evaluate(() => {
     // Trailing band that becomes part of the last page. Ordered: deck-style
@@ -161,6 +165,16 @@ export async function loadAndExtract(browser, inputPath, selector, opts = {}) {
       document.querySelector('body > .footer');
     return band ? band.outerHTML : null;
   });
+  // Capture bundles snapshot the final DOM (scripts stripped, local images
+  // already inlined, original base URL pinned). Done before close, after every
+  // wait/measurement/audit that could mutate or read the page.
+  if (opts.capture && !opts.capture.snapshotHtml) {
+    const snap = await page.evaluate(captureSnapshotInPage);
+    if (snap && typeof snap.html === 'string') {
+      opts.capture.snapshotHtml = snap.html;
+      opts.capture.baseUrl = snap.baseUrl || null;
+    }
+  }
   await page.close();
   return {
     templateHtml,
@@ -209,6 +223,8 @@ export async function printSection(browser, templateHtml, sectionHtml, outPath, 
   const gate = armRequestPolicy(page, {
     offline: opts.offline,
     allowNet: opts.allowNet,
+    capture: opts.capture,
+    replay: opts.replay,
     onProgress: opts.onProgress,
   });
   await gate.arm();
@@ -290,7 +306,7 @@ export async function printSection(browser, templateHtml, sectionHtml, outPath, 
  * Measure every section for the page it would be printed on, WITHOUT printing.
  *
  * The same layout the printer uses — the clean template at the page's own
- * content width, fonts and images settled — so `tympan preview` can show where
+ * content width, fonts and images settled — so `colophon preview` can show where
  * the cut will fall and how full each sheet will be before a single byte of
  * PDF exists. The shrink here is the printer's INITIAL estimate; the printer
  * still closes the loop by printing and counting pages, which a preview cannot
@@ -309,6 +325,8 @@ export async function measureSections(browser, templateHtml, sections, geo, opts
     const gate = armRequestPolicy(page, {
       offline: opts.offline,
       allowNet: opts.allowNet,
+      capture: opts.capture,
+      replay: opts.replay,
       onProgress: opts.onProgress,
     });
     await gate.arm();
@@ -450,8 +468,8 @@ function buildBackgroundStream(w, h, c) {
  * When `opts.bgColor` is set, each final page's content stream gets the
  * full-page fill PREPENDED, so the document's own background (e.g. a dark
  * theme) covers the whole sheet, margins included.
- * Metadata is deterministic: fixed timestamps, `tympan:<hash>` keyword,
- * content-derived /ID, tympan Producer — save() runs updateMetadata:false
+ * Metadata is deterministic: fixed timestamps, `colophon:<hash>` keyword,
+ * content-derived /ID, colophon Producer — save() runs updateMetadata:false
  * or pdf-lib overwrites Producer/ModDate (verified empirically).
  * @param {Array<{file?: string, pdfBytes?: Buffer}>} items per-section PDFs
  * @param {object} [opts] { title, author, subject, creator, outline,
@@ -568,14 +586,29 @@ export function hashInput(inputPath, options) {
   // W2/W3 options change bytes too, but they are all opt-in: hashing them
   // only when set keeps the digest (and therefore every byte) of a default
   // section-mode run EXACTLY where v0.7 left it.
-  if (options.layout === 'auto' || options.toc || options.pageFooter || (options.fill && options.fill !== 'balanced')) {
+  if (options.layout === 'auto' || options.toc || options.pageFooter || options.footerFromTitle || (options.fill && options.fill !== 'balanced')) {
     h.update(
       'extra\0' +
         JSON.stringify({
           layout: options.layout || null,
           toc: !!options.toc,
           pageFooter: options.pageFooter || null,
+          footerFromTitle: !!options.footerFromTitle,
           fill: options.fill || null,
+        })
+    );
+  }
+  // Standards and finishing passes change the output bytes too. They are all
+  // opt-in, so default section-mode digests stay stable unless one is asked
+  // for; a tagged run and an untagged run can never share an input hash.
+  if (options.tagged || options.pdfa || options.minify || options.watermark) {
+    h.update(
+      'finish\0' +
+        JSON.stringify({
+          tagged: !!options.tagged,
+          pdfa: !!options.pdfa,
+          minify: !!options.minify,
+          watermark: options.watermark || null,
         })
     );
   }
@@ -642,7 +675,7 @@ export function resolveOutputs(inputPath, options = {}) {
     try {
       seg = decodeURIComponent(new URL(inputPath).pathname.split('/').filter(Boolean).pop() || '');
     } catch { /* keep empty */ }
-    base = seg.replace(/\.html?$/i, '') || 'tympan-output';
+    base = seg.replace(/\.html?$/i, '') || 'colophon-output';
   } else {
     base = inputPath.replace(/\.html?$/i, '');
   }
@@ -655,7 +688,22 @@ export async function convert(inputPath, raw = {}) {
   // A preset is a documented bundle of defaults folded UNDER explicit options
   // (src/presets.js). Applied here, not just in the CLI, so the HTTP API can
   // use the same vocabulary; the CLI validates the name for a friendly error.
-  const options = raw.preset ? applyPreset(raw.preset, raw) : raw;
+  // Profile defaults fold over the preset and under explicit flags, so a
+  // contract (accessible/archive/document) can be combined with document
+  // furniture (book/contract/invoice) without either silently winning.
+  let options = raw.preset ? applyPreset(raw.preset, raw) : raw;
+  options = applyProfile(options.profile, options);
+  // A page budget requires a page count to check against; the verification
+  // pass is what produces it. Fail before doing any render work rather than
+  // pretending a budget was enforced.
+  if (options.maxPages != null && options.verify === false) {
+    throw new Error('maxPages requires verification: remove verify:false / --no-verify to enforce a page budget');
+  }
+  if (options.maxPages != null) {
+    const n = Number(options.maxPages);
+    if (!Number.isInteger(n) || n < 1) throw new Error('maxPages must be a positive integer');
+    options = { ...options, maxPages: n };
+  }
   if (raw.preset && !PRESET_NAMES.includes(raw.preset)) {
     throw new Error(`unknown preset "${raw.preset}" (known presets: ${PRESET_NAMES.join(', ')})`);
   }
@@ -696,6 +744,31 @@ export async function convert(inputPath, raw = {}) {
     const owned = options.browser ? null : await chromium.launch(launchOptions(options));
     const browser = options.browser || owned;
     try {
+      // Bundle capture records the actual engine version; bundle replay refuses
+      // a different browser build before rendering (engine drift = byte drift).
+      if (typeof browser.version === 'function') {
+        let actualVersion = null;
+        try {
+          actualVersion = await browser.version();
+        } catch {
+          actualVersion = null;
+        }
+        if (options._capture && actualVersion && !options._capture.browserVersion) {
+          options._capture.browserVersion = actualVersion;
+        }
+        if (options._requireBrowserVersion && actualVersion !== options._requireBrowserVersion) {
+          const message =
+            `Bundle engine mismatch: captured with Chromium ${options._requireBrowserVersion}, ` +
+            `this runtime launches ${actualVersion || 'unknown'}. Replay in the pinned engine or pass allowEngineMismatch.`;
+          if (options._allowEngineMismatch) {
+            if (options._engineState) options._engineState.browserMismatch = true;
+          } else {
+            const err = new Error(message);
+            err.code = 'ENGINE_MISMATCH';
+            throw err;
+          }
+        }
+      }
       if (onProgress) onProgress('start', { inputPath });
       // Count every blocked request centrally and pass the wrapped progress
       // down so security blocks surface in whatever reporting the caller uses.
@@ -710,7 +783,13 @@ export async function convert(inputPath, raw = {}) {
         }
         if (onProgress) onProgress(event, data);
       };
-      const secOpts = { offline: options.offline, allowNet: options.allowNet, onProgress: progress };
+      const secOpts = {
+        offline: options.offline,
+        allowNet: options.allowNet,
+        onProgress: progress,
+        capture: options._capture || null,
+        replay: options._replay || null,
+      };
       const {
         templateHtml,
         detection,
@@ -778,9 +857,13 @@ export async function convert(inputPath, raw = {}) {
             }))
           : null,
         bgColor: cssColorToRgb(background),
-        contentHash: hashInput(inputPath, hashedOpts),
+        // Replay supplies the captured content hash: the snapshot temp path is
+        // not the original input, and the PDF /ID + keyword must match exactly.
+        contentHash: options._contentHash || hashInput(inputPath, hashedOpts),
         offline: options.offline,
         allowNet: options.allowNet,
+        capture: options._capture || null,
+        replay: options._replay || null,
       };
       // ---------------------------------------------------------- flow
       // Opt-in: let Chromium paginate the whole body once. Nothing is
@@ -941,7 +1024,7 @@ export async function convert(inputPath, raw = {}) {
           brokenImages: [], // per-page image failures need the DOM; flow measures the PDF
           blockedRequests: blockedDetails,
         };
-        const verification = verifyFlow(finalAnalysis, {
+        const verification = applyPageBudget(verifyFlow(finalAnalysis, {
           probe: options.probe,
           overflowPx: printedDom.overflowPx,
           strandedHeadingPages,
@@ -949,7 +1032,7 @@ export async function convert(inputPath, raw = {}) {
           scale: chosenScale,
           fillPolicy,
           sizeBytes: fs.statSync(outputs.master).size,
-        });
+        }), options.maxPages);
         if (onProgress) onProgress('pass-done', { sections: limited.length, outPath: outputs.master });
         return {
           master: outputs.master,
@@ -958,6 +1041,8 @@ export async function convert(inputPath, raw = {}) {
           detection,
           contentMaxWidth,
           contentWidthRequested,
+          contentHash: docOpts.contentHash,
+          profile: options.profile || 'web',
           geometry: geo,
           background,
           blockedRequests: blockedCount,
@@ -1007,7 +1092,7 @@ export async function convert(inputPath, raw = {}) {
       const printedSections = options.toc
         ? [
             {
-              id: 'tympan-toc',
+              id: 'colophon-toc',
               title: 'Contents',
               html: buildTocHtml(
                 limited.map((s, i) => ({ title: s.title ?? null, id: s.id, page: tocSheets + i + 1 }))
@@ -1064,6 +1149,8 @@ export async function convert(inputPath, raw = {}) {
         detection,
         contentMaxWidth,
         contentWidthRequested,
+        contentHash: docOpts.contentHash,
+        profile: options.profile || 'web',
         geometry: geo,
         background,
         blockedRequests: blockedCount,
@@ -1103,7 +1190,7 @@ export async function convert(inputPath, raw = {}) {
       };
       result.quality = summarizeQuality(result.pages, { targetFill: options.targetFill });
       // Everything the document asked for and did not get, carried with the
-      // result so `tympan lint` can name one lost image instead of only
+      // result so `colophon lint` can name one lost image instead of only
       // reporting a sparse page. `brokenImages` is per printed page (what the
       // PDF is missing); `sourceBrokenImages` is what the author's own page
       // could not load — the fallback when sections dropped the reference
@@ -1117,10 +1204,10 @@ export async function convert(inputPath, raw = {}) {
         blockedRequests: blockedDetails,
       };
       if (options.verify !== false) {
-        result.verification = await verifyOutputs(result, {
+        result.verification = applyPageBudget(await verifyOutputs(result, {
           ...options,
           expectedPages: options.toc ? limited.length + tocSheets : limited.length,
-        });
+        }), options.maxPages);
       }
       return result;
     } finally {

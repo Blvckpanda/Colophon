@@ -1,9 +1,10 @@
 /**
- * browser.js — Chromium discovery for tympan.
+ * browser.js — Chromium discovery for Colophon.
  *
  * Resolution order:
  *   1. explicit override in options (testability)
- *   2. TYMPAN_CHROMIUM environment variable
+ *   2. COLOPHON_CHROMIUM environment variable (legacy TYMPAN_CHROMIUM is read
+ *      during the migration window)
  *   3. Playwright-managed browser cache (newest chromium-* build), scanned for
  *      a real chrome executable on Windows / macOS / Linux
  *   4. null — callers surface a clear "run npx playwright install chromium"
@@ -12,6 +13,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { env } from './brand.js';
 
 const EXECUTABLE_CANDIDATES = [
   // Windows
@@ -65,10 +67,10 @@ function cacheRoots() {
  * @returns {string|null} absolute path, or null when nothing usable was found
  */
 export function findChromium(options = {}) {
-  const explicit = options.executablePath || process.env.TYMPAN_CHROMIUM;
+  const explicit = options.executablePath || env('CHROMIUM');
   if (explicit) {
     if (!fs.existsSync(explicit)) {
-      throw new Error(`TYMPAN_CHROMIUM points to a missing file: ${explicit}`);
+      throw new Error(`COLOPHON_CHROMIUM (or legacy TYMPAN_CHROMIUM) points to a missing file: ${explicit}`);
     }
     return explicit;
   }
@@ -86,7 +88,7 @@ export function launchOptions(options = {}) {
   const exe = findChromium(options);
   if (!exe) {
     throw new Error(
-      'Chromium not found. Run `npx playwright install chromium`, or point TYMPAN_CHROMIUM at a chrome executable.'
+      'Chromium not found. Run `npx playwright install chromium`, or point COLOPHON_CHROMIUM at a chrome executable.'
     );
   }
   return {

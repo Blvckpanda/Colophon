@@ -65,7 +65,7 @@ function coldConvert(fixturePath, outPath) {
   const out = path.join(outPath);
   const res = spawnSync(
     process.execPath,
-    [path.join(root, 'bin', 'tympan.js'), fixturePath, '--format', 'a4',
+    [path.join(root, 'bin', 'colophon.js'), fixturePath, '--format', 'a4',
      '--title', 'cold determinism', '--json', '-o', out],
     { encoding: 'utf8', timeout: 240000 }
   );

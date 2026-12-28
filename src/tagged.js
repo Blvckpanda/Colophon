@@ -14,7 +14,7 @@
  *        reader's window title bar, not hidden behind the page)
  *   /Lang                                         (screen readers pick a voice)
  *   an /Metadata XMP packet the pipeline OWNS: deterministic timestamps, the
- *        tympan producer, the document's title/author/subject, the PDF/UA-1
+ *        Colophon producer, the document's title/author/subject, the PDF/UA-1
  *        identifier, and — with `--pdfa` — the PDF/A-2 identification schema
  *        (pdfaid:part 2, conformance B). Replacing Chromium's packet is what
  *        removes its wall-clock dates, which is why this lives in
@@ -30,7 +30,7 @@
  *     flow-only flag (enforced upstream, error here is unreachable). The
  *     PDF/A tail lands on the finished single print for the same reason.
  *   - The structure tree is Chromium's, at its fidelity and its engine pin.
- *     tympan does not synthesize tags of its own. A downstream validator may
+ *     Colophon does not synthesize tags of its own. A downstream validator may
  *     still report engine-level findings (the unmarked page-fill/clip ops;
  *     figure alt text) — those are the engine's or the source document's to
  *     fix, named in SPEC §6.
@@ -38,13 +38,10 @@
  *     (veraPDF) accepts and rejects on that output is measured and recorded
  *     in SPEC §6, not asserted.
  */
-import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { PDFArray, PDFDict, PDFHexString, PDFName, PDFRawStream, PDFRef, PDFString } from 'pdf-lib';
-
-const require = createRequire(import.meta.url);
-const { version: TYMPAN_VERSION } = require('../package.json');
+import { PRODUCER } from './brand.js';
 
 /** The mirrored fixed epoch: same semantics as finalize.js's FIXED_DATE. */
 export const TAGGED_XMP_DATE = '2000-01-01T00:00:00Z';
@@ -104,7 +101,7 @@ function xmlEscape(s) {
  * @returns {string}
  */
 export function buildTaggedXmp(opts = {}) {
-  const producer = opts.producer ?? `tympan ${TYMPAN_VERSION}`;
+  const producer = opts.producer ?? PRODUCER;
   const lines = [
     '<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>',
     '<x:xmpmeta xmlns:x="adobe:ns:meta/">',
@@ -176,7 +173,7 @@ export function applyStandardsTail(doc, opts = {}) {
     // A tagged print without a documented language must not keep the
     // engine's locale fallback: /Lang naming the printing machine's locale
     // is both wrong and non-deterministic across machines. The gap is the
-    // source's to fix — `tympan lint --a11y` names it (a11y-html-lang).
+    // source's to fix — `colophon lint --a11y` names it (a11y-html-lang).
     doc.catalog.delete(PDFName.of('Lang'));
   }
   // Replace (not merge) Chromium's own metadata stream: ours is the

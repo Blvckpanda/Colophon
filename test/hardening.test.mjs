@@ -163,7 +163,7 @@ test('tympan-ui: every route requires the per-session token', async () => {
     const page = await fetch(`${url}/?key=${TOKEN}`, { headers: { connection: 'close' } });
     assert.equal(page.status, 200);
     const text = await page.text();
-    assert.match(text, /tympan ui/);
+    assert.match(text, /colophon ui/);
     assert.ok(text.includes(TOKEN), 'the page carries its own key in the client code');
   } finally {
     await settleServer(server);

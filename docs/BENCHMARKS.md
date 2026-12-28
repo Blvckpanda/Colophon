@@ -1,5 +1,11 @@
 # Corpus numbers
 
+> **Historical evidence note (Colophon 0.10.0):** the generated runs below were
+> measured under Tympan 0.9.x before the Colophon rename. Their numbers, engine
+> pin, and corpus hash remain valid evidence for that code state; names and
+> commands inside the generated tables use the former brand. Re-run
+> `npm run corpus` on Colophon to publish a fresh Colophon-branded report.
+
 This file records benchmark runs of the same measurement. The Latest section
 below is `scripts/corpus.mjs`'s generated output for the current build — do
 not edit it by hand — measuring four modes in ONE run. The Archived run beneath

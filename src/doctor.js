@@ -1,9 +1,9 @@
 /**
- * doctor.js — `tympan doctor`: environment and engine checks.
+ * doctor.js — `colophon doctor`: environment and engine checks.
  *
  * The checks are pure functions over injected inputs (unit-testable without
  * a browser); runDoctor() gathers the real data. Required checks failing
- * means tympan cannot produce correct output — doctor exits non-zero so CI
+ * means Colophon cannot produce correct output — doctor exits non-zero so CI
  * and setup scripts can gate on it. ffmpeg is informational (only the
  * asset/demo-GIF script uses it).
  */
@@ -68,13 +68,13 @@ export function doctorChecks(env) {
     name: 'chromium',
     ok: !!env.chromiumPath,
     required: true,
-    detail: env.chromiumPath || 'not found — run npx playwright install chromium (or set TYMPAN_CHROMIUM)',
+    detail: env.chromiumPath || 'not found — run npx playwright install chromium (or set COLOPHON_CHROMIUM)',
   });
   checks.push({
     name: 'ffmpeg (demo GIF)',
     ok: !!env.ffmpegPath,
     required: false,
-    detail: env.ffmpegPath ? 'on PATH' : 'not on PATH — scripts/capture-assets.mjs will skip demo.gif',
+    detail: env.ffmpegPath ? 'on PATH' : 'not on PATH — optional; conversions do not need ffmpeg',
   });
   return checks;
 }

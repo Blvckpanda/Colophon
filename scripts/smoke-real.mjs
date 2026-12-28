@@ -1,12 +1,12 @@
 /**
  * smoke-real.mjs — acceptance run against a REAL deck on this machine.
  *
- *   TYMPAN_REAL_DECK=path/to/deck.html npm run smoke:real
+ *   COLOPHON_REAL_DECK=path/to/deck.html npm run smoke:real
  *
  * Converts the deck through the library and asserts:
  *   - page count === detected section count on both master and email outputs
- *   - the probe text (TYMPAN_REAL_PROBE, or a per-deck default) is on the last
- *     page of both outputs
+ *   - the probe text (COLOPHON_REAL_PROBE, or a per-deck default) is on the last
+ *     page of both outputs (legacy TYMPAN_REAL_* names are still read)
  *   - the email variant is substantially smaller (image-heavy decks shrink;
  *     the ratio depends on the deck's image entropy)
  * Skips with exit 0 (not a failure) when no deck is configured or present.
@@ -16,10 +16,11 @@ import path from 'node:path';
 import os from 'node:os';
 import { convert } from '../src/index.js';
 import { findChromium } from '../src/browser.js';
+import { env } from '../src/brand.js';
 
-const DECK = process.env.TYMPAN_REAL_DECK
+const DECK = env('REAL_DECK')
   || path.join(os.homedir(), 'Documents', 'deck.html');
-const PROBE = process.env.TYMPAN_REAL_PROBE || null;
+const PROBE = env('REAL_PROBE') || null;
 
 // The "email variant is smaller" assertion only means something when the deck
 // actually carries raster images to downscale. A text-only deck (webfonts
@@ -31,7 +32,7 @@ const hasRasterImages =
   || /url\([^)]*\.(?:png|jpe?g|gif|webp|avif)/i.test(deckHtml);
 
 if (!fs.existsSync(DECK)) {
-  console.log(`SKIP: no real deck configured (set TYMPAN_REAL_DECK); looked at ${DECK}`);
+  console.log(`SKIP: no real deck configured (set COLOPHON_REAL_DECK); looked at ${DECK}`);
   process.exit(0);
 }
 if (!findChromium()) {

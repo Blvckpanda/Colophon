@@ -123,3 +123,31 @@ export async function verifyOutputs(result, options = {}) {
     outputs,
   };
 }
+
+/**
+ * Enforce a page budget on an already-built verification result. The budget
+ * is a document contract ("this statement must fit two sheets"), not a layout
+ * hint: an over-budget render fails verification instead of being silently
+ * shortened or scaled. `maxPages` is validated in convert(), so this helper
+ * stays pure and total.
+ *
+ * @param {object} verification verifyOutputs() or verifyFlow() result
+ * @param {number|undefined|null} maxPages positive integer, or null/undefined
+ * @returns {object} the same result, with `pageBudget` and adjusted `ok`
+ */
+export function applyPageBudget(verification, maxPages) {
+  if (maxPages == null || !verification) return verification;
+  const max = Number(maxPages);
+  let pages;
+  if (verification.mode === 'flow') {
+    pages = Number(verification.pages) || 0;
+  } else {
+    pages = Math.max(0, ...(verification.outputs || []).map((o) => Number(o.pages) || 0));
+  }
+  const pageBudget = { max, pages, ok: pages <= max };
+  return {
+    ...verification,
+    ok: verification.ok === true && pageBudget.ok,
+    pageBudget,
+  };
+}

@@ -118,7 +118,7 @@ export function flowCss(opts = {}) {
  * @returns {string}
  */
 export function buildFlowDocument(templateHtml, bodyHtml, opts = {}) {
-  const style = '<style id="tympan-flow">\n' + flowCss({ pageNumbers: opts.pageNumbers, pageFooter: opts.pageFooter, fill: opts.fill }) + '\n</style>';
+  const style = '<style id="colophon-flow">\n' + flowCss({ pageNumbers: opts.pageNumbers, pageFooter: opts.pageFooter, fill: opts.fill }) + '\n</style>';
   let doc = templateHtml.replace('<main></main>', '<main>' + bodyHtml + '</main>');
   if (!doc.includes('</head>')) doc = doc + style;
   else doc = doc.replace('</head>', style + '</head>');
@@ -126,7 +126,7 @@ export function buildFlowDocument(templateHtml, bodyHtml, opts = {}) {
   // tagged writer derives /Lang from the print document, and its fallback
   // for a lang-less one is the AGENT'S locale (en-US on this machine), which
   // would make two identical inputs differ across machines. A missing
-  // language is the source's gap — `tympan lint --a11y` names it — and
+  // language is the source's gap — `colophon lint --a11y` names it — and
   // applyTaggedTail deletes the engine's fallback instead of inventing one.
   if (opts.lang) {
     doc = doc.replace(/<html\b(?![^>]*\blang\s*=)([^>]*)>/i, (m, attrs) => `<html${attrs} lang="${opts.lang}">`);
@@ -140,7 +140,8 @@ export function buildFlowDocument(templateHtml, bodyHtml, opts = {}) {
  * @param {string} docHtml
  * @param {string} outPath
  * @param {object} geo resolveGeometry() output
- * @param {object} [opts] { offline, allowNet, waitFor, waitTimeout, onProgress, scale }
+ * @param {object} [opts] { offline, allowNet, waitFor, waitTimeout, onProgress,
+ *   capture, replay, scale }
  *   `scale` is 1 in every mode except opt-in `--fill tight`, where a bounded
  *   0.98/0.97 candidate may win (plan section 3.4; floor 0.97 by construction)
  * @returns {Promise<{overflowPx: number, widthPx: number}>} DOM overflow, in px
@@ -155,6 +156,8 @@ export async function printFlow(browser, docHtml, outPath, geo, opts = {}) {
     offline: opts.offline,
     allowNet: opts.allowNet,
     onProgress: opts.onProgress,
+    capture: opts.capture,
+    replay: opts.replay,
   });
   await gate.arm();
   try {

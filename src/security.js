@@ -227,12 +227,49 @@ async function addressViolation(host, policy) {
   return reason;
 }
 
+/** Headers that must not survive a decoded-body capture/replay round-trip. */
+function captureHeaders(headers) {
+  const out = {};
+  const drop = new Set(['content-encoding', 'content-length', 'transfer-encoding', 'connection', 'keep-alive']);
+  for (const [k, v] of Object.entries(headers || {})) {
+    const key = String(k).toLowerCase();
+    if (drop.has(key)) continue;
+    out[key] = v;
+  }
+  return out;
+}
+
+/** Serve one captured asset to the page without touching the network. */
+async function fulfillEntry(route, entry) {
+  const body = Buffer.from(String(entry && entry.body ? entry.body : ''), 'base64');
+  await route.fulfill({
+    status: (entry && entry.status) || 200,
+    headers: (entry && entry.headers) || {},
+    body,
+  });
+}
+
+function replayEntry(replay, url) {
+  const entries = replay && replay.entries;
+  if (!entries) return null;
+  if (entries instanceof Map) return entries.get(url) || null;
+  return Object.prototype.hasOwnProperty.call(entries, url) ? entries[url] : null;
+}
+
 /**
  * The blocking Playwright route handler (bind with .bind(null, policy)).
  * The source document itself is exempted: it is loaded as file:// and IS
  * the thing the user asked us to convert.
+ *
+ * Bundle hooks (opt-in, used only by bundle()/replay()):
+ *   policy.capture — first allowed GET http(s) response for a URL is fetched,
+ *     recorded (status, sanitized headers, base64 body) and served from the
+ *     record; later requests for the same URL reuse it. Redirects are recorded
+ *     with maxRedirects:0 so relative URLs resolve under their real URL.
+ *   policy.replay — every non-main request is served from the captured map or
+ *     fails closed as "not in bundle"; no real network access is possible.
  * @param {{offline: boolean, allowed: Set<string>, mainUrl: string,
- *           resolver?: Function, cache?: Map}} policy
+ *           resolver?: Function, cache?: Map, capture?: object, replay?: object}} policy
  * @param {import('playwright').Route} route
  */
 export async function requestGate(policy, route) {
@@ -243,6 +280,31 @@ export async function requestGate(policy, route) {
   // The top-level document itself: always allowed.
   if (req.isNavigationRequest() && req.frame() === req.frame().page().mainFrame() && req.url() === policy.mainUrl) {
     return route.continue();
+  }
+
+  // Replay mode: captured responses only. This runs BEFORE the normal network
+  // policy because the bundle is already the policy's result; misses fail
+  // closed instead of falling through to the live network.
+  if (policy.replay && policy.replay.entries) {
+    if (url.protocol === 'data:' || url.protocol === 'blob:' || url.protocol === 'about:') {
+      await route.continue();
+      return null;
+    }
+    const hit = replayEntry(policy.replay, req.url());
+    if (hit) {
+      try {
+        await fulfillEntry(route, hit);
+      } catch {
+        try {
+          await route.abort('failed');
+        } catch {
+          /* page observes its own load failure */
+        }
+      }
+      return null;
+    }
+    route.abort('blockedbyclient');
+    return url.protocol === 'file:' ? 'file:// read' : 'not in bundle';
   }
 
   let blocked = null;
@@ -259,6 +321,46 @@ export async function requestGate(policy, route) {
     route.abort('blockedbyclient');
     return blocked;
   }
+
+  // Capture mode: record every allowed GET over http(s) and serve it from the
+  // record (first fetch wins), so print passes and replay see identical bytes.
+  if (policy.capture && route.fetch && route.fulfill) {
+    const method = typeof req.method === 'function' ? req.method() : 'GET';
+    if (method === 'GET' && (url.protocol === 'http:' || url.protocol === 'https:')) {
+      if (!policy.capture.entries) policy.capture.entries = new Map();
+      const existing = replayEntry(policy.capture, req.url());
+      if (existing) {
+        await fulfillEntry(route, existing);
+        return null;
+      }
+      try {
+        // maxRedirects: 0 keeps 3xx responses as their own entries; the browser
+        // follows Location and requests the target, which gets captured too.
+        const response = await route.fetch({ maxRedirects: 0 });
+        const body = await response.body();
+        // APIResponse exposes headers()/headersArray(), not Response.allHeaders().
+        const headers = captureHeaders(response.headers());
+        const entry = {
+          status: response.status(),
+          headers,
+          body: body.toString('base64'),
+        };
+        policy.capture.entries.set(req.url(), entry);
+        await fulfillEntry(route, entry);
+        return null;
+      } catch {
+        // Network failures behave like the ungated request would: let the page
+        // see a failed load rather than turning a capture into a hard crash.
+        try {
+          await route.continue();
+        } catch {
+          /* the page observes its own load failure */
+        }
+        return null;
+      }
+    }
+  }
+
   await route.continue();
   return null;
 }
@@ -274,6 +376,8 @@ export function armRequestPolicy(page, opts = {}) {
     offline: !!opts.offline,
     allowed: new Set((opts.allowNet || []).map((h) => h.toLowerCase().trim()).map(normalizeHost).filter(Boolean)),
     mainUrl: opts.mainUrl || null,
+    capture: opts.capture || null,
+    replay: opts.replay || null,
   };
   let count = 0;
   const handler = requestGate.bind(null, policy);

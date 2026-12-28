@@ -22,6 +22,8 @@ jobs:
         env:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
       - run: npm test
+      - name: Docs consistency
+        run: npm run docs:check
       - name: Smoke convert (fixture → PDF → verify)
         run: |
           npx playwright install chromium

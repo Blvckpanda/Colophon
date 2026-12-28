@@ -10,7 +10,7 @@
  *
  * Both must carry identical metadata semantics or "same input, same bytes"
  * becomes a per-mode accident: fixed timestamps, a content-derived /ID, the
- * `tympan:<hash>` keyword, and the same Producer string. Keeping that in one
+ * `colophon:<hash>` keyword, and the same Producer string. Keeping that in one
  * function is what makes the determinism test meaningful for both.
  *
  * The order of the calls below is load-bearing: pdf-lib serialises metadata in
@@ -19,18 +19,15 @@
  */
 import fs from 'node:fs';
 import crypto from 'node:crypto';
-import { createRequire } from 'node:module';
 import { PDFDocument, PDFHexString, PDFName, PDFRawStream, PDFArray, PDFRef } from 'pdf-lib';
 import { applyStandardsTail } from './tagged.js';
-
-const require = createRequire(import.meta.url);
-const { version: TYMPAN_VERSION } = require('../package.json');
+import { PRODUCER } from './brand.js';
 
 /** Fixed metadata epoch: every output carries the same timestamps. */
 export const FIXED_DATE = new Date(Date.UTC(2000, 0, 1, 0, 0, 0));
 
-/** Producer string written into every PDF trailer. */
-export const PRODUCER = `tympan ${TYMPAN_VERSION}`;
+/** Re-exported from brand.js so existing imports keep one source of truth. */
+export { PRODUCER };
 
 /**
  * The document /ID, derived from the input hash rather than from the output
@@ -42,7 +39,7 @@ export const PRODUCER = `tympan ${TYMPAN_VERSION}`;
 function contentId(contentHash) {
   const idHex = crypto
     .createHash('sha256')
-    .update('tympan-id\0' + (contentHash || PRODUCER))
+    .update('colophon-id\0' + (contentHash || PRODUCER))
     .digest('hex')
     .slice(0, 32);
   return PDFHexString.of(idHex);
@@ -57,7 +54,7 @@ export function applyDeterministicMetadata(doc, opts = {}) {
   doc.setProducer(PRODUCER);
   doc.setCreationDate(FIXED_DATE);
   doc.setModificationDate(FIXED_DATE);
-  if (opts.contentHash) doc.setKeywords([`tympan:${opts.contentHash}`]);
+  if (opts.contentHash) doc.setKeywords([`colophon:${opts.contentHash}`]);
   const id = contentId(opts.contentHash);
   doc.context.trailerInfo.ID = doc.context.obj([id, id]);
 }

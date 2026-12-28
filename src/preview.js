@@ -130,7 +130,7 @@ export async function buildPreviewReport(options) {
  * @returns {string} HTML
  */
 export function previewPage(opts = {}) {
-  const title = opts.title || 'tympan preview';
+  const title = opts.title || 'colophon preview';
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -176,7 +176,7 @@ export function previewPage(opts = {}) {
 </head>
 <body>
 <div id="side">
-  <h1>tympan preview</h1>
+  <h1>colophon preview</h1>
   <div class="path" id="input"></div>
   <div id="summary" class="muted">measuring…</div>
   <div style="display:flex;gap:8px;margin:10px 0">
@@ -360,7 +360,7 @@ export function contentTypeFor(file) {
  */
 export async function createPreviewServer(options = {}) {
   const input = path.resolve(options.input);
-  const shotDir = options.shotDir || fs.mkdtempSync(path.join(os.tmpdir(), 'tympan-preview-'));
+  const shotDir = options.shotDir || fs.mkdtempSync(path.join(os.tmpdir(), 'colophon-preview-'));
   const ownsShotDir = !options.shotDir;
   const state = { report: null, error: null };
   const clients = new Set();
@@ -405,7 +405,7 @@ export async function createPreviewServer(options = {}) {
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
     if (url.pathname === '/') {
-      const page = previewPage({ title: `tympan preview — ${path.basename(input)}` });
+      const page = previewPage({ title: `colophon preview — ${path.basename(input)}` });
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
       res.end(page);
       return;

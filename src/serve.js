@@ -1,5 +1,5 @@
 /**
- * serve.js — `tympan serve`: the HTTP API, and the first slice of a paid tier.
+ * serve.js — `colophon serve`: the HTTP API, and the first slice of a paid tier.
  *
  * This is a SPIKE with production-shaped seams, and it is written to be honest
  * about which parts are which:
@@ -37,6 +37,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { convert, resolveGeometry } from './pipeline.js';
+import { env } from './brand.js';
 import { formatQualityLine } from './metrics.js';
 import {
   openServeState,
@@ -46,7 +47,7 @@ import {
   STATE_VERSION,
 } from './serve-state.js';
 
-/** Default listen port for `tympan serve`. */
+/** Default listen port for `colophon serve`. */
 export const SERVE_DEFAULT_PORT = 8080;
 /** Largest accepted JSON body (bytes) — an HTML document, not an archive. */
 export const MAX_BODY_BYTES = 2 * 1024 * 1024;
@@ -79,10 +80,13 @@ export const ALLOWED_JOB_OPTIONS = [
   'toc',
   'pageFooter',
   'preset',
+  'profile',
+  'maxPages',
 ];
 
 /**
- * Parse `TYMPAN_KEYS` ("key:tenant,key2:tenant2") into a key→tenant map.
+ * Parse `COLOPHON_KEYS` ("key:tenant,key2:tenant2") into a key→tenant map.
+ * The legacy TYMPAN_KEYS name is read during the migration window.
  * Pure. A blank spec yields an empty map: no keys, no access.
  * @param {string} spec
  * @returns {Map<string, string>}
@@ -313,8 +317,8 @@ export function createJobQueue({ concurrency = 2, run, maxQueued = 32, onStatus 
  * Start the API server.
  * @param {object} options
  *   port?: number                 0 picks a free port
- *   keys?: Map<string,string>     key → tenant (default: parse TYMPAN_KEYS)
- *   concurrency?: number          jobs in flight (default TYMPAN_SERVE_CONCURRENCY or 2)
+ *   keys?: Map<string,string>     key → tenant (default: parse COLOPHON_KEYS)
+ *   concurrency?: number          jobs in flight (default COLOPHON_SERVE_CONCURRENCY or 2)
  *   ttlMs?: number                retention for finished jobs
  *   maxJobsPerTenant?: number
  *   convertImpl?: Function        injected for tests (default: the real convert)
@@ -324,7 +328,7 @@ export function createJobQueue({ concurrency = 2, run, maxQueued = 32, onStatus 
  */
 export async function createServeServer(options = {}) {
   const state = options.stateDir ? openServeState(options.stateDir) : null;
-  const keys = options.keys || parseApiKeys(process.env.TYMPAN_KEYS);
+  const keys = options.keys || parseApiKeys(env('KEYS'));
   // The persisted store contributes hashed records; env-configured keys are
   // also written to it (hashed, idempotently) so a configured key stays valid
   // across restarts, which is the point of a durable key store.
@@ -343,7 +347,7 @@ export async function createServeServer(options = {}) {
       hashedKeys.set(hash, tenant);
     }
   }
-  const concurrency = Number(options.concurrency ?? process.env.TYMPAN_SERVE_CONCURRENCY ?? 2);
+  const concurrency = Number(options.concurrency ?? env('SERVE_CONCURRENCY') ?? 2);
   const ttlMs = options.ttlMs ?? DEFAULT_TTL_MS;
   const maxJobsPerTenant = options.maxJobsPerTenant ?? MAX_JOBS_PER_TENANT;
   const maxBody = options.maxBodyBytes ?? MAX_BODY_BYTES;
@@ -352,7 +356,7 @@ export async function createServeServer(options = {}) {
   // result PDFs sit beside the journal and survive the process.
   const workdir =
     options.workdir ||
-    (state ? path.join(state.dir, 'payloads') : fs.mkdtempSync(path.join(os.tmpdir(), 'tympan-serve-')));
+    (state ? path.join(state.dir, 'payloads') : fs.mkdtempSync(path.join(os.tmpdir(), 'colophon-serve-')));
   const ownsWorkdir = !options.workdir && !state;
   const jobs = new Map();
   const meter = state ? state.loadMeter() : { version: STATE_VERSION, tenants: {} };
@@ -518,7 +522,7 @@ export async function createServeServer(options = {}) {
         : hashedKeys;
       const auth = authorize(req.headers, keys, effectiveHashed);
       if (!auth.ok) {
-        res.setHeader('www-authenticate', 'Bearer realm="tympan"');
+        res.setHeader('www-authenticate', 'Bearer realm="colophon"');
         json(res, 401, { error: auth.reason });
         return;
       }
@@ -678,7 +682,7 @@ export function jobGeometry(options = {}) {
 /** Retention policy summary, so a deploy can log what it is promising. */
 export function servePolicy(options = {}) {
   return {
-    concurrency: Number(options.concurrency ?? process.env.TYMPAN_SERVE_CONCURRENCY ?? 2),
+    concurrency: Number(options.concurrency ?? env('SERVE_CONCURRENCY') ?? 2),
     ttlMs: options.ttlMs ?? DEFAULT_TTL_MS,
     maxJobsPerTenant: options.maxJobsPerTenant ?? MAX_JOBS_PER_TENANT,
     maxBodyBytes: options.maxBodyBytes ?? MAX_BODY_BYTES,

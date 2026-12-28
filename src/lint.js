@@ -334,7 +334,7 @@ function assetFindings(ctx) {
       finding(
         'print-css-in-source',
         'note',
-        `the source carries its own print CSS (${mediaPrint} @media print block(s), ${pageRules} @page rule(s)) — tympan ignores it by design, so this PDF is not the browser's Ctrl-P output`,
+        `the source carries its own print CSS (${mediaPrint} @media print block(s), ${pageRules} @page rule(s)) — Colophon ignores it by design, so this PDF is not the browser's Ctrl-P output`,
         { mediaPrint, pageRules }
       )
     );
@@ -499,7 +499,7 @@ export function formatLintReport(reports, opts = {}) {
   const errs = reports.reduce((n, r) => n + r.errors, 0);
   const warns = reports.reduce((n, r) => n + r.warnings, 0);
   lines.push(
-    `tympan lint: ${reports.length} document(s), ${errs} error(s), ${warns} warning(s)` +
+    `colophon lint: ${reports.length} document(s), ${errs} error(s), ${warns} warning(s)` +
       (reports.length - withFindings ? `, ${reports.length - withFindings} clean` : '')
   );
   return lines.join('\n');

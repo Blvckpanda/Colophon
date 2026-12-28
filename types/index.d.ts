@@ -1,6 +1,7 @@
 /**
- * tympan — deterministic, secure, fast HTML→PDF converter.
- * One semantic section per page, runtime print-CSS defeated, self-verifying.
+ * colophon-pdf (Colophon) — deterministic, secure, verifiable HTML→PDF.
+ * Two layout engines (semantic sheet and flowing document), profiles,
+ * render receipts and proof sheets.
  */
 
 export interface ConvertOptions {
@@ -96,6 +97,18 @@ export interface ConvertOptions {
    * Explicit flags win over every preset default.
    */
   preset?: 'deck' | 'report' | 'book' | 'invoice' | 'contract';
+  /**
+   * Contract profile: web (default), document (flow + page numbers),
+   * accessible (flow + tagged), archive (flow + PDF/A-2b). Combines with a
+   * preset; explicit options win.
+   */
+  profile?: 'web' | 'document' | 'accessible' | 'archive';
+  /** Fail verification when the finished PDF exceeds this page count. */
+  maxPages?: number;
+  /** Flow-only: tagged output with the PDF/UA-1-shaped deterministic tail. */
+  tagged?: boolean;
+  /** Flow-only: PDF/A-2b-shaped output with sRGB OutputIntent. */
+  pdfa?: boolean;
   /** Set false to skip self-verification. Default true. */
   verify?: boolean;
   /**
@@ -104,7 +117,7 @@ export interface ConvertOptions {
    * Default 0.7 (TARGET_FILL).
    */
   targetFill?: number;
-  /** Path to a Chromium executable (else TYMPAN_CHROMIUM / Playwright cache). */
+  /** Path to a Chromium executable (else COLOPHON_CHROMIUM / legacy TYMPAN_CHROMIUM / Playwright cache). */
   executablePath?: string;
   /** Progress callback: (event, data). */
   onProgress?: (event: string, data: unknown) => void;
@@ -230,6 +243,13 @@ export interface ConvertResult {
   contentMaxWidth: number;
   /** Content width the document asked for, before the column cap (px). */
   contentWidthRequested: number;
+  /** Deterministic content digest recorded in the PDF keyword (missing on old results). */
+  contentHash?: string;
+  /** Contract profile used for the run (default "web"). */
+  profile?: 'web' | 'document' | 'accessible' | 'archive';
+  /** Present for bundle()/replay() results: capture/replay verification metadata. */
+  bundle?: BundleInfo | null;
+  /** Resolved page geometry, including `columnW` and `loadW`. */
   /** Resolved page geometry, including `columnW` and `loadW`. */
   geometry: ReturnType<typeof resolveGeometry>;
   /** The resolved page background carried into the output. */
@@ -250,6 +270,8 @@ export interface ConvertResult {
     strandedHeadingPages?: number[];
     /** Flow mode: whether keep-together could be measured at all. */
     keepTogether?: { measured: boolean; blocks: number | null };
+    /** Present when options.maxPages was set. */
+    pageBudget?: { max: number; pages: number; ok: boolean } | null;
     probeOk?: boolean | null;
     sizeBytes?: number | null;
     sectionCount?: number;
@@ -295,7 +317,7 @@ export interface ConvertResult {
   pages: PageQuality[];
   /** Rollup of `pages`: fill, stranded headings, splits, shrinks. */
   quality: QualitySummary;
-  /** Source-document audit behind the `tympan lint` rules. */
+  /** Source-document audit behind the `colophon lint` rules. */
   audit: SourceAudit;
 }
 
@@ -348,7 +370,7 @@ export declare function resolveGeometry(options?: ConvertOptions): {
 
 export declare function findChromium(options?: { executablePath?: string }): string | null;
 
-/** Environment/engine checks behind `tympan doctor`. */
+/** Environment/engine checks behind `colophon doctor`. */
 export declare function enginePin(): { pinned: string | null; installed: string | null; exact: boolean };
 export declare function doctorChecks(env: unknown): Array<{ name: string; ok: boolean; required: boolean; detail: string }>;
 export declare function runDoctor(): { checks: Array<{ name: string; ok: boolean; required: boolean; detail: string }>; summary: { ok: boolean; failed: number }; nodeVersion: string };
@@ -473,7 +495,7 @@ export interface A11yAudit {
   lowContrast: { el: string; ratio: number; large: boolean }[];
 }
 
-/** One scanned PDF stream with its buckets, for `tympan bytes`. */
+/** One scanned PDF stream with its buckets, for `colophon bytes`. */
 export interface ByteKindRollup {
   bytes: number;
   objects: number;
@@ -572,7 +594,7 @@ export declare function measureBlockInPage(rootSelector?: string): {
   brokenImages: SourceAssetRef[];
 };
 
-/** Default port for `tympan preview`. */
+/** Default port for `colophon preview`. */
 export declare const PREVIEW_DEFAULT_PORT: number;
 /** Sheet size in CSS px (96/inch) for a resolved geometry. */
 export declare function sheetSizePx(geo: ReturnType<typeof resolveGeometry>): { w: number; h: number };
@@ -617,7 +639,7 @@ export declare function auditSourceInPage(): {
   imageCount: number;
 };
 
-/** Default listen port for `tympan serve`. */
+/** Default listen port for `colophon serve`. */
 export declare const SERVE_DEFAULT_PORT: number;
 /** Largest accepted JSON body for a serve job (bytes). */
 export declare const MAX_BODY_BYTES: number;
@@ -626,7 +648,7 @@ export declare const MAX_JOBS_PER_TENANT: number;
 /** Design options a serve client may set; server policy is never client-set. */
 export declare const ALLOWED_JOB_OPTIONS: string[];
 
-/** Parse `TYMPAN_KEYS` (`key:tenant,key2:tenant2`) into a key → tenant map. */
+/** Parse `COLOPHON_KEYS` (`key:tenant,key2:tenant2`) into a key → tenant map (legacy `TYMPAN_KEYS` also read). */
 export declare function parseApiKeys(spec: string): Map<string, string>;
 /** Authorize a request by its headers (timing-safe; pure). */
 export declare function authorize(
@@ -808,3 +830,174 @@ export declare function goldenTest(
 
 /** Human-readable golden report (pure). */
 export declare function formatGoldenReport(report: GoldenReport): string;
+
+/* ------------------------------------------------------- brand & profiles */
+
+export declare const PRODUCT: 'colophon';
+export declare const PRODUCT_NAME: 'Colophon';
+export declare const PACKAGE_NAME: string;
+export declare const VERSION: string;
+export declare const PRODUCER: string;
+export declare const RECEIPT_SCHEMA_VERSION: string;
+export declare function env(name: string): string | undefined;
+
+export type ProfileName = 'web' | 'document' | 'accessible' | 'archive';
+export declare const PROFILES: Record<ProfileName, Partial<ConvertOptions>>;
+export declare const PROFILE_NAMES: ProfileName[];
+export declare function profileDefaults(name: ProfileName): Partial<ConvertOptions>;
+export declare function applyProfile<T extends ConvertOptions>(name: ProfileName | '' | undefined, options?: T): T;
+
+export type PresetName = 'deck' | 'report' | 'book' | 'invoice' | 'contract';
+export declare const PRESETS: Record<PresetName, Partial<ConvertOptions> & { footerFromTitle?: boolean }>;
+export declare const PRESET_NAMES: PresetName[];
+export declare function presetDefaults(name: PresetName): Partial<ConvertOptions>;
+export declare function applyPreset<T extends ConvertOptions>(name: PresetName | '' | undefined, options?: T): T;
+
+/* ------------------------------------------------------------ receipts */
+
+export interface ReceiptCheck {
+  id: string;
+  ok: boolean | null;
+  detail: string;
+}
+
+export interface ReceiptWarning {
+  code: string;
+  count?: number;
+  message: string;
+}
+
+export interface RenderReceipt {
+  schemaVersion: string;
+  receiptId: string;
+  product: { name: string; product: 'colophon'; package: string; version: string };
+  engine: { name: 'playwright-chromium'; playwright: string | null; chromium: string };
+  status: 'passed' | 'failed' | 'unverified';
+  profile: ProfileName;
+  layout: 'section' | 'flow' | null;
+  input: { label: string | null; contentHash: string | null };
+  output: { file: string; sha256: string; bytes: number; pages: number };
+  standards: {
+    tagged: { applied: true; lang: string | null } | null;
+    pdfa: { applied: true; part: string | null; conformance: string | null; profile: string | null } | null;
+  };
+  quality: {
+    pages: number;
+    targetFill: number;
+    meanFill: number;
+    minFill: number;
+    underfilledPages: number;
+    strandedHeadings: number;
+    splitKeepTogether: number;
+    shrunkPages: number;
+  } | null;
+  pageBudget: { max: number; pages: number; ok: boolean } | null;
+  /** Bundle provenance when the receipt came from bundle()/replay(); null otherwise. */
+  bundle: ReceiptBundleInfo | null;
+  checks: ReceiptCheck[];
+  warnings: ReceiptWarning[];
+  verification: ConvertResult['verification'] | null;
+  deterministic: { epoch: string; contentHash: string | null };
+  renderedAt: string;
+}
+
+export declare const PROOF_PAGE_SIZE: [number, number];
+export declare function sha256Hex(value: string | Uint8Array): string;
+export declare function buildReceipt(result: ConvertResult, meta?: { input?: string; renderedAt?: string }): RenderReceipt;
+export declare function writeReceipt(
+  result: ConvertResult,
+  meta: { input?: string; renderedAt?: string } | undefined,
+  outPath: string
+): { path: string; receipt: RenderReceipt };
+export declare function buildProofSheetPdf(receipt: RenderReceipt): Promise<Uint8Array>;
+export declare function writeProofSheet(
+  result: ConvertResult,
+  meta: { input?: string; renderedAt?: string } | undefined,
+  outPath: string,
+  receipt?: RenderReceipt | null
+): Promise<{ path: string; receipt: RenderReceipt; bytes: number }>;
+export declare function applyPageBudget<T extends { ok: boolean }>(
+  verification: T,
+  maxPages: number | null | undefined
+): T & { pageBudget?: { max: number; pages: number; ok: boolean } };
+
+/* ------------------------------------------------------------- bundles */
+
+export interface ReceiptBundleInfo {
+  format: string | null;
+  formatVersion: number | null;
+  bundleHash: string | null;
+  sourceHtmlSha256: string | null;
+  expectedPdfSha256: string | null;
+  engineMatch: boolean;
+  ok: boolean;
+  matches: { pdf: boolean; bytes: boolean; pages: boolean; receipt: boolean } | null;
+}
+
+export interface BundleExpectation {
+  pdfSha256: string;
+  pdfBytes: number;
+  pages: number;
+  receiptId: string;
+  contentHash?: string;
+}
+
+export interface BundleActual {
+  pdfSha256: string;
+  pdfBytes: number;
+  pages: number;
+  receiptId: string;
+  contentHash: string | null;
+}
+
+export interface BundleInfo {
+  format: string;
+  formatVersion: number;
+  bundleHash: string;
+  sourceHtmlSha256: string;
+  sourceLabel: string;
+  expected: BundleExpectation;
+  actual: BundleActual;
+  matches: { pdf: boolean; bytes: boolean; pages: boolean; receipt: boolean };
+  engineMatch: boolean;
+  engineProblems?: string[];
+  browserMismatch?: boolean;
+  ok: boolean;
+  path: string;
+}
+
+export interface BundleResult extends ConvertResult {
+  bundle: BundleInfo;
+}
+
+export interface BundleOptions extends ConvertOptions {
+  /** Bundle path (default `<input>.colophon.json`). */
+  bundleOut?: string;
+}
+
+export interface ReplayOptions {
+  /** Replay PDF output path (default: bundle.json -> bundle.pdf). */
+  out?: string;
+  /** Override email variant path when the bundle used email: true. */
+  emailOut?: string;
+  /** Render even when runtime pins differ; result is marked bundle.ok:false. */
+  allowEngineMismatch?: boolean;
+}
+
+export declare const BUNDLE_FORMAT: 'colophon-bundle';
+export declare const BUNDLE_FORMAT_VERSION: 1;
+export declare const BUNDLE_EXTENSION: '.colophon.json';
+export declare const MAX_BUNDLE_BYTES: number;
+export declare const MAX_SOURCE_HTML_BYTES: number;
+export declare function stableStringify(value: unknown): string;
+export declare function computeBundleHash(bundle: object): string;
+export declare function defaultBundlePath(input: string, cwd?: string): string;
+export declare function defaultReplayPath(bundlePath: string): string;
+export declare function validateBundle(bundle: unknown): { ok: boolean; errors: string[] };
+export declare function loadBundle(bundlePath: string): Record<string, unknown>;
+export declare function assertEngineCompatible(
+  bundle: Record<string, any>,
+  options?: { allowEngineMismatch?: boolean }
+): { compatible: boolean; problems: string[]; current: { colophon: string; playwright: string | null } };
+export declare function bundle(input: string, options?: BundleOptions): Promise<BundleResult>;
+export declare function replay(bundlePath: string, options?: ReplayOptions): Promise<BundleResult>;

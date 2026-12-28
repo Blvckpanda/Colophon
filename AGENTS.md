@@ -1,104 +1,148 @@
-# AGENTS.md — working notes for AI agents in this repo
+# AGENTS.md — working notes for AI agents and maintainers
 
-Project: **tympan** — deterministic, secure, fast HTML→PDF converter
-(one semantic section per page, runtime print-CSS defeated, self-verifying
-output). Package `tympan` on npm, commands `tympan` / `tympan-ui`, repo
-`Blvckpanda/Tympan`. The charter is [SPEC.md](SPEC.md) (verbatim product
-spec + adoption decisions in §10); history in [CHANGELOG.md](CHANGELOG.md).
+Project: **Colophon** (`colophon-pdf` on npm) — a print compiler for the web:
+deterministic, secure, verifiable HTML→PDF with semantic section/flow layouts,
+contract profiles, render receipts, and proof sheets. Commands: `colophon`,
+`colophon-ui` (legacy `tympan`/`tympan-ui` shims remain). Former name: Tympan
+(through 0.9.x).
+
+**Charter:** [SPEC.md](SPEC.md).
+**Docs map / canonical facts:** [docs/README.md](docs/README.md).
+**History:** [CHANGELOG.md](CHANGELOG.md).
+**Migration:** [docs/MIGRATION.md](docs/MIGRATION.md).
+
+## Read first
+
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — module ownership, invariants,
+  extension guide.
+- [docs/TESTING.md](docs/TESTING.md) — gates and test map.
+- [docs/RELEASING.md](docs/RELEASING.md) — release and engine-pin policy.
+- [docs/DETERMINISM.md](docs/DETERMINISM.md) — exact reproducibility contract.
 
 ## Layout
 
 | Path | Owns |
 |---|---|
-| `src/pipeline.js` | convert() orchestration, geometry, printSection shrink loop, merge, outline, wait-for |
-| `src/template.js` | clean-document builder + background/width measurement (in-page fns: DOM-only, no Node scope) |
-| `src/detect.js` | section-detection ladder + prelude capture (in-page) |
+| `src/pipeline.js` | `convert()`/`convertMany()`, geometry, section engine, flow dispatch, page-budget hookup, presets/profiles application |
+| `src/template.js` | clean-document builder, background/width measurement, clamped widths, viewport-sized-block rewrite (in-page) |
+| `src/detect.js` | section-detection ladder and prelude capture (in-page) |
+| `src/flow.js` | flow document print, PDF analysis, flow verification, TOC/outline mapping |
+| `src/auto.js` | pure layout-choice arithmetic |
 | `src/email.js` | image downscale + footer merge |
-| `src/security.js` | request gate: file:// + private/metadata blocks, --offline/--allow-net (pure decision fns + Playwright arm helper) |
-| `src/verify.js` | output verification + `probeRegex` (probes are case-insensitive, whitespace-flexible, strings match literally) |
-| `src/doctor.js` | `tympan doctor`: env/engine checks (pure over injected inputs) |
-| `src/report.js` | `--json` report serializer (pure) |
-| `src/browser.js` | Chromium discovery (`TYMPAN_CHROMIUM` env override, Playwright cache scan) |
-| `src/ui/server.js` + `bin/tympan-ui.js` | zero-dep preview UI (SSE progress, live reload) |
-| `src/argv.js` | CLI flag/value parsing (pure: returns data + `errors`, no I/O) |
-| `src/glob.js` | glob expansion for CLI inputs (`*`, `?`, `[...]`, `**`); pure matcher, sorted expansion, URLs pass through verbatim |
-| `src/golden.js` | `tympan test`: page fingerprints, baseline record/compare, pure `compareFingerprints`, in-page rasterizers |
-| `bin/tympan.js` | thin CLI wrapper (subcommands `doctor`/`test`; multi-input, stdin, glob, -o routing) |
-| `test/*.test.mjs` | node:test suites; spill pins shrink-to-fit; fidelity pins portrait/bg/determinism/security; phase1 pins waits/doctor/json/file-leak E2E; inputs pins glob+argv; batch pins multi-input/stdin/stdout E2E; golden pins record/match/diff/stale |
-| `scripts/smoke-real.mjs` | real-deck acceptance (`TYMPAN_REAL_DECK` / `TYMPAN_REAL_PROBE`) |
-| `scripts/capture-assets.mjs` | re-shoots `assets/tympan-ui.png` + `assets/social-card.png` + `assets/demo.gif` (ffmpeg) |
-| `scripts/gen-image-fixture.mjs` | test-time photo-like image fixture generator (writes into gitignored test/out/) |
+| `src/security.js` | request gate (file://, private/metadata blocks, `--offline`, `--allow-net`) |
+| `src/assets.js` | inline allowed local sibling images as data URIs |
+| `src/verify.js` | output verification, probe matcher, `applyPageBudget()` |
+| `src/finalize.js` | deterministic metadata, content `/ID`, keyword, Producer, outlines, dedupe |
+| `src/tagged.js` | XMP, tagged tail (PDF/UA-1-shaped), PDF/A-2b tail, link alt descriptions |
+| `src/brand.js` | product identity, version, Producer, receipt schema, legacy env fallback |
+| `src/profiles.js` | contract profiles (`web`, `document`, `accessible`, `archive`) |
+| `src/presets.js` | document-furniture presets (`deck`, `report`, `book`, `invoice`, `contract`) |
+| `src/receipt.js` | deterministic render receipt + separate proof-sheet PDF |
+| `src/bundle.js` | capture bundles (`bundle()`), offline replay (`replay()`), integrity hash + engine-pin verification |
+| `src/report.js` | stable `--json` report serializer |
+| `src/metrics.js` | page fill/shrink quality and rollups |
+| `src/lint.js` / `src/a11y.js` | lint rules and source accessibility audit |
+| `src/bytes.js` / `src/minify.js` / `src/stamp.js` / `src/split.js` | size audit and deterministic finishing passes |
+| `src/golden.js` | pixel-golden regression, baselines, diff images |
+| `src/preview.js` / `src/ui/server.js` | loopback preview and token-gated local UI |
+| `src/serve.js` / `src/serve-state.js` | HTTP service, tenant jobs, queue, TTL, durable single-machine state |
+| `src/doctor.js` | environment/engine checks |
+| `src/argv.js` / `src/glob.js` / `src/browser.js` | pure flag parsing, glob expansion, Chromium discovery |
+| `bin/colophon.js` / `bin/colophon-ui.js` | thin CLI entry points (including receipt/proof side artifacts) |
+| `bin/tympan.js` / `bin/tympan-ui.js` | legacy import shims only; do not add behavior here |
+| `types/index.d.ts` | public TypeScript surface |
+| `docs/` | canonical documentation + ADRs; checks in `scripts/check-docs.mjs` |
+| `test/*.test.mjs` | `node:test` suites |
+| `scripts/check-docs.mjs` | docs drift check (`npm run docs:check`) |
+| `scripts/corpus.mjs` + `scripts/corpus/` | deterministic corpus benchmark and reports |
+| `scripts/smoke*.mjs` | hostile-fixture smoke and optional real-deck acceptance |
 
 ## Non-negotiable rules
 
-- **No SGC/Heri Homes content ever enters this repo** — the Sanctus Gardens
-  City / Heri Homes brief (`C:\Users\pc\Downloads\HeriHomes_CreativeBrief_John.html`)
-  is a LOCAL-ONLY acceptance deck (it carries the SGC watermark). Outputs of
-  `smoke:real` against it go to Downloads, never into the repo; scratch copies
-  are deleted after the run.
-- **In-page functions** (`detectSectionsInPage`, `capturePreludeInPage`,
+- **No SGC/Heri Homes content ever enters this repo.** That real client deck is
+  local-only; any `smoke:real` output against it goes outside the repo. Use
+  generated fixtures in `test/fixtures/` or `scripts/corpus/`.
+- **In-page functions are serialized into the browser.** Functions passed to
+  `page.evaluate` (`detectSectionsInPage`, `capturePreludeInPage`,
   `buildCleanTemplate`, `measurePageBackgroundAndWidth`,
-  `detectContentMaxWidthInPage`) are serialized into the browser: no
-  Node-scope references, no imports. Playwright `evaluate` takes exactly
-  ONE serializable argument — bundle params in an object.
-- **Build file:// URLs with `pathToFileURL()`** — never hand-concatenate.
-  The hand-built form is `file:////home/...` on POSIX; Chromium normalizes
-  it in route handlers but not in your policy strings, so the security
-  gate's mainUrl exemption silently misses and CI blocks its own input
-  (the v0.5.0 CI failure).
-- **Chromium pre-blocks page-initiated file:// subresources** (scheme
-  policy) before userland route handlers run — the gate's file:// branch is
-  defense-in-depth. Assert the user-facing guarantee (no leak, gate engaged
-  for network requests) rather than exact blocked-counts; Chromium also
-  retries aborted image requests, so counts can exceed one.
-- **One browser per run, two ownership rules.** `convert()` launches a browser
-  and closes it; `convertMany()` launches once and hands the warm browser down
-  through `options.browser`. The inner `finally` closes only what it launched
-  (the `owned` flag) — a caller-supplied browser must outlive the call.
-- **URL-shaped arguments are never paths.** `src/glob.js#isUrlInput` keeps them
-  out of `path.resolve` (which yields `.../http:/host/doc.html`) and out of glob
-  matching (a query string's `?` reads as a wildcard).
-- **Playwright is exact-pinned** (no caret) — a floating engine is a silent
-  rendering change. Bump deliberately, run the full gates, note it in the
-  CHANGELOG.
-- **pdfjs-dist stays at 3.11.174** (newer throws `hashOriginal.toHex` during
-  text extraction), loaded via `createRequire` legacy build.
-- **Release workflow has no npm secret, by design.** Publishing is npm
-  trusted publishing (OIDC); never re-add an `if:` guard or token env to
-  the publish step — failures must be loud. See [PUBLISHING.md](PUBLISHING.md)
-  for the two failure modes we hit live (runner npm < 11.5.1 → E404;
-  stage-only allowed-actions default → "OIDC permission denied").
+  `auditSourceInPage`, `auditAccessibilityInPage`, etc.) must have no Node-scope
+  references or imports. `evaluate` takes exactly ONE serializable argument;
+  bundle params in an object.
+- **Build `file://` URLs with `pathToFileURL()`.** Never hand-concatenate.
+- **One browser per run, two ownership rules.** `convert()` closes what it
+  launched; a caller-supplied `options.browser` outlives the call.
+  `convertMany()` launches once and passes the warm browser down.
+- **URL-shaped arguments are never paths.** Use `isUrlInput()`; never
+  `path.resolve`/glob-match a URL.
+- **Playwright stays exact-pinned** (no caret). A floating engine is a silent
+  rendering change. Bump deliberately, run all gates, update Dockerfile tag,
+  changelog, and benchmark notes.
+- **`pdfjs-dist` stays at `3.11.174`**, loaded via `createRequire` legacy build.
+- **Brand lives in `src/brand.js`.** Don't hard-code `colophon`/Producer/version
+  in new modules; use the constants. Legacy `TYMPAN_*` env fallback lives in
+  `env()`.
+- **Profiles are contracts, presets are furniture.** Don't add standards flags
+  to presets unless the decision is recorded. Explicit flags win.
+- **`--tagged` and `--pdfa` cannot combine** at the pinned validator model;
+  both are flow-only. Don't "fix" this silently — a combined claim is roadmap
+  work requiring validator evidence.
+- **Side artifacts never modify the master.** Receipts/proofs are separate;
+  proof sheets are never appended.
+- **Capture bundles are untrusted input on replay.** Validate format/version,
+  size caps, structural shape, and `bundleHash` before rendering; replay serves
+  captured responses only (misses fail closed as `not in bundle`), never falls
+  through to live network, checks Colophon/Playwright/Chromium pins, restores
+  `_contentHash` for `/ID` + keyword, and bumps `BUNDLE_FORMAT_VERSION` for
+  breaking bundle layout changes. The integrity hash is unkeyed —
+  tamper-evident, not a signature.
+- **A failed stamp fails the conversion.** No unstamped file that claims to be
+  watermarked.
+- **Docs are checked, not aspirational.** Use truth labels; update canonical
+  docs with code; keep `npm run docs:check` green. Tympan mentions are allowed
+  only in `CHANGELOG.md`, `docs/MIGRATION.md`, ADRs, and explicit legacy
+  compatibility notes/shims.
+- **Release workflow has no npm secret, by design.** Publishing is npm trusted
+  publishing (OIDC). Never re-add a token or an `if:` guard to the publish step.
+  The Trusted Publisher entry must match the actual repository name and workflow
+  (`release.yml`); see [docs/RELEASING.md](docs/RELEASING.md).
 
 ## Gates before any commit
 
 ```bash
 node --check <every touched .js/.mjs>
-npm test            # 63 tests; browser tests skip without Chromium/network
-tympan doctor       # or: node bin/tympan.js doctor  (env/engine check, non-zero on failure)
-npm run smoke       # hostile fixture end-to-end, exit code asserted
-TYMPAN_REAL_DECK=... TYMPAN_REAL_PROBE=... npm run smoke:real   # optional, real deck
+npm test
+npm run docs:check
+npm run smoke            # needs Chromium
+node bin/colophon.js doctor
 ```
 
-CI (`ci.yml`) runs the matrix on Ubuntu; releases fire on `v*` tags
-(`release.yml`): npm ci → npm upgrade → pack guard → trusted publish →
-GitHub Release with the tarball.
+CI (`.github/workflows/ci.yml`) runs Node 20/22 `npm test`, `npm run
+docs:check`, and the Chromium smoke. Browser-backed tests skip without
+Chromium; a change to `pipeline.js`/`flow.js`/`template.js`/`detect.js`/
+`security.js`/`finalize.js`/`tagged.js` must be validated with Chromium in CI
+or locally.
 
-## Environment gotchas (Windows + Git Bash)
+## Environment gotchas
 
-- Detached servers: use PowerShell `Start-Process`; nohup hangs. Check
-  ports with `netstat -ano | grep :PORT` and kill your own orphans via
-  `taskkill //PID <pid> //F` (double slashes in Git Bash).
-- Chromium: launch via `findChromium()` from `src/browser.js` with
-  `executablePath` (bundled-revision mismatch otherwise).
-- Heredocs strip backslashes; write JS fixtures with `printf` or files.
-- npm CDN lags minutes behind a fresh publish — poll with cache-busting
-  before assuming a release failed; `npm cache clean --force` if the local
-  cache serves a stale packument.
+- Chromium: `findChromium()` honors `COLOPHON_CHROMIUM` (legacy
+  `TYMPAN_CHROMIUM`), then scans Playwright caches. Launch with the returned
+  `executablePath` to avoid bundled-revision mismatch.
+- Shell heredocs may strip backslashes; prefer writing fixtures as files.
+- If Playwright version and pin disagree, `colophon doctor` and CI fail
+  visibly; run `npm ci` rather than patching around it.
+- `--receipt`/`--proof` with multiple inputs: receipt path must be a directory;
+  proof sheets are `<master>-proof.pdf` beside each conversion result that
+  produced a master.
+- `colophon bundle` writes PDF + `<input>.colophon.json`; `colophon replay`
+  defaults to `<bundle>.pdf`, refuses engine mismatches unless
+  `--allow-engine-mismatch`, and never touches the live network. Snapshot
+  limits (canvas pixels, JS blob URLs, dynamic iframe DOM) are documented in
+  `docs/BUNDLE.md` — do not silently claim them as captured.
+- npm bare `colophon` is already taken; the package is `colophon-pdf`.
 
 ## Releasing
 
-Bump `package.json` + CHANGELOG → commit → push → tag `v*` → push tag →
-poll the run's per-step conclusions (a green job can hide a failed step —
-read the steps, or the logs). Verify: `npm view tympan version`, then a
-clean-dir `npx -y tympan@latest deck.html --probe ...`. Full playbook in
-[PUBLISHING.md](PUBLISHING.md).
+Bump `package.json` + lockfile + CHANGELOG → docs updated and checked → commit →
+push → tag `vX.Y.Z` → push tag → verify release workflow → check
+`npm view colophon-pdf version` and a clean-directory `npx -y
+colophon-pdf@latest` run. Full playbook: [docs/RELEASING.md](docs/RELEASING.md).

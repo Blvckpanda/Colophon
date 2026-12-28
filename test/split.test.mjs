@@ -110,7 +110,7 @@ test('split: parts inherit the document info and the deterministic tail', async 
     assert.equal(part.getTitle(), 'tympan split fixture doc', 'a part inherits the document title');
     // The deterministic tail, from finalize.js: fixed epoch dates, same Producer.
     assert.equal(new Date(part.getCreationDate()).toISOString(), new Date(Date.UTC(2000, 0, 1)).toISOString());
-    assert.ok(part.getProducer().startsWith('tympan '), `Producer should be tympan's, got ${part.getProducer()}`);
+    assert.ok(part.getProducer().startsWith('colophon '), `Producer should be colophon's, got ${part.getProducer()}`);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

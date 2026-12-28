@@ -1,11 +1,11 @@
 /**
- * golden.js — `tympan test`: pixel-golden regression for rendered output.
+ * golden.js — `colophon test`: pixel-golden regression for rendered output.
  *
  * Rendering is the one failure mode text extraction cannot see: a dropped
  * background, a collapsed grid, a page that lost its figure. This module
  * answers "do the pages still LOOK the same?" by turning every rendered PDF
  * page into a small RGB fingerprint and comparing it with a recorded baseline
- * (`.tympan/golden/<input>/pNNN.png` — a viewable thumbnail, not a blob).
+ * (`.colophon/golden/<input>/pNNN.png` — a viewable thumbnail, not a blob).
  *
  * Fingerprints rather than raw pixels, deliberately:
  *   - downscaling to a 96px-wide grid absorbs the font-rasterizer differences
@@ -194,7 +194,7 @@ function pdfjsFiles() {
     if (parent === dir) break;
     dir = parent;
   }
-  throw new Error('pdfjs-dist not found — run npm install (required by `tympan test`)');
+  throw new Error('pdfjs-dist not found — run npm install (required by `colophon test`)');
 }
 
 /**
@@ -205,7 +205,7 @@ function pdfjsFiles() {
 async function rasterHarness(browser) {
   const files = pdfjsFiles();
   const page = await browser.newPage({ viewport: { width: 1200, height: 1600 } });
-  await page.setContent('<!doctype html><meta charset="utf-8"><body>tympan raster harness</body>');
+  await page.setContent('<!doctype html><meta charset="utf-8"><body>colophon raster harness</body>');
   await page.addScriptTag({ content: fs.readFileSync(files.lib, 'utf8') });
   await page.addScriptTag({ content: fs.readFileSync(files.worker, 'utf8') });
   return page;
@@ -531,14 +531,14 @@ async function scorePages({ page, input, rendered, goldenDir, update, tolerance,
 /**
  * Pixel-golden regression over a set of inputs.
  *
- * Each input is converted through tympan's own pipeline (one warm browser for
+ * Each input is converted through Colophon's own pipeline (one warm browser for
  * the whole set), every resulting page is fingerprinted, and each is compared
  * with its recorded baseline. `update` records or refreshes baselines instead
  * of comparing — that is how a deliberate change is accepted.
  *
  * @param {string[]} inputs file paths or URLs
  * @param {object} [options] convert() options, plus
- *   goldenDir?: string  baseline directory (default `.tympan/golden`)
+ *   goldenDir?: string  baseline directory (default `.colophon/golden`)
  *   update?: boolean    record baselines instead of comparing
  *   tolerance?: number  share of differing cells allowed (default 0.02)
  *   keepDir?: string    keep the generated PDFs here (default: temp, deleted)
@@ -551,7 +551,7 @@ async function scorePages({ page, input, rendered, goldenDir, update, tolerance,
 export async function goldenTest(inputs, options = {}) {
   const list = (Array.isArray(inputs) ? inputs : [inputs]).filter(Boolean);
   if (list.length === 0) throw new Error('goldenTest: no inputs');
-  const goldenDir = path.resolve(options.goldenDir || '.tympan/golden');
+  const goldenDir = path.resolve(options.goldenDir || '.colophon/golden');
   const tolerance = options.tolerance ?? DEFAULT_TOLERANCE;
   const width = options.fingerprintWidth ?? FINGERPRINT_WIDTH;
   const update = !!options.update;
@@ -626,7 +626,7 @@ export async function goldenTest(inputs, options = {}) {
  */
 export function formatGoldenReport(report) {
   const lines = [
-    `tympan test: ${report.entries.length} input(s) against ${report.goldenDir}` +
+    `colophon test: ${report.entries.length} input(s) against ${report.goldenDir}` +
       (report.updated ? ' (recording baselines)' : ` (tolerance ${(report.tolerance * 100).toFixed(1)}% of cells)`),
   ];
   for (const entry of report.entries) {
@@ -659,9 +659,9 @@ export function formatGoldenReport(report) {
   lines.push(
     report.ok
       ? report.updated
-        ? 'tympan test: baselines recorded'
-        : 'tympan test: no visual change'
-      : `tympan test: ${failed} input(s) differ — review the diff, then re-record with --update if it is intended`
+        ? 'colophon test: baselines recorded'
+        : 'colophon test: no visual change'
+      : `colophon test: ${failed} input(s) differ — review the diff, then re-record with --update if it is intended`
   );
   return lines.join('\n');
 }

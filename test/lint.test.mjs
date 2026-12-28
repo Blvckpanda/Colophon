@@ -358,7 +358,7 @@ test('lint: the human report is ordered by severity and totals every document', 
   const positions = order.map((rule) => text.indexOf(rule));
   assert.ok(positions.every((p) => p >= 0), text);
   assert.deepEqual([...positions].sort((a, b) => a - b), positions, 'warnings before notes');
-  assert.match(text, /tympan lint: 1 document\(s\), 0 error\(s\), 3 warning\(s\)/);
+  assert.match(text, /colophon lint: 1 document\(s\), 0 error\(s\), 3 warning\(s\)/);
 });
 
 test('lint: shortSrc keeps a terminal line bounded', () => {

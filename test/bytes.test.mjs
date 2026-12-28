@@ -149,7 +149,7 @@ test('bytes: formatBytesReport prints buckets, shares and the tie-out line', () 
   assert.match(out, /font/);
   assert.match(out, /structure[\s\S]*\(xref, dicts, trailer\)/);
   assert.match(out, /\[FAIL\] deep\.html: no pages/);
-  assert.match(lines.at(-1), /tympan bytes: 2 document\(s\), [0-9.]+ KB total, 1 failed/);
+  assert.match(lines.at(-1), /colophon bytes: 2 document\(s\), [0-9.]+ KB total, 1 failed/);
   // Shares are integers and every bucket line carries one, so a reader can
   // re-add the file's composition from the report alone.
   assert.ok(/\(\s*\d+%\)/.test(out));

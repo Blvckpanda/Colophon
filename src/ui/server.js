@@ -29,7 +29,7 @@ const PAGE = `<!DOCTYPE html>
 <html>
 <head>
 <meta charset="utf-8">
-<title>tympan ui</title>
+<title>colophon ui</title>
 <style>
   :root { color-scheme: light dark; }
   * { box-sizing: border-box; }
@@ -49,7 +49,7 @@ const PAGE = `<!DOCTYPE html>
 </head>
 <body>
   <div id="pane">
-    <h1>tympan ui</h1>
+    <h1>colophon ui</h1>
     <div class="row">
       <label>Local HTML file (live-reloaded on change)</label><br>
       <input type="text" id="file" placeholder="C:\\\\path\\\\to\\\\deck.html">
@@ -126,7 +126,7 @@ export function createUiServer(options = {}) {
   // EventSource and the PDF iframe cannot carry custom headers.
   const token = options.token || crypto.randomBytes(24).toString('base64url');
   const page = PAGE.replaceAll('__TYP_KEY__', token);
-  const workdir = fs.mkdtempSync(path.join(os.tmpdir(), 'tympan-ui-'));
+  const workdir = fs.mkdtempSync(path.join(os.tmpdir(), 'colophon-ui-'));
   const state = {
     master: path.join(workdir, 'out.pdf'),
     ready: false,
@@ -233,7 +233,7 @@ export function createUiServer(options = {}) {
     try {
       const url = new URL(req.url, 'http://localhost');
       if (!gate(req, url)) {
-        return json(res, 403, { ok: false, error: 'refused: run tympan-ui and use the URL it printed (per-session token required)' });
+        return json(res, 403, { ok: false, error: 'refused: run colophon-ui and use the URL it printed (per-session token required)' });
       }
       if (req.method === 'GET' && url.pathname === '/') {
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });

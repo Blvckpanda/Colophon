@@ -24,7 +24,7 @@ import { fileURLToPath } from 'node:url';
 import { openServeState, hashKey, emptyMeterRow } from '../src/serve-state.js';
 import { createServeServer, authorize } from '../src/serve.js';
 
-const CLI = fileURLToPath(new URL('../bin/tympan.js', import.meta.url));
+const CLI = fileURLToPath(new URL('../bin/colophon.js', import.meta.url));
 const FAKE_PDF = Buffer.from('%PDF-1.4\nfake\n');
 
 function tmpdir(label) {

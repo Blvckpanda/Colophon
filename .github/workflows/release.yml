@@ -1,10 +1,18 @@
 name: Release
 
-# Publishes to npm when a version tag (v*) is pushed. See PUBLISHING.md.
+# Publishes to npm when a version tag (v*) is pushed. See docs/RELEASING.md.
 # Authentication: npm trusted publishing — OIDC from GitHub Actions.
 # There is no npm token secret in this repository, by design: the publish
 # job authenticates via the package's Trusted Publisher entry
-# (Blvckpanda/Tympan, release.yml) and needs `id-token: write` only.
+# (Blvckpanda/Colophon, release.yml) and needs `id-token: write` only.
+# If the repository is still named Tympan on GitHub, the Trusted Publisher
+# entry must name the actual repository.
+#
+# Publish job uses Node 24: npm trusted publishing requires Node >= 22.14.0 and
+# npm CLI >= 11.5.1 (verified 2026-12-26). The package still runs on Node >= 20.
+# The package must already exist on npm before its Trusted Publisher can be
+# configured, and a new Trusted Publisher must complete its first publish
+# within 2 days. See docs/RELEASING.md for the bootstrap paths.
 #
 # Supply-chain hardening:
 #   - every action is pinned to a full commit SHA (version noted in a comment);
@@ -29,7 +37,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
           registry-url: 'https://registry.npmjs.org'
       - run: npm ci
@@ -50,8 +58,8 @@ jobs:
       # so pack and release cannot drift.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: tympan-tarball
-          path: tympan-*.tgz
+          name: colophon-tarball
+          path: colophon-pdf-*.tgz
           if-no-files-found: error
 
   # Holds contents and nothing else: creates the GitHub Release. No id-token
@@ -65,10 +73,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: tympan-tarball
+          name: colophon-tarball
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
-          files: tympan-*.tgz
+          files: colophon-pdf-*.tgz
           generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

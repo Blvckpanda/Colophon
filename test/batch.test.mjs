@@ -29,7 +29,7 @@ import { convertMany } from '../src/index.js';
 import { buildBatchJsonReport } from '../src/report.js';
 import { findChromium } from '../src/browser.js';
 
-const CLI = fileURLToPath(new URL('../bin/tympan.js', import.meta.url));
+const CLI = fileURLToPath(new URL('../bin/colophon.js', import.meta.url));
 
 function tmpdir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'tympan-batch-'));
@@ -168,7 +168,7 @@ test('CLI: stdin becomes stdin.pdf in the current directory, labelled "-"', asyn
     assert.equal(report.master, path.join(dir, 'stdin.pdf'));
     assert.equal(fs.readFileSync(report.master).subarray(0, 5).toString(), '%PDF-');
     assert.equal(
-      fs.readdirSync(dir).filter((f) => f.startsWith('.tympan-stdin-')).length,
+      fs.readdirSync(dir).filter((f) => f.startsWith('.colophon-stdin-')).length,
       0,
       'the scratch document is cleaned up'
     );

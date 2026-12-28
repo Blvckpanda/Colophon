@@ -57,6 +57,18 @@ function jsonReportFor(result, meta = {}) {
       : null,
     blockedRequests: result.blockedRequests ?? 0,
     layout: result.layout ?? 'section',
+    profile: result.profile ?? 'web',
+    contentHash: result.contentHash ?? null,
+    bundle: result.bundle
+      ? {
+          format: result.bundle.format ?? null,
+          formatVersion: result.bundle.formatVersion ?? null,
+          bundleHash: result.bundle.bundleHash ?? null,
+          ok: result.bundle.ok === true,
+          engineMatch: result.bundle.engineMatch !== false,
+          matches: result.bundle.matches ?? null,
+        }
+      : null,
     // Plan §3.2: the JSON report states which mode was used AND why. The
     // result carries the pick and its arithmetic (`layoutChoice`); without
     // this field `--json` only said `layout: 'flow'` — the what, never the
@@ -101,12 +113,14 @@ function jsonReportFor(result, meta = {}) {
             scaleApplied: result.verification.scaleApplied ?? 1,
             strandedHeadingPages: result.verification.strandedHeadingPages || [],
             keepTogether: result.verification.keepTogether || { measured: false, blocks: null },
+            pageBudget: result.verification.pageBudget ?? null,
             probeOk: result.verification.probeOk ?? null,
             sizeBytes: result.verification.sizeBytes ?? null,
           }
         : {
             mode: 'section',
             ok: result.verification.ok,
+            pageBudget: result.verification.pageBudget ?? null,
             outputs: (result.verification.outputs || []).map((o) => ({
               file: o.file,
               pages: o.pages,

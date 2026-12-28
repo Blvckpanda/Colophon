@@ -138,7 +138,7 @@ test('preview server: serves the page, the sheets, the stream and a refresh', as
     const page = await fetch(server.url + '/');
     assert.equal(page.status, 200);
     assert.match(page.headers.get('content-type'), /text\/html/);
-    assert.match(await page.text(), /tympan preview/);
+    assert.match(await page.text(), /colophon preview/);
 
     const sheet = await fetch(`${server.url}/sheets/${report.pages[0].shot}`);
     assert.equal(sheet.status, 200);

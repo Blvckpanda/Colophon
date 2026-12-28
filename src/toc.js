@@ -45,21 +45,21 @@ export function buildTocHtml(entries) {
   const rows = entries
     .map(
       (e) =>
-        `      <li><span class="tympan-toc-title">${escapeHtml(e.title || e.id || 'Section')}</span>` +
-        `<span class="tympan-toc-page">${Math.max(1, Math.floor(e.page))}</span></li>`
+        `      <li><span class="colophon-toc-title">${escapeHtml(e.title || e.id || 'Section')}</span>` +
+        `<span class="colophon-toc-page">${Math.max(1, Math.floor(e.page))}</span></li>`
     )
     .join('\n');
   const css = [
-    'section.tympan-toc { font-family: system-ui, sans-serif; }',
-    'section.tympan-toc h2 { font-size: 1.6em; margin: 0 0 0.8em; }',
-    'section.tympan-toc ol { list-style: none; margin: 0; padding: 0; }',
-    'section.tympan-toc li { display: flex; align-items: baseline; gap: 0.75em; margin: 0.35em 0; }',
-    'section.tympan-toc li + li { border-top: 1px dotted rgba(0,0,0,0.25); padding-top: 0.35em; }',
-    'section.tympan-toc .tympan-toc-title { flex: 1 1 auto; }',
-    'section.tympan-toc .tympan-toc-page { flex: 0 0 auto; color: #555; font-variant-numeric: tabular-nums; }',
+    'section.colophon-toc { font-family: system-ui, sans-serif; }',
+    'section.colophon-toc h2 { font-size: 1.6em; margin: 0 0 0.8em; }',
+    'section.colophon-toc ol { list-style: none; margin: 0; padding: 0; }',
+    'section.colophon-toc li { display: flex; align-items: baseline; gap: 0.75em; margin: 0.35em 0; }',
+    'section.colophon-toc li + li { border-top: 1px dotted rgba(0,0,0,0.25); padding-top: 0.35em; }',
+    'section.colophon-toc .colophon-toc-title { flex: 1 1 auto; }',
+    'section.colophon-toc .colophon-toc-page { flex: 0 0 auto; color: #555; font-variant-numeric: tabular-nums; }',
   ].join('\n');
   return (
-    `<section class="tympan-toc" id="tympan-toc">\n<style>${css}</style>\n` +
+    `<section class="colophon-toc" id="colophon-toc">\n<style>${css}</style>\n` +
     '    <h2>Contents</h2>\n    <ol>\n' +
     rows +
     '\n    </ol>\n  </section>'

@@ -25,7 +25,7 @@ import {
 } from '../src/golden.js';
 import { findChromium } from '../src/browser.js';
 
-const CLI = fileURLToPath(new URL('../bin/tympan.js', import.meta.url));
+const CLI = fileURLToPath(new URL('../bin/colophon.js', import.meta.url));
 
 function tmpdir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'tympan-golden-'));

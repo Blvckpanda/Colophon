@@ -147,14 +147,14 @@ export function buildCleanTemplate({ maxWidthPx, background }) {
   // Fallback must be a literal: this function is serialized into the browser
   // and cannot see Node-module constants.
   const max = Number.isFinite(maxWidthPx) && maxWidthPx > 0 ? Math.round(maxWidthPx) : 870;
-  const doc = document.implementation.createHTMLDocument('tympan');
+  const doc = document.implementation.createHTMLDocument('colophon');
 
   // The source's print CSS must NOT travel into the print template.
   //
   // This used to copy the first head <style> verbatim, which meant a document
   // that ships `@media print { section { break-before: page } }` or
   // `@page { margin: 0 }` had those rules applied by Chromium at print time —
-  // while `tympan lint` told the user tympan ignored print CSS "by design".
+  // while `colophon lint` told the user Colophon ignored print CSS "by design".
   // Proved 2026-10-21 with a print-only `min-height: 2000px`: the section
   // spilled onto two pages even after six 10% shrink retries.
   //
@@ -249,7 +249,7 @@ export function buildCleanTemplate({ maxWidthPx, background }) {
     try {
       const clone = document.createElement('link');
       clone.rel = 'stylesheet';
-      clone.setAttribute('href', new URL(href, location.href).href);
+      clone.setAttribute('href', new URL(href, document.baseURI || location.href).href);
       doc.head.appendChild(clone);
     } catch (e) { /* skip unresolvable href */ }
   }
@@ -390,4 +390,46 @@ export function detectContentMaxWidthInPage(fallbackWidth) {
   const w = best.el.getBoundingClientRect().width;
   if (Number.isFinite(w) && w > 0) return Math.round(w);
   return fallbackWidth;
+}
+
+/**
+ * In-page snapshot for capture bundles (serialized into page.evaluate).
+ *
+ * Captures the document AFTER scripts have run, waits have settled, and local
+ * sibling images were inlined: the DOM is final, styles injected at runtime are
+ * present, and image sources that crossed the security gate are already data
+ * URIs. Scripts are removed so replay does not re-run time- or network-dependent
+ * code; a resolved <base> pins every relative URL to its original location so
+ * captured network responses are requested under the same absolute URLs.
+ *
+ * This is intentionally DOM-only (no Node scope) and runs in production only
+ * when `colophon bundle` / `bundle()` requests a capture.
+ * @returns {{html: string, baseUrl: string}}
+ */
+export function captureSnapshotInPage() {
+  const baseUrl = document.baseURI || location.href;
+  const clone = document.documentElement.cloneNode(true);
+
+  // Scripts are stripped: the snapshot is the post-script DOM, not a program.
+  for (const s of Array.from(clone.querySelectorAll('script'))) s.remove();
+
+  // Meta refresh would navigate a replay away from the snapshot.
+  for (const m of Array.from(clone.querySelectorAll('meta[http-equiv]'))) {
+    if (String(m.getAttribute('http-equiv') || '').toLowerCase() === 'refresh') m.remove();
+  }
+
+  let head = clone.querySelector('head');
+  if (!head) {
+    head = document.createElement('head');
+    clone.insertBefore(head, clone.firstChild);
+  }
+  // Pin relative URL resolution to the captured document's base URL. An
+  // existing relative <base> would otherwise resolve against the replay temp
+  // file; replacing it with the resolved absolute base keeps semantics.
+  for (const b of Array.from(head.querySelectorAll('base'))) b.remove();
+  const base = document.createElement('base');
+  base.setAttribute('href', baseUrl);
+  head.insertBefore(base, head.firstChild);
+
+  return { html: '<!DOCTYPE html>' + clone.outerHTML, baseUrl };
 }

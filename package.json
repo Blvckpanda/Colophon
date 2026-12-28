@@ -1,18 +1,20 @@
 {
-  "name": "tympan",
-  "version": "0.9.0",
-  "description": "Deterministic, secure, fast HTML→PDF converter: one semantic section per page, runtime print-CSS defeated, self-verifying output. Zero config.",
+  "name": "colophon-pdf",
+  "version": "0.10.0",
+  "description": "Colophon — a print compiler for the web. Deterministic, secure, verifiable HTML→PDF with semantic sheet and flow layouts, conformance profiles, render receipts and proof sheets.",
   "type": "module",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Blvckpanda/Tympan.git"
+    "url": "git+https://github.com/Blvckpanda/Colophon.git"
   },
-  "homepage": "https://github.com/Blvckpanda/Tympan#readme",
+  "homepage": "https://github.com/Blvckpanda/Colophon#readme",
   "bugs": {
-    "url": "https://github.com/Blvckpanda/Tympan/issues"
+    "url": "https://github.com/Blvckpanda/Colophon/issues"
   },
   "bin": {
+    "colophon": "bin/colophon.js",
+    "colophon-ui": "bin/colophon-ui.js",
     "tympan": "bin/tympan.js",
     "tympan-ui": "bin/tympan-ui.js"
   },
@@ -27,6 +29,7 @@
     "bin/",
     "src/",
     "types/",
+    "assets/icc/",
     "CHANGELOG.md",
     "LICENSE"
   ],
@@ -35,19 +38,22 @@
   },
   "scripts": {
     "test": "node --test",
+    "docs:check": "node scripts/check-docs.mjs",
     "corpus": "node scripts/corpus.mjs",
-    "serve": "node bin/tympan.js serve",
+    "serve": "node bin/colophon.js serve",
     "smoke": "node scripts/smoke.mjs",
     "smoke:real": "node scripts/smoke-real.mjs",
-    "ui": "node bin/tympan-ui.js"
+    "ui": "node bin/colophon-ui.js"
   },
   "keywords": [
+    "colophon",
     "html",
     "pdf",
-    "converter",
+    "print-compiler",
+    "paged-media",
     "deterministic",
-    "ai",
-    "generated",
+    "accessibility",
+    "pdfa",
     "chromium",
     "playwright",
     "sections",

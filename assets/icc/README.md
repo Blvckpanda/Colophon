@@ -6,7 +6,7 @@ sRGB characterization profile `--pdfa` embeds as the document's OutputIntent
 is bound to a real, calibrated color space.
 
 - **Source:** [saucecontrol/Compact-ICC-Profiles](https://github.com/saucecontrol/Compact-ICC-Profiles), file `profiles/sRGB-v2-micro.icc`.
-- **License:** [CC0 1.0 Universal](LICENSE) (public domain dedication, copied beside this file) — no obligation, everything else about tympan remains MIT.
+- **License:** [CC0 1.0 Universal](LICENSE) (public domain dedication, copied beside this file) — no obligation, everything else about Colophon remains MIT.
 - **Fetched:** 2026-11-04, from the upstream `master` archive; sha256 prefix `0a8a33aea66a6f15`.
 - **Why this one:** it carries the profile's required tags, the real sRGB
   primaries/TRC values, and nothing else — 456 bytes inflates the repo and every

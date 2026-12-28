@@ -28,7 +28,7 @@ const OUT = fs.mkdtempSync(path.join(os.tmpdir(), 'tympan-tagged-'));
 const fixture = (name) => path.join(FIXTURES, name);
 const out = (name) => path.join(OUT, name);
 const sha = (file) => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
-const BIN = fileURLToPath(new URL('../bin/tympan.js', import.meta.url));
+const BIN = fileURLToPath(new URL('../bin/colophon.js', import.meta.url));
 
 test('tagged flow output carries the tail: viewer prefs, /Lang, UA id, fixed XMP', async (t) => {
   if (!findChromium()) return t.skip('Chromium not available');
@@ -52,7 +52,7 @@ test('tagged flow output carries the tail: viewer prefs, /Lang, UA id, fixed XMP
   assert.equal(facts.pdfaid, null, 'a document never claims PDF/A because --tagged ran');
   assert.equal(facts.outputIntent, false, 'no OutputIntent without --pdfa');
   assert.equal(facts.uaId, PDF_UA_VERSION, 'the XMP carries the PDF/UA identifier (pdfuaid:part)');
-  assert.match(String(facts.xmpProducer), /^tympan \d+\.\d+\.\d+$/);
+  assert.match(String(facts.xmpProducer), /^colophon \d+\.\d+\.\d+$/);
 
   // PDF/UA-1 7.18: every visible link annotation carries an alternate
   // description. The tail writes the link's own URI as its Contents.

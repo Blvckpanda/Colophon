@@ -4,9 +4,114 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/) and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.10.0] - 2026-12-26
+
+**Colophon is the new name and framing.** The project formerly called Tympan is
+now a **print compiler for the web**: HTML in, verified PDF out. The two layout
+engines and instruments from the 0.9 line are retained; identity, contracts,
+proof artifacts, and documentation are new. Entries below from earlier releases
+use the former name and are kept as history. Migration map:
+[docs/MIGRATION.md](docs/MIGRATION.md).
 
 ### Added
+- **Contract profiles** (`src/profiles.js`, `--profile`): `web`, `document`
+  (`flow` + page numbers), `accessible` (`flow` + `tagged`), and `archive`
+  (`flow` + `pdfa`). Profiles compose with presets; explicit flags win;
+  conflicts fail loudly. `accessible` and `archive` remain separate because the
+  pinned validator model rejects both identifications in one XMP packet.
+- **Page budgets** (`--max-pages` / `maxPages`, `applyPageBudget()`): an
+  over-budget render now fails verification with
+  `verification.pageBudget = { max, pages, ok }`; the CLI exits non-zero and
+  explains the budget. Requires verification (rejected with `--no-verify`).
+- **Deterministic render receipts** (`src/receipt.js`, `--receipt <path>`):
+  JSON schema 1.0 with product/engine identity, input label/content hash, exact
+  output SHA-256/bytes/pages, profile/layout, standards tails, quality rollup,
+  checks, warnings, raw verification, fixed-epoch `renderedAt`, and a
+  content-derived `receiptId` (`rcpt_` + 24 hex). Single inputs write the exact
+  path; batches write `<master>.receipt.json` into a directory. Written even
+  when verification fails.
+- **Proof sheets** (`--proof`): a separate deterministic one-page A4 PDF built
+  from the receipt with pdf-lib built-in fonts and fixed metadata. Never
+  appended to the artifact, so page budgets, layout, and conformance claims are
+  untouched. It carries an explicit scope note: Colophon's own checks, not a
+  third-party validation certificate.
+- **Capture bundles and replay** (`src/bundle.js`, `colophon bundle`,
+  `colophon replay`, `bundle()`, `replay()`, `--bundle-out`,
+  `--allow-engine-mismatch`): a single `.colophon.json` bundle holds the
+  post-script DOM snapshot (scripts stripped, local sibling images inlined,
+  original base URL pinned), every allowed HTTP(S) response (status, sanitized
+  headers, base64 body; redirects recorded individually), normalized render
+  options, content hash, Colophon/Playwright/Chromium pins, and expected PDF
+  hash/bytes/pages/receipt id. Replay validates the unkeyed integrity hash and
+  engine pins, serves captured responses only (misses fail closed as “not in
+  bundle”; no live network), restores the original content hash for `/ID` and
+  keyword, and verifies PDF bytes, pages and receipt id. `result.bundle` and
+  receipt `bundle` fields record provenance/matches; `--allow-engine-mismatch`
+  renders drifting runtimes while reporting `ok:false`. Test coverage:
+  `test/bundle.test.mjs` (pure tamper/engine tests + Chromium HTTP capture/offline
+  replay and local-image deletion round trips).
+- **Brand module** (`src/brand.js`): one source of truth for product name,
+  package, version, PDF Producer, receipt schema version, and the
+  `COLOPHON_*` → legacy `TYMPAN_*` environment fallback (new name wins).
+- **Compatibility layer**: `bin/tympan.js` and `bin/tympan-ui.js` are import
+  shims for the renamed `bin/colophon.js` / `bin/colophon-ui.js`; package bins
+  expose `colophon`, `colophon-ui`, and legacy aliases; `TYMPAN_*` env vars
+  remain read.
+- **Documentation system** under `docs/` with truth labels, a docs map,
+  concepts, architecture, CLI/API references, profile and receipt specs,
+  determinism, standards, accessibility, security, testing, deployment,
+  troubleshooting, migration, roadmap, releasing, FAQ, glossary, and ADRs.
+  Added [docs/BUNDLE.md](docs/BUNDLE.md), [docs/COMPETITORS.md](docs/COMPETITORS.md)
+  (sourced research, 2026-12-26), and the live [docs/PROGRESS.md](docs/PROGRESS.md)
+  tracker. `scripts/check-docs.mjs`, `npm run docs:check`, and
+  `test/docs.test.mjs` check required docs, internal links, CLI/doc agreement,
+  and the rename boundary.
+- **Tests:** `test/profiles.test.mjs` (pure profile/composition rules),
+  `test/receipt.test.mjs` (receipt identity/checks/warnings, page budgets,
+  deterministic proof PDFs, failed receipts, non-ASCII safety),
+  `test/bundle.test.mjs` (bundle format/tamper/engine mismatch + round trips),
+  `test/cli-contracts.test.mjs` (CLI usage/conflict contracts), and
+  `test/docs.test.mjs` (docs drift).
+
+### Changed
+- **Package and command rename:** npm `tympan` → `colophon-pdf` (bare
+  `colophon` is already taken on npm); command `tympan` → `colophon`;
+  `tympan-ui` → `colophon-ui`. Repository metadata and docs target
+  `Blvckpanda/Colophon`.
+- **PDF rendering identity:** Producer `tympan <ver>` → `colophon <ver>`,
+  keyword `tympan:<hash>` → `colophon:<hash>`, `/ID` derivation prefix
+  `tympan-id` → `colophon-id`. Output bytes differ from 0.9.x once; determinism
+  within 0.10.0 is preserved.
+- **Content hash inputs:** finishing flags (`tagged`, `pdfa`, `minify`,
+  `watermark`) now enter `hashInput()` when set, so distinct finishing runs do
+  not share an identity.
+- **Default paths:** golden baselines `.tympan/golden` → `.colophon/golden`;
+  stdin scratch `.tympan-stdin-*` → `.colophon-stdin-*`.
+- **Server/brand surfaces:** auth realm `colophon`, new env names in help and
+  docs, updated CLI/UI/preview/lint/bytes/golden messages, package/README/
+  CONTRIBUTING/SPEC/AGENTS rewritten for Colophon. `src/serve.js` allows
+  `profile` and `maxPages` as job options (standards flags and receipts are not
+  exposed over HTTP yet).
+- **Repository layout:** primary CLIs moved to `bin/colophon.js` and
+  `bin/colophon-ui.js`; `.gitignore` now ignores both `.colophon/` and legacy
+  `.tympan/`.
+- **Packaging fix:** `assets/icc/` (the vendored sRGB profile used by `--pdfa`)
+  is now included in npm `files` and copied by the Dockerfile; previously a
+  published/container install could fail to find the profile at runtime.
+- **Content identity fix:** `hashInput()` now includes `footerFromTitle`
+  (book/contract running footers) and finishing flags when set, so distinct
+  runs cannot share an input digest.
+- **Release/docs research:** release workflow now runs Node 24 (npm trusted
+  publishing requires Node ≥ 22.14.0 + npm ≥ 11.5.1); `docs/RELEASING.md` and
+  `PUBLISHING.md` record the package-must-exist bootstrap rule, the 2-day
+  first-publish window, immutable trusted-publisher connections, and the
+  expiring `aipdf_npm_token` note. `docs/VISION.md` competitor claims corrected
+  from dated sources in `docs/COMPETITORS.md`. Old Tympan images, landing
+  assets, and `capture-assets.mjs` moved under `docs/archive/tympan-assets/`
+  (archived, not active). Receipt verification output paths are now normalized
+  to basenames for path-independent receipts.
+
+### Added in the 0.9 line (included in 0.10.0)
 - `scripts/corpus.mjs --modes section,flow,tagged,pdfa`: the corpus benchmark
   now measures every mode the tree ships in ONE run — same corpus, geometry
   and warm browser — and `docs/BENCHMARKS.md` carries the four-mode table plus
@@ -554,7 +659,7 @@ All notable changes to this project are documented here. The format is based on
   page.
 
 ### Added
-- Demo GIF of the live UI flow ([assets/demo.gif](assets/demo.gif)); social
+- Demo GIF of the live UI flow ([archived copy](docs/archive/tympan-assets/demo.gif)); social
   card and UI shot re-shot under the v0.5 fidelity story.
 - CLI: `--background`, `--offline`, `--allow-net`, `--subject`, `--creator`;
   UI: orientation + background controls. Library docs updated in
