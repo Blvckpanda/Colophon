@@ -59,7 +59,7 @@ contract profiles, render receipts, and proof sheets. Commands: `colophon`,
 
 ## Non-negotiable rules
 
-- **No SGC/Heri Homes content ever enters this repo.** That real client deck is
+- **No private client content ever enters this repo.** A real client deck is
   local-only; any `smoke:real` output against it goes outside the repo. Use
   generated fixtures in `test/fixtures/` or `scripts/corpus/`.
 - **In-page functions are serialized into the browser.** Functions passed to
@@ -91,10 +91,16 @@ contract profiles, render receipts, and proof sheets. Commands: `colophon`,
 - **Capture bundles are untrusted input on replay.** Validate format/version,
   size caps, structural shape, and `bundleHash` before rendering; replay serves
   captured responses only (misses fail closed as `not in bundle`), never falls
-  through to live network, checks Colophon/Playwright/Chromium pins, restores
-  `_contentHash` for `/ID` + keyword, and bumps `BUNDLE_FORMAT_VERSION` for
-  breaking bundle layout changes. The integrity hash is unkeyed —
-  tamper-evident, not a signature.
+  through to live network, reads only the render-option allowlist (never
+  `executablePath`, `browser`, output paths, network policy, or `_`-prefixed
+  keys), disables local image inlining, checks Colophon/Playwright/Chromium
+  pins, restores `_contentHash` for `/ID` + keyword, and bumps
+  `BUNDLE_FORMAT_VERSION` for breaking bundle layout changes. The integrity
+  hash is unkeyed — tamper-evident, not a signature.
+- **Local sibling image inlining is confined and opt-in.** `resolveLocalAssets`
+  requires the source document directory and rejects `..`/symlink escapes;
+  URL inputs, replay, `colophon serve`, and pasted UI HTML read no local image
+  files. Never bypass the request gate with unrestricted `file://` reads.
 - **A failed stamp fails the conversion.** No unstamped file that claims to be
   watermarked.
 - **Docs are checked, not aspirational.** Use truth labels; update canonical

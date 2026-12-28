@@ -61,7 +61,7 @@ smoke. A PR touching `src/pipeline.js`, `src/flow.js`, `src/template.js`,
 - `--tagged` and `--pdfa` are flow-only and cannot combine at the pinned
   validator model.
 - Receipts and proof sheets never modify the master PDF.
-- Do not add SGC/Heri Homes content to the repo; use generated fixtures.
+- Do not add private client content to the repo; use generated fixtures.
 
 ## Code layout
 

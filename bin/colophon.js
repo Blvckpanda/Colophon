@@ -22,7 +22,7 @@ const USAGE = `Usage: colophon <input...> [options]
        colophon bundle <input> [options]
        colophon replay <bundle> [options]
        colophon doctor [--json]
-       colophon serve [--port <n>]
+       colophon serve [--host <addr>] [--port <n>]
        colophon preview <input> [--port <n>]
        colophon lint <input...> [--strict] [--json] [--a11y]
        colophon bytes <input...> [--json]
@@ -154,6 +154,8 @@ colophon serve (HTTP API - the first slice of a hosted tier):
   pool, retained for 15 minutes and then deleted with their PDFs.
   GET /healthz  GET /v1/me  POST /v1/jobs  GET /v1/jobs/:id  GET /v1/jobs/:id/pdf
   --port <n>           Port to listen on (default 8080; 0 picks a free one)
+  --host <addr>        Address to bind (default 127.0.0.1; env COLOPHON_SERVE_HOST;
+                       containers usually pass --host 0.0.0.0)
   --concurrency <n>    Jobs in flight (default 2, env COLOPHON_SERVE_CONCURRENCY)
   --offline            Block every outbound request for every job
   --state-dir <dir>    Opt-in durable state (env COLOPHON_SERVE_STATE_DIR): keys
@@ -238,6 +240,7 @@ const SPEC = {
     '--golden',
     '--tolerance',
     '--target-fill',
+    '--host',
     '--port',
     '--concurrency',
     '--state-dir',
@@ -326,6 +329,18 @@ const proofWanted = args.has('--proof');
 /** Proof sheets sit beside their artifact and never alter it. */
 function proofPathFor(master) {
   return /\.pdf$/i.test(master) ? master.replace(/\.pdf$/i, '-proof.pdf') : `${master}-proof.pdf`;
+}
+
+/** Display label for receipts/reports: no absolute local paths. */
+function displayLabel(input) {
+  if (input === '-') return '-';
+  if (/^https?:\/\//i.test(String(input))) return String(input);
+  const cwd = process.cwd();
+  const rel = path.relative(cwd, String(input));
+  if (rel && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)) {
+    return rel.split(path.sep).join('/');
+  }
+  return path.basename(String(input));
 }
 
 /**
@@ -650,7 +665,7 @@ if (positionals[0] === 'bundle') {
     usageError("colophon bundle cannot write the PDF to stdout (the bundle needs a file to hash)");
   }
   const opts = convertOptions();
-  const label = resolvedBundle.stdinPath ? '-' : input;
+  const label = resolvedBundle.stdinPath ? '-' : displayLabel(input);
   const pdfOut = args.value('--out') ?? args.value('-o') ??
     (resolvedBundle.stdinPath ? path.resolve(process.cwd(), 'stdin.pdf') : resolveOutputs(input, {}).master);
   const bundleOut = args.value('--bundle-out') ||
@@ -699,7 +714,7 @@ if (positionals[0] === 'replay') {
   } catch (e) {
     fail(e && e.message ? e.message : String(e));
   }
-  const label = result.bundle.sourceLabel;
+  const label = displayLabel(result.bundle.sourceLabel);
   await writeSideArtifacts(result, label, receiptArg);
   const verificationOk = result.verification ? result.verification.ok !== false : true;
   const mismatches = [];
@@ -790,6 +805,9 @@ if (positionals[0] === 'serve') {
     }
     process.exit(0);
   }
+  let host = args.has('--host') ? args.value('--host') : env('SERVE_HOST') || '127.0.0.1';
+  if (!String(host || '').trim()) usageError('--host expects a listen address');
+  host = String(host).trim();
   let port = SERVE_DEFAULT_PORT;
   if (args.has('--port')) {
     port = Number(args.value('--port'));
@@ -814,7 +832,7 @@ if (positionals[0] === 'serve') {
   const policy = servePolicy({ concurrency, offline: args.has('--offline'), stateDir });
   let serve;
   try {
-    serve = await createServeServer({ port, concurrency, offline: args.has('--offline'), stateDir });
+    serve = await createServeServer({ host, port, concurrency, offline: args.has('--offline'), stateDir });
   } catch (e) {
     fail(e && e.message ? e.message : String(e));
   }
@@ -1040,7 +1058,7 @@ if (plan.toStdout) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'colophon-stdout-'));
   scratch.push(dir);
   const result = await convert(resolved.inputs[0], { ...opts, out: path.join(dir, 'out.pdf'), email: false });
-  if (receiptArg) await writeSideArtifacts(result, resolved.stdinPath ? '-' : resolved.inputs[0], receiptArg);
+  if (receiptArg) await writeSideArtifacts(result, resolved.stdinPath ? '-' : displayLabel(resolved.inputs[0]), receiptArg);
   if (result.verification && result.verification.ok === false) fail('verification failed');
   const bytes = fs.readFileSync(result.master);
   await new Promise((resolve) => process.stdout.write(bytes, resolve));
@@ -1049,7 +1067,7 @@ if (plan.toStdout) {
 
 if (resolved.inputs.length === 1) {
   const result = await convert(resolved.inputs[0], { ...opts, out: outFor(plan, resolved.inputs[0]) });
-  const label = resolved.stdinPath ? '-' : resolved.inputs[0];
+  const label = resolved.stdinPath ? '-' : displayLabel(resolved.inputs[0]);
   await writeSideArtifacts(result, label, receiptArg);
   // Section mode proves itself per output file (pages === sections); flow mode
   // proves a different set (no blank page, no clipped content, nothing wider
@@ -1080,11 +1098,6 @@ if (resolved.inputs.length === 1) {
       );
     }
   }
-  if (!args.has('--json') && result.verification?.pageBudget && result.verification.pageBudget.ok === false) {
-    console.error(
-      `colophon: page budget exceeded — ${result.verification.pageBudget.pages} page(s), ${result.verification.pageBudget.max} allowed`
-    );
-  }
   if (args.has('--json')) {
     const { buildJsonReport } = await import('../src/report.js');
     await writeStdout(JSON.stringify(buildJsonReport(result, { input: label, totalMs: Date.now() - started }), null, 2) + '\n');
@@ -1094,7 +1107,9 @@ if (resolved.inputs.length === 1) {
     if (proofWanted) console.error(`colophon: proof sheet ${proofPathFor(result.master)}`);
   }
   if (!args.has('--json') && result.quality) console.error(`colophon: ${formatQualityLine(result.quality)}`);
-  if (!ok) fail('verification failed');
+  // The detailed failure line (when not --json) already says "verification
+  // failed"; do not print a second, context-free copy.
+  if (!ok) process.exit(1);
   process.exit(0);
 }
 
@@ -1106,7 +1121,7 @@ if (receiptArg || proofWanted) {
   const { writeReceipt, writeProofSheet } = await import('../src/receipt.js');
   for (const entry of batch.entries) {
     if (!entry.result) continue;
-    const display = entry.input === resolved.stdinPath ? '-' : entry.input;
+    const display = entry.input === resolved.stdinPath ? '-' : displayLabel(entry.input);
     let receipt = null;
     if (receiptArg) {
       const name = path.basename(entry.result.master).replace(/\.pdf$/i, '') + '.receipt.json';
@@ -1118,16 +1133,16 @@ if (receiptArg || proofWanted) {
   }
 }
 const report = buildBatchJsonReport(batch, { totalMs: Date.now() - started });
-// Report the stdin marker, not the scratch file the user never named.
-if (resolved.stdinPath) {
-  for (const r of report.results) if (r.input === resolved.stdinPath) r.input = '-';
+// Report the caller's label, never an absolute local path (stdin is `-`).
+for (const r of report.results) {
+  r.input = r.input === resolved.stdinPath ? '-' : displayLabel(r.input);
 }
 
 if (args.has('--json')) {
   await writeStdout(JSON.stringify(report, null, 2) + '\n');
 } else {
   for (const b of batch.entries) {
-    const display = b.input === resolved.stdinPath ? '-' : b.input;
+    const display = b.input === resolved.stdinPath ? '-' : displayLabel(b.input);
     if (!b.ok) {
       console.error(`[FAIL] ${display}: ${b.error || 'conversion failed'}`);
       continue;

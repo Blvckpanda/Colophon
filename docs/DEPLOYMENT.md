@@ -35,6 +35,11 @@ docker build -t colophon .
 docker run --rm -p 8080:8080 -e COLOPHON_KEYS="key_live_abc:acme" colophon
 ```
 
+The image runs `colophon serve --port 8080 --host 0.0.0.0`, so the port is
+reachable through Docker's port mapping while the healthcheck still probes
+loopback inside the container. A local `colophon serve` defaults to
+`127.0.0.1`; pass `--host` or set `COLOPHON_SERVE_HOST` to change it.
+
 - Health: `GET /healthz` (no auth).
 - Every other route needs `Authorization: Bearer <key>`.
 - If Chromium's sandbox cannot start in your container runtime, configure the
@@ -52,7 +57,7 @@ Routes and behavior are in [SERVE.md](SERVE.md). In brief:
 
 - clients send `html` or `url`, never a server path;
 - network policy is the server's (`--offline` is available; `allowNet` is not
-  exposed to clients);
+  exposed to clients; local image inlining is disabled for HTTP jobs);
 - jobs are queued, bounded, isolated by tenant, and retained for 15 minutes by
   default;
 - `--state-dir` makes keys (hashed), job journal, payloads/results, and meter

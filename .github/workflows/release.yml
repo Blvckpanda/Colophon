@@ -28,10 +28,35 @@ on:
 permissions: {} # each job grants only what it needs
 
 jobs:
-  # Holds id-token and nothing else: publishes the tarball to npm via OIDC.
-  publish:
+  # Gates the release with the same checks as CI. No id-token here.
+  verify:
     runs-on: ubuntu-latest
     permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+      - name: Install Chromium
+        run: npx playwright install chromium
+      - name: Tests
+        run: npm test
+      - name: Docs consistency
+        run: npm run docs:check
+      - name: Smoke convert (fixture → PDF → verify)
+        run: npm run smoke
+
+  # Holds id-token (plus read-only checkout): publishes the tarball to npm via OIDC.
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
       id-token: write # npm provenance (OIDC)
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

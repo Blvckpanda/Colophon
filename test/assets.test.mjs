@@ -53,7 +53,7 @@ test('section mode gets the same fix (data URI carries through the section HTML)
 test('a missing sibling stays broken and is reported, not silently absorbed', () => {
   const { map, inlined, skipped } = resolveLocalAssets([
     pathToFileURL(fixture('nope.png')).href,
-  ]);
+  ], { baseDir: FIXTURES });
   assert.deepEqual(map, {});
   assert.equal(inlined.length, 0);
   assert.equal(skipped.length, 1);
@@ -64,16 +64,50 @@ test('resolveLocalAssets bounds: unknown extension, oversized, directory', () =>
   const htmlUrl = pathToFileURL(fixture('asset-sibling.html')).href;
   const logoUrl = pathToFileURL(fixture('asset-logo.png')).href;
   // the HTML file itself: real, readable, but not an image
-  const a = resolveLocalAssets([htmlUrl, logoUrl]);
+  const a = resolveLocalAssets([htmlUrl, logoUrl], { baseDir: FIXTURES });
   assert.equal(a.inlined.length, 1, 'only the image is inlined');
   const s = a.skipped.find((x) => x.url === htmlUrl);
   assert.equal(s.reason, '.html is not a known image type');
   // oversized: the cap is injectable
-  const c = resolveLocalAssets([logoUrl], { maxBytes: 0, stat: () => ({ isFile: () => true, size: 1 }) });
+  const c = resolveLocalAssets([logoUrl], { baseDir: FIXTURES, maxBytes: 0, stat: () => ({ isFile: () => true, size: 1 }) });
   assert.equal(c.inlined.length, 0);
   assert.equal(c.skipped[0].reason.includes('larger than'), true);
   // a directory is not an asset
-  const d = resolveLocalAssets([pathToFileURL(FIXTURES).href + '/'], { stat: () => ({ isFile: () => false, size: 8 }) });
+  const d = resolveLocalAssets([pathToFileURL(FIXTURES).href + '/'], { baseDir: FIXTURES, stat: () => ({ isFile: () => false, size: 8 }) });
   assert.equal(d.inlined.length, 0);
   assert.equal(d.skipped[0].reason, 'not a regular file');
+});
+
+test('resolveLocalAssets refuses outside paths, symlink escapes and missing source directory', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'tympan-assets-base-'));
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'tympan-assets-out-'));
+  try {
+    const secret = path.join(outside, 'secret.png');
+    fs.copyFileSync(fixture('asset-logo.png'), secret);
+    const escaped = resolveLocalAssets([pathToFileURL(secret).href], { baseDir: base });
+    assert.equal(escaped.inlined.length, 0);
+    assert.match(escaped.skipped[0].reason, /outside the source document directory/);
+
+    const link = path.join(base, 'link.png');
+    let linked = false;
+    try {
+      fs.symlinkSync(secret, link);
+      linked = true;
+    } catch {
+      // Windows without symlink privilege cannot create the link; the direct
+      // outside-path case above still exercises the boundary.
+    }
+    if (linked) {
+      const viaLink = resolveLocalAssets([pathToFileURL(link).href], { baseDir: base });
+      assert.equal(viaLink.inlined.length, 0, 'symlink escape must not be inlined');
+      assert.match(viaLink.skipped[0].reason, /outside the source document directory/);
+    }
+
+    const noBase = resolveLocalAssets([pathToFileURL(fixture('asset-logo.png')).href]);
+    assert.equal(noBase.inlined.length, 0);
+    assert.match(noBase.skipped[0].reason, /no source directory/);
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
+  }
 });

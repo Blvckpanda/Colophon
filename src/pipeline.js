@@ -109,8 +109,12 @@ export async function loadAndExtract(browser, inputPath, selector, opts = {}) {
   }
   // Local sibling images the request gate refused get a second chance here:
   // Node reads the file and hands the page a data URI. Nothing is unblocked,
-  // and an asset that does not exist stays broken (and stays reported).
-  const inlinedAssets = await inlineLocalAssets(page);
+  // and an asset that does not exist stays broken (and stays reported). The
+  // read is confined to the source document's own directory and is disabled
+  // for untrusted inputs (URLs, replay, serve).
+  const inlinedAssets = opts.localAssetRoot
+    ? await inlineLocalAssets(page, { baseDir: opts.localAssetRoot })
+    : { inlined: 0, urls: [], bytes: 0, skipped: [] };
   if (inlinedAssets.inlined) {
     // Layout heights can grow once the images actually paint (a sized img is
     // not a zero-height one), so let the page settle again before measuring.
@@ -711,6 +715,18 @@ export async function convert(inputPath, raw = {}) {
   const isUrl = /^https?:\/\//i.test(inputPath);  if (!isUrl && !fs.existsSync(inputPath)) {
     throw new Error(`Input not found: ${inputPath}`);
   }
+  // Local sibling image inlining is only for a caller-chosen local file. URL
+  // inputs, replay (temp snapshot), the HTTP service and explicit internal
+  // opt-outs get no filesystem asset reads at all; a local file is confined
+  // to its own directory's real path.
+  let localAssetRoot = null;
+  if (!isUrl && !options._replay && !options._noLocalAssets) {
+    try {
+      localAssetRoot = path.dirname(fs.realpathSync(inputPath));
+    } catch {
+      localAssetRoot = path.dirname(path.resolve(inputPath));
+    }
+  }
   // A watermark is semantics, not plumbing: a blank one cannot be silenced
   // later, so looking at it costs nothing here and everything if we wait
   // until after the browser has printed.
@@ -814,6 +830,7 @@ export async function convert(inputPath, raw = {}) {
           waitFor: options.waitFor,
           waitTimeout: options.waitTimeout,
           auditA11y: !!options.auditA11y,
+          localAssetRoot,
           ...secOpts,
         });
       if (onProgress) onProgress('detected', detection);

@@ -114,10 +114,10 @@ is not automatic:
    repository name (`Blvckpanda/Colophon`, or `Blvckpanda/Tympan` until
    renamed), workflow `release.yml`, and allow `npm publish`. The
    `package.json` `repository.url` must match that repository exactly.
-4. The granular token `aipdf_npm_token` from the npm reminder expires
-   2026-12-27. The repository's release workflow does not use it (OIDC only).
-   Let it expire/revoke it if unused; if you rely on it for today's bootstrap,
-   use it once and do not wire it into CI.
+4. The release workflow does not use a long-lived npm token (OIDC only). Any
+   legacy granular token can expire or be revoked; for the one-time bootstrap
+   use interactive `npm login` + 2FA or a fresh least-privilege token, used once
+   and not wired into CI.
 5. First publish must create/populate `colophon-pdf` on npm; the old `tympan`
    package can receive a deprecation notice pointing to `colophon-pdf`.
    Publishing an alias package is a separate decision.

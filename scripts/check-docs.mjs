@@ -109,7 +109,7 @@ function checkLinks(root, rel, text) {
   let m;
   while ((m = linkRe.exec(body))) {
     let target = m[1].trim();
-    if (!target || target.startsWith('#') || /^(https?:|mailto:|tel:|freemilk:)/i.test(target)) continue;
+    if (!target || target.startsWith('#') || /^(https?:|mailto:|tel:)/i.test(target)) continue;
     target = target.replace(/^<|>$/g, '');
     const hash = target.indexOf('#');
     if (hash !== -1) target = target.slice(0, hash);
@@ -149,6 +149,9 @@ function checkWiring(root) {
   if (!pkg.bin || pkg.bin.colophon !== 'bin/colophon.js') {
     errors.push('package.json: bin.colophon must point at bin/colophon.js');
   }
+  if (!pkg.bin || pkg.bin['colophon-pdf'] !== 'bin/colophon.js') {
+    errors.push('package.json: bin.colophon-pdf must point at bin/colophon.js (npx colophon-pdf must work)');
+  }
   for (const [name, rel] of Object.entries(pkg.bin || {})) {
     if (!exists(root, rel)) errors.push(`package.json: bin.${name} points at missing ${rel}`);
   }
@@ -166,7 +169,7 @@ function checkWiring(root) {
       errors.push(`bin/colophon.js: usage text does not name command "${command}"`);
     }
   }
-  for (const flag of ['--profile', '--max-pages', '--receipt', '--proof', '--bundle-out', '--allow-engine-mismatch']) {
+  for (const flag of ['--profile', '--max-pages', '--receipt', '--proof', '--bundle-out', '--allow-engine-mismatch', '--host']) {
     if (!cli.includes(flag)) errors.push(`bin/colophon.js: missing flag ${flag}`);
     if (!cliDoc.includes(flag)) errors.push(`docs/CLI.md: missing documentation for ${flag}`);
   }

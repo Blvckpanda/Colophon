@@ -50,6 +50,12 @@ export async function buildPreviewReport(options) {
   const { input, browser: given, shotDir, ...rest } = options;
   const geo = resolveGeometry(rest);
   if (!fs.existsSync(input)) throw new Error(`Input not found: ${input}`);
+  let localAssetRoot = null;
+  try {
+    localAssetRoot = path.dirname(fs.realpathSync(input));
+  } catch {
+    localAssetRoot = path.dirname(path.resolve(input));
+  }
   const owned = given ? null : await chromium.launch(launchOptions(rest));
   const browser = given || owned;
   try {
@@ -62,6 +68,7 @@ export async function buildPreviewReport(options) {
       waitTimeout: rest.waitTimeout,
       offline: rest.offline,
       allowNet: rest.allowNet,
+      localAssetRoot,
     });
     const sections = withPrelude(
       mergeFooter(shell.detection.sections, shell.footerHtml),

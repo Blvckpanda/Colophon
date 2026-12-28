@@ -28,6 +28,7 @@ import {
   replay,
 } from '../src/bundle.js';
 import { buildReceipt, sha256Hex } from '../src/receipt.js';
+import { buildJsonReport } from '../src/report.js';
 import { VERSION } from '../src/brand.js';
 import { enginePin } from '../src/doctor.js';
 import { findChromium } from '../src/browser.js';
@@ -156,13 +157,33 @@ test('bundle: replay rejects a tampered bundle before converting', async () => {
   }
 });
 
-test('bundle: path helpers default sensibly for files, URLs and replay', () => {
-  assert.equal(defaultBundlePath('/tmp/docs/brief.html', '/work'), path.join('/tmp/docs', 'brief.colophon.json'));
-  assert.equal(defaultBundlePath('docs/brief.html', '/work'), path.join('/work/docs', 'brief.colophon.json'));
-  assert.equal(defaultBundlePath('https://example.com/a/report.html?x=1', '/work'), path.join('/work', 'report.colophon.json'));
-  assert.equal(defaultBundlePath('https://example.com/', '/work'), path.join('/work', 'document.colophon.json'));
-  assert.equal(defaultReplayPath('/tmp/doc.colophon.json'), '/tmp/doc.colophon.pdf');
-  assert.equal(defaultReplayPath('/tmp/doc.bundle'), '/tmp/doc.bundle.pdf');
+test('bundle: path helpers default sensibly for files, URLs and replay', () => {  assert.equal(
+    defaultBundlePath(path.resolve('/tmp/docs/brief.html'), path.resolve('/work')),
+    path.resolve('/tmp/docs/brief.colophon.json')
+  );
+  assert.equal(
+    defaultBundlePath('docs/brief.html', path.resolve('/work')),
+    path.resolve('/work/docs/brief.colophon.json')
+  );
+  assert.equal(
+    defaultBundlePath('https://example.com/a/report.html?x=1', path.resolve('/work')),
+    path.resolve('/work/report.colophon.json')
+  );
+  assert.equal(
+    defaultBundlePath('https://example.com/', path.resolve('/work')),
+    path.resolve('/work/document.colophon.json')
+  );
+  assert.equal(defaultReplayPath(path.resolve('/tmp/doc.colophon.json')), path.resolve('/tmp/doc.colophon.pdf'));
+  assert.equal(defaultReplayPath(path.resolve('/tmp/doc.bundle')), path.resolve('/tmp/doc.bundle.pdf'));
+});
+
+test('report: top-level ok includes bundle verification', () => {
+  const report = buildJsonReport({
+    verification: { ok: true },
+    bundle: { ok: false, format: BUNDLE_FORMAT, matches: { pdf: false, bytes: false, pages: true, receipt: false } },
+  }, { input: 'doc.html' });
+  assert.equal(report.ok, false);
+  assert.equal(report.bundle.ok, false);
 });
 
 /* --------------------------------------------------- browser-backed tests */
@@ -237,7 +258,9 @@ test('bundle + replay: remote CSS/image captured, server closed, offline replay 
     assert.equal(record.options.out, undefined, 'output path is not a render option');
     assert.equal(record.options.bundleOut, undefined);
     assert.equal(record.options._capture, undefined);
-    assert.deepEqual(record.options.allowNet, ['127.0.0.1']);
+    assert.equal(record.options.allowNet, undefined, 'network policy is not a replay option');
+    assert.equal(record.options.executablePath, undefined);
+    assert.equal(record.options.emailOut, undefined);
     assert.equal(record.expected.pages, 2);
 
     // Close the origin: replay must rely only on the captured responses.
@@ -305,6 +328,47 @@ test('bundle + replay: local sibling image is inlined and survives deleting the 
     const replayed = await replay(bundlePath, { out: path.join(bDir, 'doc.pdf') });
     assert.equal(replayed.bundle.ok, true, JSON.stringify(replayed.bundle, null, 2));
     assert.equal(Buffer.compare(fs.readFileSync(original.master), fs.readFileSync(replayed.master)), 0);
+
+    // A crafted bundle can recompute the unkeyed integrity hash. Replay must
+    // still ignore non-render options: executablePath (arbitrary binary),
+    // browser, emailOut (arbitrary write), split, and network policy.
+    const attack = JSON.parse(JSON.stringify(record));
+    const victim = path.join(dir, 'victim-email.pdf');
+    attack.options = {
+      ...attack.options,
+      executablePath: path.join(dir, 'does-not-exist.exe'),
+      browser: { not: 'a real browser' },
+      email: true,
+      emailOut: victim,
+      split: true,
+      offline: true,
+      allowNet: ['*'],
+      _allowEngineMismatch: true,
+    };
+    attack.bundleHash = computeBundleHash(attack);
+    const attackPath = path.join(dir, 'attack.colophon.json');
+    fs.writeFileSync(attackPath, JSON.stringify(attack));
+    const attacked = await replay(attackPath, { out: path.join(bDir, 'attack.pdf') });
+    assert.equal(attacked.bundle.ok, true, JSON.stringify(attacked.bundle, null, 2));
+    assert.equal(fs.existsSync(victim), false, 'bundle emailOut must not write outside replay outputs');
+    assert.equal(fs.existsSync(path.join(bDir, 'attack-email.pdf')), true, 'valid email option still renders to default path');
+    assert.equal(
+      fs.readdirSync(bDir).some((f) => /-p\d+\.pdf$/.test(f)),
+      false,
+      'bundle split must not create parts'
+    );
+
+    // Internal pin-bypass keys in the bundle are ignored unless the caller asks.
+    const mismatch = JSON.parse(JSON.stringify(record));
+    mismatch.engine = { ...mismatch.engine, chromiumVersion: 'not-this-chromium' };
+    mismatch.options = { ...mismatch.options, _allowEngineMismatch: true };
+    mismatch.bundleHash = computeBundleHash(mismatch);
+    const mismatchPath = path.join(dir, 'mismatch.colophon.json');
+    fs.writeFileSync(mismatchPath, JSON.stringify(mismatch));
+    await assert.rejects(
+      () => replay(mismatchPath, { out: path.join(bDir, 'mismatch.pdf') }),
+      (e) => e.code === 'ENGINE_MISMATCH'
+    );
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

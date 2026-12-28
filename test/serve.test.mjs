@@ -110,12 +110,13 @@ test('validateJobRequest: html or url, never a server path, never a policy overr
   // and the design options it is allowed to set survive.
   const job = validateJobRequest({
     html: '<p>x</p>',
-    options: { allowNet: ['*'], offline: true, format: 'letter', margins: { top: 1 }, nope: 1 },
+    options: { allowNet: ['*'], offline: true, format: 'letter', margins: { top: 1 }, profile: 'archive', nope: 1 },
   });
   assert.equal(job.ok, true);
   assert.deepEqual(job.options, { format: 'letter', margins: { top: 1 } });
   assert.equal(ALLOWED_JOB_OPTIONS.includes('allowNet'), false);
   assert.equal(ALLOWED_JOB_OPTIONS.includes('offline'), false);
+  assert.equal(ALLOWED_JOB_OPTIONS.includes('profile'), false, 'standards profiles stay off the HTTP job API');
   assert.equal(validateJobRequest({ html: '<p>x</p>', options: { format: 'A3' } }).options.format, undefined);
 });
 

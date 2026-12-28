@@ -10,7 +10,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { buildReceipt, writeReceipt, buildProofSheetPdf, sha256Hex } from '../src/receipt.js';
-import { applyPageBudget } from '../src/verify.js';
+import { applyPageBudget, extractPages } from '../src/verify.js';
 import { applyProfile } from '../src/profiles.js';
 import { VERSION, PRODUCT_NAME } from '../src/brand.js';
 
@@ -132,6 +132,9 @@ test('buildReceipt: a failed check fails the receipt and is named', async () => 
     assert.equal(r.status, 'failed');
     assert.equal(r.pageBudget.ok, false);
     assert.ok(r.checks.some((c) => c.id === 'page-budget' && c.ok === false));
+    const selfCheck = r.checks.find((c) => c.id === 'verification');
+    assert.match(selfCheck.detail, /page budget exceeded/);
+    assert.doesNotMatch(selfCheck.detail, /all checks passed/);
     assert.ok(r.warnings.some((w) => w.code === 'blocked-request' && w.count === 2));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -175,13 +178,29 @@ test('proof sheet: one deterministic A4 PDF carrying Colophon metadata', async (
     const b = await buildProofSheetPdf(receipt);
     assert.equal(Buffer.compare(Buffer.from(a), Buffer.from(b)), 0, 'same receipt -> byte-identical proof sheet');
 
-    const doc = await PDFDocument.load(a);
+    const doc = await PDFDocument.load(a, { updateMetadata: false });
     assert.equal(doc.getPageCount(), 1);
     const { width, height } = doc.getPage(0).getSize();
     assert.ok(Math.abs(width - 595.28) < 0.01 && Math.abs(height - 841.89) < 0.01);
     assert.equal(doc.getTitle(), 'Colophon proof sheet');
     assert.ok(doc.getProducer().startsWith('colophon '));
     assert.equal(doc.getCreationDate().toISOString(), '2000-01-01T00:00:00.000Z');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('proof sheet: a wrapped long label is not falsely marked truncated', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'colophon-proof-wrap-'));
+  try {
+    const { master } = await fakePdf(dir);
+    const label = 'a'.repeat(82) + '.html';
+    const receipt = buildReceipt(fakeResult(master), { input: label });
+    const bytes = await buildProofSheetPdf(receipt);
+    const proof = path.join(dir, 'proof.pdf');
+    fs.writeFileSync(proof, bytes);
+    const text = (await extractPages(proof)).join(' ');
+    assert.equal(text.includes('...'), false, 'complete wrapped label must not gain an ellipsis');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

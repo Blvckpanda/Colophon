@@ -226,9 +226,9 @@ test('requestGate: offline mode blocks every non-file request', async () => {
   let r = fakeRoute('https://cdn.example.com/x.png');
   await requestGate(gatePolicy({ offline: true }), r);
   assert.deepEqual(r.calls, ['abort']);
-  // the source document itself is NEVER blocked, even offline — it goes
-  // through the top-level navigation exemption (a non-nav file:// read IS
-  // blocked: that is page content trying to read local files)
+  // the local source document itself is NEVER blocked, even offline — it goes
+  // through the top-level file:// navigation exemption (a non-nav file://
+  // read IS blocked: that is page content trying to read local files)
   r = fakeRoute('file:///C:/doc.html');
   const offlineNavFrame = { page: () => ({ mainFrame: () => offlineNavFrame }) };
   r.request = () => ({ url: () => 'file:///C:/doc.html', isNavigationRequest: () => true, frame: () => offlineNavFrame });
@@ -238,4 +238,29 @@ test('requestGate: offline mode blocks every non-file request', async () => {
   r = fakeRoute('https://cdn.example.com/x.png');
   await requestGate(gatePolicy({ offline: true, allowed: new Set(['cdn.example.com']) }), r);
   assert.deepEqual(r.calls, ['abort']);
+});
+
+test('requestGate: top-level http(s) navigation is not exempt from offline/SSRF policy', async () => {
+  const navRoute = (url) => {
+    const r = fakeRoute(url);
+    const frame = { page: () => ({ mainFrame: () => frame }) };
+    r.request = () => ({ url: () => url, isNavigationRequest: () => true, frame: () => frame });
+    return r;
+  };
+  // cloud metadata as the submitted URL is blocked even though it is the main frame
+  let r = navRoute('http://169.254.169.254/latest/meta-data/');
+  await requestGate(gatePolicy({ mainUrl: r.request().url() }), r);
+  assert.deepEqual(r.calls, ['abort']);
+  // offline blocks an http(s) main URL too (only local file:// is exempt)
+  r = navRoute('https://example.com/');
+  await requestGate(gatePolicy({ offline: true, mainUrl: r.request().url() }), r);
+  assert.deepEqual(r.calls, ['abort']);
+  // an explicit host allowlist still permits it
+  r = navRoute('http://10.1.2.3/report.html');
+  await requestGate(gatePolicy({ allowed: new Set(['10.1.2.3']), mainUrl: r.request().url() }), r);
+  assert.deepEqual(r.calls, ['continue']);
+  // a host:port entry permits that exact port (the phase1 URL fixture uses this)
+  r = navRoute('http://10.1.2.3:8443/attack');
+  await requestGate(gatePolicy({ allowed: new Set(['10.1.2.3:8443']), mainUrl: r.request().url() }), r);
+  assert.deepEqual(r.calls, ['continue']);
 });

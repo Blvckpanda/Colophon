@@ -37,7 +37,7 @@ The word "guarantee" is only as strong as the checks behind it. In 0.10.0:
 - **Standards validation is measured, not run in-process.** Colophon does not
   call veraPDF during conversion. The tagged and PDF/A tails are applied and
   recorded in the receipt as applied; running a validator on the actual artifact
-  is the user's step for high-stakes claims. Measured firmware results and the
+  is the user's step for high-stakes claims. Measured validator results and the
   known residue are in [STANDARDS.md](STANDARDS.md).
 - **The receipt records truth, not marketing.** It reports `tagged` / `pdfa`
   as output tails applied. It does not claim "PDF/UA-2 certified" or "PDF/A-4

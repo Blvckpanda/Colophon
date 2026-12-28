@@ -168,9 +168,9 @@ output-affecting options. Exact scope and caveats are in
   (456 bytes, CC0, vendored verbatim), and pdfaid XMP. One packet carries one
   claim; `tagged` and `pdfa` are refused together.
 
-`src/serve.js` allows `profile` and `maxPages` in job options; standards flags
-are not exposed through the HTTP job API yet (they remain on the CLI/library
-side of the current spike).
+`src/serve.js` allows `maxPages` in job options; standards flags and contract
+profiles are not exposed through the HTTP job API yet (they remain on the
+CLI/library side of the current spike).
 
 ## 6. Receipts, proof sheets, capture bundles
 

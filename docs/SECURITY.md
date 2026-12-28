@@ -12,10 +12,12 @@ human chose it.
 Before the page loads, `armRequestPolicy()` routes every request through a
 policy check:
 
-- **Top-level document:** allowed.
-- **`file://`:** only the source document itself is allowed. Other `file://`
-  requests from the page (images, iframes, XHR, CSS) are blocked, so a
-  converted document cannot read arbitrary local files.
+- **Top-level document:** a local `file://` source is allowed. A top-level
+  `http(s)` URL is NOT exempt: it passes the same offline/allowlist/private
+  address checks as every other request.
+- **`file://`:** only the local source document itself is allowed. Other
+  `file://` requests from the page (images, iframes, XHR, CSS) are blocked, so
+  a converted document cannot read arbitrary local files.
 - **Private and metadata networks:** blocked by default, including
   `localhost`, `.localhost`, `.local`, `.internal`, `.home.arpa`, IPv4
   loopback/RFC1918/CGNAT/link-local, IPv6 loopback/ULA/link-local, and numeric
@@ -28,8 +30,11 @@ policy check:
 - **Blocked requests are counted and reported**, and can be inspected in the
   `audit.blockedRequests` details (bounded sample) and the receipt warnings.
 
-**Sibling image inlining:** allowed local sibling images that the gate would
-refuse are read by Node and inlined as data URIs (extension- and size-capped).
+**Sibling image inlining:** for a caller-chosen local file, local sibling
+images that the gate refuses are read by Node and inlined as data URIs
+(extension- and size-capped). Reads are confined by real path to the source
+document's own directory (no `..` or symlink escapes). Inlining is disabled for
+URL inputs, capture replay, `colophon serve`, and pasted HTML in the local UI.
 No general `file://` access is granted; other assets stay blocked and show up
 as findings.
 
@@ -40,7 +45,9 @@ The server adds a separate boundary on top of conversion:
 - **Clients send `html` or `url`, never a server file path.** `path` / `file`
   fields are refused by name with an explanation.
 - **Network policy belongs to the server.** Client-supplied `offline` and
-  `allowNet` are dropped, not honored; the server decides.
+  `allowNet` are dropped, not honored; the server decides. Submitted `http(s)`
+  URLs go through the same address gate (including when the URL is the
+  top-level document), and local-file image inlining is disabled for jobs.
 - **Per-tenant keys** are required on every route except `/healthz`.
   Comparisons are timing-safe; with durable state, keys are stored as SHA-256
   digests and revocation is live (re-read per request).
@@ -62,7 +69,11 @@ The server adds a separate boundary on top of conversion:
 - **No live network in replay mode.** Every non-main request is served from the
   captured response map or aborted (`not in bundle` / `file:// read`). Scripts
   in a modified snapshot run under this replay gate; they cannot fetch arbitrary
-  URLs or read local files, and the only file read is the temp snapshot itself.
+  URLs or read local files. Local image inlining is disabled in replay, so the
+  temp snapshot file is the only file read.
+- **Bundle options are allowlisted.** Only pure render options are taken from
+  the bundle. `executablePath`, `browser`, output paths, network policy, and
+  internal `_`-prefixed keys (such as an engine-pin bypass) are ignored.
 - **Engine pins are enforced** (Colophon version, Playwright pin, Chromium
   version) unless the caller explicitly sets `allowEngineMismatch`; the result
   is then marked `engineMatch: false` / `ok: false`.
@@ -105,6 +116,11 @@ Be explicit with security reviews about these gaps:
   protect the state directory at the filesystem/volume level.
 - **The receipt is unsigned.** Use your own signing/records system on the
   receipt JSON when provenance matters.
+- **Known dependency advisories are not zero.** `npm audit --omit=dev` currently
+  reports advisories in the production dependency tree, including a high-severity
+  advisory against the intentionally pinned `pdfjs-dist@3.11.174` and transitive
+  packages under optional `@mapbox/node-pre-gyp`. Treat these as accepted risks
+  to review on each engine/dependency bump, not as a clean audit.
 
 ## Threat model
 

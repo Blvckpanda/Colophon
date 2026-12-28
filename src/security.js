@@ -277,8 +277,16 @@ export async function requestGate(policy, route) {
   const url = new URL(req.url());
   const host = normalizeHost(url.hostname);
 
-  // The top-level document itself: always allowed.
-  if (req.isNavigationRequest() && req.frame() === req.frame().page().mainFrame() && req.url() === policy.mainUrl) {
+  // The top-level local document itself: always allowed (it is the file the
+  // user chose to convert). A top-level http(s) URL is NOT exempt: it must pass
+  // the same offline/private-address policy as every other request, or the API
+  // becomes an SSRF proxy.
+  if (
+    url.protocol === 'file:' &&
+    req.isNavigationRequest() &&
+    req.frame() === req.frame().page().mainFrame() &&
+    req.url() === policy.mainUrl
+  ) {
     return route.continue();
   }
 
@@ -308,10 +316,11 @@ export async function requestGate(policy, route) {
   }
 
   let blocked = null;
+  const hostPort = normalizeHost(url.host);
   if (policy.offline && url.protocol !== 'file:') {
     blocked = 'offline mode';
-  } else if (policy.allowed.has('*') || policy.allowed.has(host)) {
-    // explicit allowlist wins over every blocklist
+  } else if (policy.allowed.has('*') || policy.allowed.has(host) || policy.allowed.has(hostPort)) {
+    // explicit allowlist wins over every blocklist (host or exact host:port)
   } else if (url.protocol === 'file:') {
     blocked = 'file:// read';
   } else {

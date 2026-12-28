@@ -26,8 +26,10 @@ export function buildJsonReport(result, meta = {}) {
  */
 function jsonReportFor(result, meta = {}) {
   const d = result.detection || {};
+  const verificationOk = !result.verification || result.verification.ok === true;
+  const bundleOk = !result.bundle || result.bundle.ok === true;
   return {
-    ok: !result.verification || result.verification.ok === true,
+    ok: verificationOk && bundleOk,
     input: meta.input ?? null,
     totalMs: meta.totalMs ?? null,
     master: result.master ?? null,

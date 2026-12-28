@@ -31,7 +31,7 @@ before 1.0 per the project's pre-1.0 practice, but still need tests and docs.
 4. **Docs.**
    - Update truth labels and any version references in `docs/`.
    - Update [MIGRATION.md](MIGRATION.md) if names/flags/paths changed.
-   - Update [ROADMAP.md](ROADMAP.md) and the app roadmap if a milestone moved.
+   - Update [ROADMAP.md](ROADMAP.md) and `docs/PROGRESS.md` if a milestone moved.
    - Update benchmark reports only from a real run.
 5. **Engine pin.** If `playwright` changed: edit `package.json` with the exact
    version, update the Dockerfile base image tag to match, run the full gates,
@@ -72,6 +72,7 @@ before 1.0 per the project's pre-1.0 practice, but still need tests and docs.
   supply-chain footgun). Provenance is generated automatically for public
   packages from public repositories; keeping `--provenance` is harmless.
 - **Supply-chain pinning** — actions are pinned to full commit SHAs.
+- **Verification gate** — a separate `verify` job runs `npm test`, `npm run docs:check`, and Chromium-backed `npm run smoke` before `publish` starts; it has no `id-token` permission.
 - **Pack guard** — `npm pack --dry-run` and `npm pack` run before publish.
 - **Artifact promotion** — the same tarball is uploaded and attached to the
   GitHub Release in a separate job without `id-token: write`.
@@ -135,18 +136,18 @@ validating the Trusted Publisher within 2 days.
 4. Verify `npm view colophon-pdf version` shows `0.10.0`, run a clean-directory
    `npx -y colophon-pdf@latest doctor`, then enable “disallow tokens”.
 
-**Path B — if the expiring `aipdf_npm_token` is still valid and needed:**
+**Path B — if a usable granular token is still valid and needed:**
 
-1. Today (before it expires 2026-12-27), use the token once to publish the
-   bootstrap or `0.10.0` itself (prefer a fresh least-privilege granular token
-   with access to the package/all packages and bypass-2FA only if doing a
-   direct publish; staging does not require bypass-2FA). Do not wire it into
-   the release workflow.
+1. Use the token once to publish the bootstrap or `0.10.0` itself (prefer a
+   fresh least-privilege granular token with access to the package/all packages;
+   staging does not require bypass-2FA). Do not wire it into the release
+   workflow. If the old token has already expired, use interactive `npm login`
+   instead.
 2. If 0.10.0 was published directly by token, still configure the Trusted
    Publisher and publish the next patch (for example 0.10.1) via a tag within
    2 days so OIDC is validated; if you only published a bootstrap version,
    publish 0.10.0 via tag instead.
-3. Verify, then revoke or let the old token expire.
+3. Verify, then revoke or let the token expire.
 
 **Path C — staged-only bootstrap:** stage a placeholder version with
 `npm stage publish` and approve the placeholder with maintainer 2FA; then
@@ -157,26 +158,21 @@ Do not re-add a long-lived npm token secret to the workflow as a shortcut. It
 undermines the OIDC guarantee and bypass-2FA direct publishing with granular
 tokens is being removed in January 2027.
 
-### The expiring `aipdf_npm_token` (email reminder, 2026-12-26)
+### Expiring npm tokens
 
-The npm reminder says granular token **`aipdf_npm_token`** expires
-**2026-12-27**. Verified facts:
+A granular npm token expiry is not a release blocker for this repository:
+`.github/workflows/release.yml` has no `NPM_TOKEN`/`NODE_AUTH_TOKEN` secret and
+publishes via OIDC. Verified operational facts:
 
-- This repository does **not** reference it: `.github/workflows/release.yml`
-  has no `NPM_TOKEN`/`NODE_AUTH_TOKEN` secret and publishes via OIDC. Letting
-  it expire cannot break the release workflow.
-- If any other workflow, other repository, local `~/.npmrc`, or script uses
-  it, any publish/login with that token will fail after expiry
-  (`E401`/`ENEEDAUTH`). Check GitHub repository/organization secrets and local
-  npm config before deleting it.
-- If it is unused, **let it expire or revoke it** at npmjs.com → Access Tokens.
-  There is no reason to extend a legacy name token. Since August 2026,
-  creating/managing tokens itself requires an interactive 2FA login on npmjs.com.
-- If you need a token for the one-time `colophon-pdf` bootstrap today, prefer
-  creating a fresh granular token scoped to the minimum needed package(s),
-  with the shortest practical expiry; use it once and revoke it. Direct
-  publish with bypass-2FA tokens still works through 2026 but is deprecated
-  and slated for removal in January 2027.
+- If no other workflow, repository, local `~/.npmrc`, or script uses an expired
+  token, let it expire or revoke it at npmjs.com → Access Tokens (`E401` /
+  `ENEEDAUTH` is the failure mode if something still references it).
+- Creating or managing tokens itself requires an interactive 2FA login on
+  npmjs.com (since August 2026).
+- For the one-time `colophon-pdf` bootstrap, prefer interactive `npm login` with
+  2FA (or a fresh granular token scoped to the minimum needed package(s) with
+  the shortest practical expiry; use it once and revoke it). Direct publish with
+  bypass-2FA tokens is deprecated and slated for removal in January 2027.
 
 ### Tympan package and repo rename
 

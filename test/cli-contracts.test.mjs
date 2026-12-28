@@ -33,7 +33,7 @@ test('CLI: --help names the new commands and contract flags', () => {
   withInput((dir) => {
     const r = run(['--help'], dir);
     assert.equal(r.status, 0, r.stderr);
-    for (const needle of ['Usage: colophon', 'colophon bundle', 'colophon replay', '--profile', '--max-pages', '--receipt', '--proof', '--bundle-out', '--allow-engine-mismatch', 'colophon lint', 'colophon test', 'colophon preview', 'colophon serve']) {
+    for (const needle of ['Usage: colophon', 'colophon bundle', 'colophon replay', '--profile', '--max-pages', '--receipt', '--proof', '--bundle-out', '--allow-engine-mismatch', '--host', 'colophon lint', 'colophon test', 'colophon preview', 'colophon serve']) {
       assert.ok(r.stdout.includes(needle), `help should mention ${needle}`);
     }
   });

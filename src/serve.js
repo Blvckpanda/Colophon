@@ -56,7 +56,7 @@ export const MAX_JOBS_PER_TENANT = 16;
 /** How long a finished job and its PDF stay available (ms). */
 export const DEFAULT_TTL_MS = 15 * 60 * 1000;
 
-/** Design options a client may set. Anything else is refused, not ignored. */
+/** Design options a client may set. Anything else is dropped, never honored. */
 export const ALLOWED_JOB_OPTIONS = [
   'selector',
   'format',
@@ -80,7 +80,6 @@ export const ALLOWED_JOB_OPTIONS = [
   'toc',
   'pageFooter',
   'preset',
-  'profile',
   'maxPages',
 ];
 
@@ -374,6 +373,7 @@ export async function createServeServer(options = {}) {
       out,
       // The server's policy, never the client's: no allowlist, no file access.
       offline: !!options.offline,
+      _noLocalAssets: true,
       verify: true,
       onProgress: (event) => job.progress.push(event),
     });

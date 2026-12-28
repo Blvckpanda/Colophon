@@ -117,19 +117,69 @@ export function defaultReplayPath(bundlePath) {
   return `${abs}.pdf`;
 }
 
-/** Options that are runtime handles/output routing, not render semantics. */
-const NON_BUNDLE_OPTIONS = new Set(['out', 'emailOut', 'bundleOut', 'browser', 'onProgress']);
+/**
+ * Pure rendering options a bundle may carry and replay. Deliberately an
+ * allowlist, not a denylist: a bundle is untrusted input, and spreading its
+ * stored options into convert() would otherwise let a crafted bundle set
+ * `executablePath` (arbitrary binary launch), `browser`, `emailOut` (arbitrary
+ * file write), `_allowEngineMismatch` (pin bypass), or any future runtime hook.
+ * Output paths, runtime handles and internal (`_`-prefixed) options are never
+ * read from the bundle; `replay()` supplies them itself.
+ */
+const BUNDLE_OPTION_KEYS = new Set([
+  'selector',
+  'format',
+  'orientation',
+  'background',
+  'margins',
+  'contentWidth',
+  'contentMaxWidth',
+  'email',
+  'emailMaxWidth',
+  'emailQuality',
+  'probe',
+  'teaser',
+  'outline',
+  'minify',
+  'watermark',
+  'title',
+  'author',
+  'subject',
+  'creator',
+  'waitFor',
+  'waitTimeout',
+  'flow',
+  'pageNumbers',
+  'layout',
+  'fill',
+  'pageFooter',
+  'footerFromTitle',
+  'toc',
+  'preset',
+  'profile',
+  'maxPages',
+  'tagged',
+  'pdfa',
+  'verify',
+  'targetFill',
+]);
+
+function defaultSourceLabel(input) {
+  const str = String(input);
+  if (/^https?:\/\//i.test(str)) return str;
+  if (str === '-') return str;
+  return path.basename(str);
+}
 
 function normalizeOptions(options = {}) {
   const out = {};
   for (const [key, value] of Object.entries(options || {})) {
-    if (key.startsWith('_') || NON_BUNDLE_OPTIONS.has(key) || value === undefined) continue;
+    if (!BUNDLE_OPTION_KEYS.has(key) || value === undefined) continue;
     if (key === 'probe' && value instanceof RegExp) {
       out.probe = { __colophonRegExp: true, source: value.source, flags: value.flags };
       continue;
     }
-    if (typeof value === 'function') continue;
-    if (typeof value === 'symbol' || typeof value === 'bigint') continue;
+    if (typeof value === 'function' || typeof value === 'symbol' || typeof value === 'bigint') continue;
     try {
       const cloned = JSON.parse(JSON.stringify(value));
       if (cloned !== undefined) out[key] = cloned;
@@ -141,9 +191,25 @@ function normalizeOptions(options = {}) {
 }
 
 function reviveOptions(stored = {}) {
-  const out = JSON.parse(JSON.stringify(stored || {}));
-  if (out.probe && typeof out.probe === 'object' && out.probe.__colophonRegExp) {
-    out.probe = new RegExp(out.probe.source, out.probe.flags || '');
+  const out = {};
+  for (const key of Object.keys(stored || {})) {
+    if (!BUNDLE_OPTION_KEYS.has(key)) continue;
+    const value = stored[key];
+    if (value === undefined) continue;
+    if (key === 'probe' && value && typeof value === 'object' && value.__colophonRegExp) {
+      try {
+        out.probe = new RegExp(String(value.source || ''), String(value.flags || ''));
+      } catch {
+        /* malformed pattern: drop rather than crash before rendering */
+      }
+      continue;
+    }
+    try {
+      const cloned = JSON.parse(JSON.stringify(value));
+      if (cloned !== undefined) out[key] = cloned;
+    } catch {
+      /* omit unserializable optional value */
+    }
   }
   return out;
 }
@@ -332,7 +398,7 @@ export function assertEngineCompatible(bundle, { allowEngineMismatch = false } =
  * @returns {Promise<object>} convert result with `bundle` metadata
  */
 export async function bundle(input, options = {}) {
-  const label = typeof options._label === 'string' ? options._label : input;
+  const label = typeof options._label === 'string' ? options._label : defaultSourceLabel(input);
   const bundlePath = path.resolve(options.bundleOut || defaultBundlePath(input));
   const capture = { entries: new Map(), snapshotHtml: null, baseUrl: null, browserVersion: null };
   const convertOptions = { ...options, _capture: capture };

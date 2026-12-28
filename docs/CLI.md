@@ -244,8 +244,10 @@ colophon serve keys list --state-dir /var/lib/colophon
 colophon serve keys revoke <key|hash-prefix> --state-dir /var/lib/colophon
 ```
 
-Flags: `--port`, `--concurrency`, `--offline`, `--state-dir`. With no keys
-configured and no stored keys, the server refuses to start.
+Flags: `--host`, `--port`, `--concurrency`, `--offline`, `--state-dir`. `--host`
+defaults to `127.0.0.1` (env `COLOPHON_SERVE_HOST`); the Docker image passes
+`--host 0.0.0.0`. With no keys configured and no stored keys, the server refuses
+to start.
 
 ## Environment variables
 
@@ -253,6 +255,7 @@ configured and no stored keys, the server refuses to start.
 |---|---|
 | `COLOPHON_CHROMIUM` | Path to a Chrome/Chromium executable (legacy `TYMPAN_CHROMIUM` accepted) |
 | `COLOPHON_KEYS` | `key:tenant` pairs for `serve` (legacy `TYMPAN_KEYS` accepted) |
+| `COLOPHON_SERVE_HOST` | Bind address for `serve` (default `127.0.0.1`; `--host` overrides) |
 | `COLOPHON_SERVE_CONCURRENCY` | Jobs in flight (legacy `TYMPAN_SERVE_CONCURRENCY` accepted) |
 | `COLOPHON_SERVE_STATE_DIR` | Durable state directory (legacy `TYMPAN_SERVE_STATE_DIR` accepted) |
 | `COLOPHON_REAL_DECK` | Real deck path for `npm run smoke:real` (legacy accepted) |

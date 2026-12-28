@@ -95,7 +95,7 @@ canonicalized record with `bundleHash` removed (object keys sorted recursively).
 | `source.baseUrl` | The captured document's `document.baseURI` (informational; also pinned in the snapshot) |
 | `source.html` | Captured post-load DOM snapshot: scripts removed, meta-refresh removed, local sibling images already data URIs, resolved `<base href>` inserted first in `<head>` |
 | `source.htmlSha256` / `source.htmlBytes` | Hash and UTF-8 byte length of `source.html` |
-| `options` | Effective input options (normalized): presets/profiles/flags as passed, with `out`, `emailOut`, `bundleOut`, `browser`, `onProgress` and internal keys removed; RegExp probes encoded |
+| `options` | Allowlisted pure render options (presets/profiles/flags as passed), with `out`, `emailOut`, `bundleOut`, `browser`, `onProgress`, `executablePath`, `split`, network policy and internal keys removed; RegExp probes encoded |
 | `contentHash` | The deterministic content hash the PDF metadata was built from (restored on replay so `/ID` and keyword match) |
 | `assets.requests` | Map of absolute URL → `{ status, headers, body }`; `body` is base64 of the response bytes; headers are lower-cased and drop `content-encoding`, `content-length`, `transfer-encoding`, `connection`, `keep-alive` |
 | `expected.pdfSha256` | SHA-256 of the captured master PDF bytes |
@@ -210,7 +210,9 @@ Treat a bundle like an untrusted HTML file with options:
 - The snapshot can contain scripts (a hand-edited or re-hashed bundle); they
   run in Chromium under the same replay gate, so they cannot fetch arbitrary
   URLs or read local files. HTML runs with Chromium's renderer isolation.
-- `options` cannot set network policy for replay; the replay map owns it.
+- `options` is read through a strict render-option allowlist; it cannot set
+  network policy, `executablePath`, `browser`, output paths, or internal
+  `_`-prefixed keys such as a pin bypass.
 - Size caps and structural validation run before conversion; the temporary
   snapshot directory is removed in a `finally` block.
 - The integrity hash is not authentication. Verify the bundle against a

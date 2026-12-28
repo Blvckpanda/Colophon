@@ -153,6 +153,8 @@ export function createUiServer(options = {}) {
         out: state.master,
         orientation: orientation === 'landscape' ? 'landscape' : 'portrait',
         background: background || undefined,
+        // Pasted HTML has no trusted source directory: never read local files.
+        ...(html != null ? { _noLocalAssets: true } : {}),
         onProgress: (event, data) => emit(event, data),
       });
       state.ready = true;

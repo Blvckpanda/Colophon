@@ -11,9 +11,10 @@ checked 2026-12-26.
 - Publish trigger: pushing a `v*` tag runs
   [.github/workflows/release.yml](.github/workflows/release.yml).
 - Authentication: **npm trusted publishing (OIDC)**. There is no npm token
-  secret in this repository. The publish step stays unconditional, runs Node
-  24 with exact `npm@11.21.1` (trusted publishing requires Node ≥ 22.14.0 and
-  npm ≥ 11.5.1), and needs `id-token: write` only.
+  secret in this repository. A separate `verify` job runs tests, docs check, and
+  smoke first; the publish step stays unconditional, runs Node 24 with exact
+  `npm@11.21.1` (trusted publishing requires Node ≥ 22.14.0 and npm ≥ 11.5.1),
+  and uses `id-token: write` plus read-only checkout.
 - The Trusted Publisher entry on npm must match the **actual** GitHub
   repository name and workflow `release.yml`. Docs target
   `Blvckpanda/Colophon`; if the repository is still named `Tympan`, use that
@@ -37,13 +38,13 @@ Trusted Publisher, then publish `0.10.0` (or the next patch) via a `v*` tag
 within 2 days. Full paths A/B/C are in
 [docs/RELEASING.md](docs/RELEASING.md#first-publish-of-a-new-package-name-colophon-pdf).
 
-## The expiring `aipdf_npm_token`
+## Expired or expiring npm tokens
 
-The npm email says granular token **`aipdf_npm_token`** expires **2026-12-27**.
-It is not referenced by this repository's workflow (OIDC only). If nothing
-else uses it, let it expire or revoke it. If you need a token for the one-time
-bootstrap today, prefer a fresh least-privilege token and revoke it after use.
-See the detailed note in [docs/RELEASING.md](docs/RELEASING.md).
+An expiring granular token is not referenced by this repository's workflow
+(OIDC only). If nothing else uses it, let it expire or revoke it. Use
+interactive `npm login` + 2FA for the one-time bootstrap (or a fresh,
+least-privilege short-lived token) and revoke it after use. See the detailed
+note in [docs/RELEASING.md](docs/RELEASING.md).
 
 ## Before tagging
 

@@ -20,7 +20,7 @@ Converts one HTML file, URL, or stdin-scratch path to PDF and returns a
 `ConvertResult`. It launches a browser unless `options.browser` is supplied.
 
 ```js
-import { convert, buildReceipt, writeProofSheet } from 'colophon-pdf';
+import { convert, writeReceipt, writeProofSheet } from 'colophon-pdf';
 
 const result = await convert('report.html', {
   profile: 'archive',
@@ -212,9 +212,9 @@ COLOPHON_KEYS="key_live_abc:acme" colophon serve --port 8080
 
 A job request never accepts a server file path. `options` may include design
 values plus `flow`, `pageNumbers`, `layout`, `fill`, `toc`, `pageFooter`,
-`preset`, `profile`, and `maxPages`. Network policy (`offline`, `allowNet`) is
-owned by the server and is dropped from client options. Standards flags
-(`tagged`, `pdfa`) and receipts/proofs are not exposed through the HTTP job API
+`preset`, and `maxPages`. Network policy (`offline`, `allowNet`) is owned by the
+server and is dropped from client options. Standards flags (`tagged`, `pdfa`),
+contract profiles, and receipts/proofs are not exposed through the HTTP job API
 in 0.10.0.
 
 A job that converts but fails its own verification is reported as **failed**:

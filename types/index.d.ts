@@ -15,8 +15,6 @@ export interface ConvertOptions {
   background?: string;
   /** Page margins in inches. */
   margins?: { top?: number; bottom?: number; left?: number; right?: number };
-  /** Content width in px at which the source page is laid out. */
-  contentWidth?: number;
   /** Also produce an email-optimized variant (images downscaled). */
   email?: boolean;
   /** Maximum image width (px) for the email variant. Default 1600. */
@@ -30,7 +28,7 @@ export interface ConvertOptions {
   /** Text probe (string matched literally, or RegExp) asserted against the
    *  last page; case-insensitive and whitespace-flexible (extraction gaps
    *  of any width count as one space). */
-  probe?: string;
+  probe?: string | RegExp;
   /** Only convert the first N sections (teaser/summary PDF). */
   teaser?: number;
   /** Add a PDF outline (bookmarks panel) with one entry per section. */
@@ -111,6 +109,8 @@ export interface ConvertOptions {
   pdfa?: boolean;
   /** Set false to skip self-verification. Default true. */
   verify?: boolean;
+  /** Gather the source accessibility audit (used by `lint --a11y`). */
+  auditA11y?: boolean;
   /**
    * Share of the usable text area a page should carry before it is reported
    * as underfilled. Reporting only — nothing shrinks or reflows because of it.
@@ -237,6 +237,8 @@ export interface ConvertResult {
   master: string;
   /** Path of the email PDF (when options.email). */
   email: string | null;
+  /** Image downscale stats for the email variant, when produced. */
+  emailStats?: { resized: number; skipped: number; failed: number; total: number } | null;
   /** How sections were detected. */
   detection: SectionDetection;
   /** Content max-width (px) detected from the source container and applied. */
@@ -249,7 +251,6 @@ export interface ConvertResult {
   profile?: 'web' | 'document' | 'accessible' | 'archive';
   /** Present for bundle()/replay() results: capture/replay verification metadata. */
   bundle?: BundleInfo | null;
-  /** Resolved page geometry, including `columnW` and `loadW`. */
   /** Resolved page geometry, including `columnW` and `loadW`. */
   geometry: ReturnType<typeof resolveGeometry>;
   /** The resolved page background carried into the output. */
@@ -311,6 +312,10 @@ export interface ConvertResult {
   stamp?: { pages: number; text: string } | null;
   /** Set with --split: parts written beside the master, in page order. */
   split?: { parts: number; files: string[] } | null;
+  /** Set with --tagged: applied tagged tail metadata. */
+  tagged?: { applied: true; lang: string | null } | null;
+  /** Set with --pdfa: applied PDF/A tail metadata. */
+  pdfa?: { applied: true; part: string | null; conformance: string | null; profile: string | null } | null;
   /** Pagination strategy used for this output. */
   layout: 'section' | 'flow';
   /** Per-page quality measurements, index-aligned with the final PDF. */
@@ -444,6 +449,8 @@ export interface LintContext {
   /** Width the source document ASKED for, before the column cap (px). */
   requestedLayoutWidthPx?: number;
   audit?: Partial<SourceAudit>;
+  /** Source accessibility audit when `auditA11y` ran; lint maps it to findings. */
+  a11y?: Partial<A11yAudit> | null;
   targetFill?: number;
   /** The output's print mode: flow pages are judged by the flow rules
    *  (flow-near-empty, flow-stranded-heading). Omitted: inferred from pages
@@ -653,7 +660,8 @@ export declare function parseApiKeys(spec: string): Map<string, string>;
 /** Authorize a request by its headers (timing-safe; pure). */
 export declare function authorize(
   headers: Record<string, string | string[] | undefined>,
-  keys: Map<string, string>
+  keys: Map<string, string>,
+  hashedKeys?: Map<string, string>
 ): { ok: true; tenant: string } | { ok: false; reason: string };
 /**
  * Validate a job request body. A `path`/`file` submission is refused by name,
@@ -696,6 +704,7 @@ export declare function createServeServer(options?: {
   maxJobsPerTenant?: number;
   maxBodyBytes?: number;
   offline?: boolean;
+  stateDir?: string;
   workdir?: string;
   convertImpl?: typeof convert;
   targetFill?: number;
@@ -704,6 +713,8 @@ export declare function createServeServer(options?: {
   port: number;
   jobs: Map<string, ServeJob>;
   stats(): { queued: number; active: number; jobs: number; tenants: number };
+  queue(): ReturnType<typeof createJobQueue>;
+  meter(tenant?: string): Record<string, unknown>;
   close(): Promise<void>;
 }>;
 /** Retention and concurrency policy a deploy is promising. */
@@ -713,6 +724,7 @@ export declare function servePolicy(options?: object): {
   maxJobsPerTenant: number;
   maxBodyBytes: number;
   offline: boolean;
+  stateDir: string | null;
 };
 /** Resolved geometry for a job's options. */
 export declare function jobGeometry(options?: ConvertOptions): ReturnType<typeof resolveGeometry>;
@@ -1001,3 +1013,146 @@ export declare function assertEngineCompatible(
 ): { compatible: boolean; problems: string[]; current: { colophon: string; playwright: string | null } };
 export declare function bundle(input: string, options?: BundleOptions): Promise<BundleResult>;
 export declare function replay(bundlePath: string, options?: ReplayOptions): Promise<BundleResult>;
+
+export default convert;
+
+/* ------------------------------------------------ additional public exports */
+
+export declare function resolveOutputs(
+  inputPath: string,
+  options?: { out?: string; emailOut?: string }
+): { master: string; email: string };
+
+export declare const PAGE_GEOMETRY: {
+  a4: { W: number; H: number };
+  letter: { W: number; H: number };
+};
+export declare const DEFAULT_MARGINS: { top: number; bottom: number; left: number; right: number };
+export declare function cssColorToRgb(css: string): { r: number; g: number; b: number } | null;
+
+export declare function detectSectionsInPage(selector?: string | null): SectionDetection;
+export declare function capturePreludeInPage(): { html: string; title: string | null; [key: string]: unknown } | null;
+export declare function withPrelude(
+  sections: SectionDetection['sections'],
+  prelude: { html: string; title?: string | null; id?: string } | null
+): SectionDetection['sections'];
+export declare function describeDetection(detection: SectionDetection): string;
+
+export declare const CONTRAST_NORMAL: number;
+export declare const CONTRAST_LARGE: number;
+export declare function auditAccessibilityInPage(): A11yAudit;
+export declare function a11yFindings(
+  a11y: Partial<A11yAudit> | null | undefined
+): Array<{ rule: string; severity: string; message: string }>;
+
+export declare const PDF_UA_VERSION: '1';
+export declare const PDF_A_PART: '2';
+export declare const PDF_A_CONFORMANCE: 'B';
+export declare function loadSrgbProfile(): Buffer;
+export declare function buildTaggedXmp(opts?: Record<string, unknown>): string;
+export declare function applyStandardsTail(
+  doc: import('pdf-lib').PDFDocument,
+  opts?: Record<string, unknown>
+): void;
+export declare function inspectTagged(bytes: Buffer | Uint8Array | string): {
+  structTreeRoot: boolean;
+  markInfo: boolean;
+  lang: string | null;
+  displayDocTitle: boolean;
+  uaId: string | null;
+  xmpProducer: string | null;
+  outputIntent: boolean;
+  pdfaid: string | null;
+  pdfaConformance: string | null;
+  tagged: boolean;
+};
+
+export declare const STAMP_OPACITY: number;
+export declare function placementFor(params: {
+  center: { x: number; y: number };
+  textWidth: number;
+  size: number;
+}): { x: number; y: number; size: number; rotateDegrees: number };
+export declare function fontSizeFor(
+  page: { width: number; height: number },
+  unitWidth: number
+): number;
+
+export declare function launchOptions(options?: { executablePath?: string }): {
+  executablePath: string;
+  headless: true;
+  args: string[];
+};
+
+export declare function downscaleImagesInPage(params: {
+  maxW: number;
+  quality: number;
+}): { resized: number; skipped: number; failed: number; total: number };
+export declare function mergeFooter(
+  sections: SectionDetection['sections'],
+  footerHtml: string | null
+): SectionDetection['sections'];
+
+export declare function verifyOutputs(
+  result: { master: string; email?: string | null; detection: SectionDetection },
+  options?: { probe?: string | RegExp; expectedPages?: number }
+): Promise<{ ok: boolean; sectionCount: number; outputs: OutputVerification[] }>;
+export declare function extractPages(file: string): Promise<string[]>;
+export declare function probeRegex(probe: string | RegExp): RegExp;
+
+export declare function isPrivateTarget(host: string): boolean;
+export declare function armRequestPolicy(
+  page: import('playwright').Page,
+  opts?: {
+    offline?: boolean;
+    allowNet?: string[];
+    mainUrl?: string | null;
+    onProgress?: (event: string, data: unknown) => void;
+    resolver?: (host: string, opts?: unknown) => Promise<Array<{ address: string }>>;
+  }
+): { arm(): Promise<void>; unarm(): Promise<void>; blocked(): number };
+
+export declare function measurePageBackgroundAndWidth(fallbackWidth: number): {
+  background: string;
+  contentWidth: number;
+};
+export declare function clampLoadWidth(w: number): number;
+export declare function buildCleanTemplate(opts: { maxWidthPx: number; background?: string }): string;
+
+export declare const STATE_VERSION: number;
+export declare function hashKey(key: string): string;
+export declare function keyFingerprint(hash: string): string;
+export interface ServeState {
+  dir: string;
+  keysFile(): string;
+  loadKeys(): Array<{ hash: string; tenant: string; createdAt: string }>;
+  addKey(hash: string, tenant: string): boolean;
+  revokeKey(hash: string): boolean;
+  jobFile(id: string): string;
+  loadJobs(): Array<Record<string, unknown>>;
+  saveJob(job: Record<string, unknown>): void;
+  dropJob(id: string): void;
+  payloadPath(id: string, kind: string): string;
+  payloadExists(id: string, kind: string): boolean;
+  meterFile(): string;
+  loadMeter(): { version: number; tenants: Record<string, Record<string, number>> };
+  saveMeter(meter: { version: number; tenants: Record<string, Record<string, number>> }): void;
+}
+export declare function openServeState(dir: string): ServeState;
+export declare function emptyMeterRow(): {
+  submitted: number;
+  succeeded: number;
+  failed: number;
+  pages: number;
+  bytes: number;
+  convertMs: number;
+};
+export declare function meterJobUpdate<T extends Record<string, number>>(
+  row: T,
+  job: { status?: string; startedAt?: string; finishedAt?: string },
+  report: { pages?: number | null; sizeBytes?: number | null } | null | undefined
+): T;
+
+export declare function summarizeDoctor(
+  checks: Array<{ required: boolean; ok: boolean; [key: string]: unknown }>
+): { ok: boolean; failed: number };

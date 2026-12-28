@@ -23,7 +23,7 @@ Legacy `TYMPAN_KEYS` is still read as a fallback; `COLOPHON_KEYS` wins.
 | **Quota/billing** | Per-tenant job ceiling plus a meter (submitted/succeeded/failed, pages, bytes, convert ms), persisted with `--state-dir`, reported on `/v1/me` | Plans, invoices, rate limits, fair-share |
 | **Observability** | `/healthz`, startup line, job progress | Request logs, metrics, traces |
 | **Receipts/proofs** | Not exposed through the HTTP job API; use the CLI/library | Job receipts/proofs as downloadable artifacts |
-| **Standards flags** | Not exposed as job options (jobs do not accept `tagged`/`pdfa`); `profile` and `maxPages` are accepted | Validator-gated profiles |
+| **Standards flags** | Not exposed as job options (jobs do not accept `tagged`, `pdfa`, or contract `profile`); `maxPages` is accepted | Validator-gated profiles |
 
 It is a spike with production-shaped seams; those seams show where a paid
 tier's hard questions live.
@@ -97,8 +97,9 @@ the project does not already ship.
 `selector`, `format`, `orientation`, `margins`, `contentWidth`, `background`,
 `probe`, `outline`, `title`, `author`, `subject`, `teaser`, `waitFor`,
 `waitTimeout`, `targetFill`, `flow`, `pageNumbers`, `layout`, `fill`, `toc`,
-`pageFooter`, `preset`, `profile`, and `maxPages`. Anything else is dropped
-(`allowNet` and `offline` are dropped because the server owns policy).
+`pageFooter`, `preset`, and `maxPages`. Anything else is dropped
+(`allowNet` and `offline` are dropped because the server owns policy; `profile`
+is dropped so standards tails are not reachable over HTTP).
 `contentWidth` can narrow the layout but is capped at the printable column, so a
 tenant cannot ask for a page Chromium would have to scale down.
 
@@ -125,7 +126,9 @@ calls `/healthz`.
 
 Two deployment notes. Chromium may need sandbox configuration in some container
 runtimes — set `COLOPHON_CHROMIUM` to a system Chrome, or configure the runtime,
-rather than shipping `--no-sandbox` to everyone. And put a reverse proxy in front
+rather than shipping `--no-sandbox` to everyone. The image passes
+`--host 0.0.0.0` so the mapped port is reachable from the Docker host; a local
+`colophon serve` still binds `127.0.0.1` by default. Put a reverse proxy in front
 for TLS, connection limits and request logging; the body cap here is a
 correctness guard, not a substitute for one.
 
@@ -134,6 +137,7 @@ correctness guard, not a substitute for one.
 | Variable | Meaning |
 |---|---|
 | `COLOPHON_KEYS` | `key:tenant` pairs, comma separated. Required unless durable keys are stored; no keys means no access |
+| `COLOPHON_SERVE_HOST` | Bind address (default `127.0.0.1`; `--host` overrides) |
 | `COLOPHON_SERVE_CONCURRENCY` | Jobs in flight (default 2; `--concurrency` overrides) |
 | `COLOPHON_SERVE_STATE_DIR` | Opt-in durable state dir (`--state-dir` overrides); absent = pure spike, nothing written |
 | `COLOPHON_CHROMIUM` | Path to a Chrome/Chromium executable (else the Playwright cache) |

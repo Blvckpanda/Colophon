@@ -75,7 +75,6 @@ const result = await convert('statement.html', {
   profile: 'document',
   maxPages: 2,
   probe: 'Total due',
-  email: true,
 });
 
 if (!result.verification.ok) throw new Error('verification failed');

@@ -76,8 +76,10 @@ function describeVerification(v) {
     if (v.clippedPages && v.clippedPages.length) issues.push(`clipped page(s): ${v.clippedPages.join(', ')}`);
     if (v.overflowPx > 0) issues.push(`overflow ${v.overflowPx}px`);
     if (v.probeOk === false) issues.push('probe missing');
-    const base = `${v.pages} page(s), ${v.ok ? 'all checks passed' : issues.length ? issues.join('; ') : 'failed'}`;
-    return base;
+    if (v.pageBudget && v.pageBudget.ok === false) {
+      issues.push(`page budget exceeded (${v.pageBudget.pages} > ${v.pageBudget.max})`);
+    }
+    return `${v.pages} page(s), ${v.ok ? 'all checks passed' : issues.length ? issues.join('; ') : 'failed'}`;
   }
   const outputs = v.outputs || [];
   if (!outputs.length) return v.ok ? 'passed' : 'failed';
@@ -85,7 +87,10 @@ function describeVerification(v) {
   const issues = [];
   if (outputs.some((o) => !o.pagesOk)) issues.push('page count mismatch');
   if (outputs.some((o) => o.probeOk === false)) issues.push('probe missing');
-  return `${pages} page(s)${issues.length ? ', ' + issues.join('; ') : ', all checks passed'}`;
+  if (v.pageBudget && v.pageBudget.ok === false) {
+    issues.push(`page budget exceeded (${v.pageBudget.pages} > ${v.pageBudget.max})`);
+  }
+  return `${pages} page(s), ${v.ok ? 'all checks passed' : issues.length ? issues.join('; ') : 'failed'}`;
 }
 
 function countBrokenImages(audit) {
@@ -345,10 +350,10 @@ function wrapText(text, font, size, maxWidth, maxLines = Infinity) {
   const clean = safeText(text);
   if (!clean) return [];
   const words = clean.split(' ');
-  const lines = [];
+  const all = [];
   let line = '';
   const push = (s) => {
-    if (lines.length < maxLines) lines.push(s);
+    if (s) all.push(s);
   };
   for (let word of words) {
     while (font.widthOfTextAtSize(word, size) > maxWidth) {
@@ -358,29 +363,29 @@ function wrapText(text, font, size, maxWidth, maxLines = Infinity) {
       if (line) {
         push(line);
         line = '';
-        if (lines.length >= maxLines) break;
       }
       push(word.slice(0, cut));
       word = word.slice(cut);
-      if (lines.length >= maxLines) break;
+      if (!word) break;
     }
-    if (lines.length >= maxLines) break;
+    if (!word) continue;
     const candidate = line ? `${line} ${word}` : word;
     if (font.widthOfTextAtSize(candidate, size) <= maxWidth) {
       line = candidate;
     } else {
       push(line);
       line = word;
-      if (lines.length >= maxLines) break;
     }
   }
-  if (line && lines.length < maxLines) push(line);
-  if (lines.length === maxLines && (words.join(' ') !== lines.join(' '))) {
-    const last = lines[lines.length - 1];
-    let cut = last;
-    while (cut.length > 1 && font.widthOfTextAtSize(cut + '...', size) > maxWidth) cut = cut.slice(0, -1);
-    lines[lines.length - 1] = cut + '...';
-  }
+  push(line);
+  if (!Number.isFinite(maxLines) || all.length <= maxLines) return all;
+  // Truncation is known from the actual line count, never inferred by
+  // comparing joined strings: a path that wrapped mid-token is not truncation.
+  const lines = all.slice(0, maxLines);
+  const last = lines[lines.length - 1] || '';
+  let cut = last;
+  while (cut.length > 1 && font.widthOfTextAtSize(cut + '...', size) > maxWidth) cut = cut.slice(0, -1);
+  lines[lines.length - 1] = cut + '...';
   return lines;
 }
 
@@ -506,7 +511,7 @@ export async function buildProofSheetPdf(receipt) {
     y -= Math.max(1, Math.min(chunks.length, 2)) * 10 + 5;
   };
   hashBlock('OUTPUT SHA-256', receipt.output?.sha256);
-  hashBlock('INPUT SHA-256', receipt.input?.contentHash);
+  hashBlock('CONTENT HASH', receipt.input?.contentHash);
 
   sectionLabel('CHECKS');
   const labelFor = {
@@ -525,11 +530,11 @@ export async function buildProofSheetPdf(receipt) {
     const detail = safeText(check.detail || '');
     const nameW = bold.widthOfTextAtSize(name, 8.8);
     page.drawText(name, { x: M + 12, y, size: 8.8, font: bold, color: INK });
-    const detailText = detail ? `  ${detail}` : '';
-    const room = contentW - 12 - nameW;
-    const detailLines = detailText ? wrapText(detailText, helv, 8.2, room, 1) : [];
+    const gap = detail ? 7 : 0;
+    const room = contentW - 12 - nameW - gap;
+    const detailLines = detail ? wrapText(detail, helv, 8.2, room, 1) : [];
     if (detailLines.length === 1) {
-      page.drawText(detailLines[0], { x: M + 12 + nameW, y, size: 8.2, font: helv, color: MUTED });
+      page.drawText(detailLines[0], { x: M + 12 + nameW + gap, y, size: 8.2, font: helv, color: MUTED });
     }
     y -= 14.5;
   }
