@@ -128,6 +128,43 @@ const batch = await convertMany(['a.html', 'b.html'], {
 A failed input never drops the rest; `ok` is true only if every entry succeeded
 and passed verification.
 
+## Variable-data batch conversion
+
+```js
+import { convertRecords } from 'colophon-pdf';
+
+const summary = await convertRecords('invoice.html', 'customers.csv', {
+  outDir: 'dist/invoices',
+  receiptDir: 'receipts',
+  proof: true,
+  profile: 'document',
+  maxPages: 1,
+});
+// summary.records[i].pdf, .receipt (full deterministic receipt), .fitPlan, .ok, ...
+```
+
+Converts one local HTML template once per record from a `.csv` or `.json` data
+file through one warm browser. Every `ConvertOptions` field applies to each
+record (including profiles, flow, `maxPages`/`fit`, verification and a
+caller-supplied `browser`), so page-budget fitting runs per PDF.
+
+| Function / value | Behavior |
+|---|---|
+| `convertRecords(templatePath, dataPath, options?)` | Returns a `RecordsSummary` (`schema: 'colophon-variable-batch'`, version `1.0`) with `ok`, `count`, `passed`, `failed`, `outDir`, and `records[]`. Each record entry has `index`, `label`, `ok`, `pdf`, `receipt`, `receiptPath`, `proofPath`, `pages`, `bytes`, `layout`, `contentHash`, `verificationOk`, `fitPlan`, and `error`. `options.outDir` defaults to `<template>-records` beside the template; `receiptDir` writes `<pdf>.receipt.json` per record; `proof: true` writes `<pdf>-proof.pdf` per record. |
+| `parseCsvRecords(text)` | Pure CSV parser: header row required (unique non-empty placeholder names), quoted fields/escaped quotes/embedded newlines and blank lines handled; rejects ragged rows, malformed quoting, header-only data and more than `MAX_VARIABLE_RECORDS`. |
+| `parseJsonRecords(text)` | Pure JSON parser: accepts an array of flat objects with string/number/boolean/null values (coerced to text); rejects malformed JSON, non-array/empty data, nested values, invalid field names and more than `MAX_VARIABLE_RECORDS`. |
+| `loadDataRecords(dataPath)` | Reads a `.csv` or `.json` data file and returns the normalized record objects (`Record<string, string>`). |
+| `templatePlaceholders(template)` / `substituteTemplate(template, record, index?)` | List unique `{{field}}` placeholders and substitute one record with HTML-escaped values (single pass; missing fields throw with the record number). |
+| `defaultRecordsOutDir(templatePath)` | Default output directory: `<template>-records` beside the template. |
+| `MAX_VARIABLE_RECORDS` | Hard record cap (500); exceeding it fails before any conversion. |
+| `RECORDS_SCHEMA`, `RECORDS_SCHEMA_VERSION` | Summary schema identifier and version. |
+
+Output PDFs are named `<template-basename>-001.pdf`, `-002.pdf`, ... (at least
+three zero-padded digits), so data fields never choose paths. Malformed data,
+missing placeholders or an unsupported data file extension throw before a
+browser launches. A failed record is captured as `ok: false` with `error`; the
+remaining records still convert and the summary has `ok: false`.
+
 ## Presets and profiles in code
 
 ```js

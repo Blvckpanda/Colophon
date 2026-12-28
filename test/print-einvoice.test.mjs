@@ -284,7 +284,7 @@ test('print tail: output intent, page boxes, bleed/crop marks, spot rewrite, pre
   const bgStream = doc.context.lookup(firstArr.get(0));
   const zlibMod = await import('node:zlib');
   const bgDecoded = zlibMod.inflateSync(Buffer.from(bgStream.contents)).toString('latin1');
-  assert.match(bgDecoded, /^q\n/);
+  assert.match(bgDecoded, /^q\n0\.08 0\.09 0\.11 rg\n/);
   assert.match(bgDecoded, /9 9 631\.28 877\.89 re\nf\nQ\n$/);
   const pageObj = doc.getPages()[0];
   const media = pageObj.node.get(PDFName.of('MediaBox'));

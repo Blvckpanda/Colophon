@@ -15,6 +15,7 @@ colophon preview <input> [options]   # local sheet preview
 colophon lint <input...> [options]   # layout + optional a11y findings
 colophon bytes <input...> [options]  # produced-PDF size audit
 colophon test <input...> [options]   # pixel-golden regression
+colophon batch <template> --data <file> [options]  # one PDF per CSV/JSON record
 ```
 
 Run `colophon --help` for the generated usage text. For options that change
@@ -235,6 +236,44 @@ colophon acid --emit dist/acid-corpus
 colophon acid --scorecard-dir acid-scorecard
 colophon acid --case css-grid,paged-toc-convergence --engine flow --json
 ```
+
+## `colophon batch <template> --data <file>`
+
+Variable-data batch conversion: converts one local HTML template once per record
+from a CSV or JSON data file, writing one PDF per record through the same
+pipeline as normal conversion. Every conversion option (`--profile`, `--flow`,
+`--preset`, `--max-pages`, `--fit-template`, `--offline`, `--title`, ...)
+applies independently to each record, so page-budget fitting and verification
+run per PDF.
+
+```bash
+colophon batch invoice.html --data customers.csv -o dist/invoices --receipt receipts/ --json
+colophon batch badge.html --data attendees.json -o badges/ --profile document --max-pages 1
+```
+
+| Option | Description |
+|---|---|
+| `--data <file>` | Required. `.csv` (first row is the header; quoted fields, escaped quotes and embedded newlines are supported) or `.json` (array of flat objects with string, number, boolean or null values). |
+| `-o, --out <dir>` | Output directory (created if missing). Default: `<template>-records` beside the template. `-` (stdout) is rejected. |
+| `--receipt <dir>` | Write `<pdf-basename>.receipt.json` for every record into `<dir>` (created if missing). Receipts are always built into the `--json` summary; this flag also writes them to disk. |
+| `--proof` | Write a one-page proof sheet beside every record PDF. |
+| `--json` | Machine-readable summary on stdout (schema `colophon-variable-batch`, version `1.0`), including each record's `ok`, PDF path, receipt object/path, page count, bytes, layout, content hash, verification result and `fitPlan`. Progress stays silent. |
+| `--quiet` | Suppress per-record progress lines on stderr. |
+
+Placeholders are `{{field}}` in the template (optional whitespace inside the
+braces; field names use letters, digits, `_`, `.` or `-`, starting with a letter
+or `_`). Every substituted value is HTML-escaped, so data cannot inject markup.
+All placeholders must exist on every record or the run fails before launching a
+browser. CSV/JSON blank lines are ignored; CSV header names must be unique and
+non-empty; JSON records must be flat objects. Malformed data, a missing field,
+or more than 500 records fails loudly before any browser work (exit 1 for data
+errors; exit 2 for bad invocation/missing files). Output files are named
+`<template-basename>-001.pdf`, `-002.pdf`, ... (zero-padded to at least three
+digits), so a data field can never choose a path. Scratch HTML for each record is
+written beside the template (so relative local assets resolve like a normal
+conversion of the template) and removed after the run. A record whose
+conversion or verification fails is reported in the summary and exit status 1;
+the remaining records still convert.
 
 ## `colophon acid [options]`
 

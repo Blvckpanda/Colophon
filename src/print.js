@@ -720,17 +720,15 @@ export function applyPrintTail(doc, spec, meta = {}) {
     const bleedW = round4(width + 2 * spec.bleedPt);
     const bleedH = round4(height + 2 * spec.bleedPt);
 
-    // Bleed background fill (in DeviceCMYK, painted inside BleedBox only so
-    // the crop-mark margin stays white and marks remain visible on dark sheets).
+    // Bleed background fill, painted inside BleedBox only so the crop-mark
+    // margin stays white and marks remain visible on dark sheets. Kept in
+    // DeviceRGB with the source background's exact values so it matches the
+    // Chromium page fill (the output intent color-manages both together);
+    // naive RGB→CMYK math visibly shifts dark backgrounds.
     const bgRefs = [];
     if (meta.bgColor && typeof meta.bgColor === 'object') {
       const { r = 1, g = 1, b = 1 } = meta.bgColor;
-      const max = Math.max(r, g, b);
-      const k = 1 - max;
-      const c = max >= 1 - 1e-9 ? 0 : (1 - r - k) / max;
-      const m = max >= 1 - 1e-9 ? 0 : (1 - g - k) / max;
-      const y = max >= 1 - 1e-9 ? 0 : (1 - b - k) / max;
-      const stream = `q\n${PDF_NUMBER(c)} ${PDF_NUMBER(m)} ${PDF_NUMBER(y)} ${PDF_NUMBER(k)} k\n${PDF_NUMBER(bleedX)} ${PDF_NUMBER(bleedY)} ${PDF_NUMBER(bleedW)} ${PDF_NUMBER(bleedH)} re\nf\nQ\n`;
+      const stream = `q\n${PDF_NUMBER(r)} ${PDF_NUMBER(g)} ${PDF_NUMBER(b)} rg\n${PDF_NUMBER(bleedX)} ${PDF_NUMBER(bleedY)} ${PDF_NUMBER(bleedW)} ${PDF_NUMBER(bleedH)} re\nf\nQ\n`;
       bgRefs.push(addContentStream(doc, stream));
     }
 

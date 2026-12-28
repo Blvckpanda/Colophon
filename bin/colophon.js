@@ -31,6 +31,7 @@ const USAGE = `Usage: colophon <input...> [options]
        colophon lint <input...> [--strict] [--json] [--a11y]
        colophon bytes <input...> [--json]
        colophon test <input...> [--update] [--golden <dir>] [--json]
+       colophon batch <template> --data <file> [options]
 
 Inputs are file paths, http(s) URLs, quoted glob patterns ("docs/*.html",
 "docs/**/*.html"), or "-" to read the document from stdin. Several inputs
@@ -286,6 +287,26 @@ colophon test (pixel-golden regression — did the pages still look the same?):
   -o, --out <dir>      Keep the generated PDFs in this directory for review
   --json               Machine-readable report on stdout
 
+colophon batch (variable-data batch - one template + CSV/JSON -> one PDF per record):
+  Renders <template> once per record from a data file and writes
+  <template>-<NNN>.pdf per record into the output directory. Placeholders are
+  {{field}} in the template; every value is HTML-escaped. The data file is
+  either CSV (first row is the header, quoted fields/newlines supported) or
+  JSON (an array of flat objects with string/number/boolean/null values).
+  Template placeholders must exist on every record. Every conversion option
+  (--profile, --flow, --max-pages, --fit-template, --preset, --offline, ...)
+  applies independently to each record, so page-budget fitting works per
+  record. At most 500 records per run; malformed data, missing placeholders or
+  too many records fail loudly before a browser launches.
+  --data <file>        CSV or JSON data file (required; .csv or .json)
+  -o, --out <dir>      Output directory (default: <template>-records beside
+                       the template; created if missing)
+  --receipt <dir>      Write <pdf>.receipt.json for each record in <dir>
+  --proof              Write a proof sheet beside each record PDF
+  --json               Machine-readable summary (including per-record receipts)
+                       on stdout
+  --quiet              Suppress per-record progress lines
+
 colophon acid (Paged Media Acid Test - public versioned corpus + scorecards):
   Runs the public, versioned Acid Test corpus through one warm browser, grouped
   by layout engine (section, flow) and profile (web, document, accessible,
@@ -361,6 +382,7 @@ const SPEC = {
     '--receipt',
     '--bundle-out',
     '--watermark',
+    '--data',
     '--case',
     '--category',
     '--engine',
@@ -1510,6 +1532,80 @@ if (positionals[0] === 'test') {
     process.exit(1);
   }
   process.exit(report.ok ? 0 : 1);
+}
+
+// ----------------------------------------------- batch (variable data)
+if (positionals[0] === 'batch') {
+  const { convertRecords } = await import('../src/records.js');
+  const rest = positionals.slice(1);
+  if (rest.length === 0) usageError('colophon batch needs one HTML template');
+  if (rest.length > 1) usageError(`colophon batch takes one HTML template, got ${rest.length}`);
+  const templatePath = rest[0];
+  if (isUrlInput(templatePath)) {
+    usageError(`colophon batch takes a local template file, not a URL: ${templatePath}`);
+  }
+  if (!fs.existsSync(templatePath)) usageError(`template not found: ${templatePath}`);
+  if (!fs.statSync(templatePath).isFile()) usageError(`template is not a file: ${templatePath}`);
+  if (!args.has('--data')) usageError('colophon batch requires --data <file.csv|file.json>');
+  const dataPath = args.value('--data');
+  if (!String(dataPath || '').trim()) usageError('--data expects a CSV or JSON file path');
+  if (!fs.existsSync(dataPath)) usageError(`data file not found: ${dataPath}`);
+  if (!fs.statSync(dataPath).isFile()) usageError(`data file is not a file: ${dataPath}`);
+  const outArg = args.value('--out') ?? args.value('-o');
+  if (outArg === '-') usageError("colophon batch cannot write PDFs to stdout; -o is a directory");
+  let outDir;
+  if (outArg !== undefined) {
+    if (!String(outArg || '').trim()) usageError('--out expects a directory');
+    outDir = path.resolve(outArg);
+    if (fs.existsSync(outDir) && !fs.statSync(outDir).isDirectory()) {
+      usageError(`--out expects a directory for batch, got file: ${outArg}`);
+    }
+  }
+  let receiptDir;
+  if (receiptArg) {
+    if (!String(receiptArg || '').trim()) usageError('--receipt expects a directory for batch');
+    receiptDir = path.resolve(receiptArg);
+    if (fs.existsSync(receiptDir) && !fs.statSync(receiptDir).isDirectory()) {
+      usageError(`--receipt expects a directory for batch, got file: ${receiptArg}`);
+    }
+  }
+  const opts = convertOptions();
+  delete opts.onProgress;
+  if (!args.has('--quiet') && !args.has('--json')) {
+    opts.onProgress = (event, data) => {
+      if (event === 'record') {
+        console.error(`colophon batch: [${data.index}/${data.total}] ${data.label}`);
+      }
+    };
+  }
+  let summary;
+  try {
+    summary = await convertRecords(templatePath, dataPath, {
+      ...opts,
+      ...(outDir ? { outDir } : {}),
+      ...(receiptDir ? { receiptDir } : {}),
+      proof: proofWanted,
+    });
+  } catch (e) {
+    fail(e && e.message ? e.message : String(e));
+  }
+  if (args.has('--json')) {
+    await writeStdout(JSON.stringify(summary, null, 2) + '\n');
+  } else {
+    for (const rec of summary.records) {
+      if (rec.ok) {
+        console.error(`[ok] ${rec.label} → ${rec.pdf} (${rec.pages ?? '?'} page(s))`);
+      } else {
+        console.error(`[FAIL] ${rec.label}: ${rec.error || 'conversion failed'}`);
+      }
+    }
+    console.error(
+      `colophon batch: wrote ${summary.passed} of ${summary.count} record(s) to ${summary.outDir}` +
+        (summary.failed ? ` (${summary.failed} failed)` : '')
+    );
+    if (receiptDir) console.error(`colophon batch: receipts in ${receiptDir}`);
+  }
+  process.exit(summary.ok ? 0 : 1);
 }
 
 // ------------------------------------------------------------- convert

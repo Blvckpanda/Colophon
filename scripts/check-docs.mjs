@@ -165,7 +165,7 @@ function checkWiring(root) {
 
   const cli = read(root, 'bin/colophon.js');
   const cliDoc = read(root, 'docs/CLI.md');
-  for (const command of ['bundle', 'replay', 'doctor', 'serve', 'preview', 'lint', 'bytes', 'test', 'acid']) {
+  for (const command of ['bundle', 'replay', 'doctor', 'serve', 'preview', 'lint', 'bytes', 'test', 'acid', 'batch']) {
     if (!new RegExp(`colophon\\s+${command}\\b`).test(cli)) {
       errors.push(`bin/colophon.js: usage text does not name command "${command}"`);
     }
@@ -188,6 +188,7 @@ function checkWiring(root) {
     '--einvoice-conformance',
     '--facturx-validator',
     '--pdfx-validator',
+    '--data',
   ]) {
     if (!cli.includes(flag)) errors.push(`bin/colophon.js: missing flag ${flag}`);
     if (!cliDoc.includes(flag)) errors.push(`docs/CLI.md: missing documentation for ${flag}`);

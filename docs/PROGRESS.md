@@ -22,10 +22,10 @@ page holds **status, evidence, and blockers**.
 | Roadmap milestone 3 — PDF 2.0 standards pack | Done; locally verified (external veraPDF unverified) | `src/pdf2.js`, `src/validator.js`, CLI `--pdfa4`/`--pdfa4f`/`--tagged2`/`--attach`/`--validator`, receipt/proof validator gate records, `test/pdf2.test.mjs`; real veraPDF binary not installed locally or in CI |
 | Roadmap milestone 4 — visual page-layout inspector | Done; locally verified (awaiting CI) | `src/inspector.js`, preview/local UI inspector + trace export, CLI `preview --trace`, `test/inspector.test.mjs`; preview `<title>` escaping, loopback Host gate, POST-only `/refresh` |
 | Roadmap milestone 5 — Paged Media Acid Test | Done; locally verified (awaiting CI) | `src/acid-corpus.js`, `src/acid.js`, bundled OFL fonts in `assets/fonts/` (including `acid-japanese-noto.woff2` kana subset), corpus `1.1.1` (`9c23a21b0f07977d`), CLI `acid`, `docs/ACID.md`, `test/acid.test.mjs`; 47 runs: 32 pass, 12 known-gap fail, 0 unexpected, 3 skips |
-| Roadmap milestone 6 — print + e-invoice profiles | Done; locally verified (external validators unverified) | `src/print.js`, `src/einvoice.js`, validator adapters (Mustangproject `--help` probe + optional PDF/X), PDF/X-4 `%PDF-1.6` + `/Trapped /False`, PDF/X-6 & PDF/A-4 trailer `/Info` omission, XXE rejection, `BleedBox`-scoped fill, XObject stream unwrapping, `test/print-einvoice.test.mjs`; real veraPDF/Mustangproject/PDF-X runs pending installation |
+| Roadmap milestone 6 — print + e-invoice profiles | Done; locally verified (external validators unverified) | `src/print.js`, `src/einvoice.js`, validator adapters (Mustangproject `--help` probe + optional PDF/X), PDF/X-4 `%PDF-1.6` + `/Trapped /False`, PDF/X-6 & PDF/A-4 trailer `/Info` omission, XXE rejection, `BleedBox`-scoped background-matched RGB bleed fill, XObject stream unwrapping, `test/print-einvoice.test.mjs`; real veraPDF/Mustangproject/PDF-X runs pending installation |
 | npm first-publish bootstrap | Blocked on maintainer action | `colophon-pdf` is a new package; a package must exist before a Trusted Publisher can be configured. See [RELEASING.md](RELEASING.md) |
 | GitHub repository rename (`Tympan` → `Colophon`) | Done | Repository is live at `Blvckpanda/Colophon` |
-| CI on `main` | **Green** | [Run 52284199798](https://github.com/Blvckpanda/Colophon/actions/runs/52284199798) at `079814b`: 299/299 tests, 0 skipped, docs check OK, smoke passed on Node 20 and Node 22 |
+| CI on `main` | **Green** | [Run 52335998100](https://github.com/Blvckpanda/Colophon/actions/runs/52335998100) at `856d0b6`: both Node 20 and Node 22 test jobs passed (362/362 tests, docs check, smoke, and Acid Test `32 pass, 12 known-gap fail, 0 unexpected, 3 skip`); GitHub Pages succeeded |
 
 ## Milestones
 
@@ -37,7 +37,8 @@ page holds **status, evidence, and blockers**.
 | 4 | Build the visual page-layout inspector | **Done — locally verified** | `test/inspector.test.mjs` and `test/preview.test.mjs` passing; awaiting green CI on fix commit |
 | 5 | Ship the Paged Media Acid Test | **Done — locally verified** | Corpus `1.1.1` (`9c23a21b0f07977d`): 32 pass, 12 known gap, 0 unexpected, 3 skip (`exit 0`); awaiting green CI on fix commit |
 | 6 | Add print and e-invoice profiles | **Done — locally verified (external validators unverified)** | `test/print-einvoice.test.mjs` passing; `standards-pdfx4` passing in Acid Test; real veraPDF/Mustangproject/PDF-X runs still needed for third-party compliance |
-| 7 | Next milestone | Pending | Tracked in the app roadmap; candidates remain in [ROADMAP.md](ROADMAP.md) |
+| 7 | Variable-data batch conversion | Implemented | `src/records.js`, CLI `colophon batch`, `convertRecords()`, `test/records.test.mjs`, docs/API/CLI/TESTING; run gates/CI before treating the follow-up as release-verified |
+| 8 | Next milestone | Pending | Tracked in the app roadmap; candidates remain in [ROADMAP.md](ROADMAP.md) |
 
 ## Release readiness
 
@@ -49,7 +50,7 @@ page holds **status, evidence, and blockers**.
 - [x] `npm run smoke` green on Chromium
 - [x] `colophon acid` green (`exit 0`: corpus `1.1.1`, 47 runs: 32 pass, 12 known-gap fail, 0 unexpected, 3 skip)
 - [x] Implementation committed and pushed to `main` at `079814b`; CI green on Node 20/22
-- [ ] Fix commit for Milestones 2–6 pushed and CI green on Node 20/22 (external veraPDF/Mustangproject/PDF-X runs remain unverified until installed)
+- [x] Fix commit for Milestones 2–6 pushed and CI green on Node 20/22 at `856d0b6` (external veraPDF/Mustangproject/PDF-X runs remain unverified until installed)
 - [x] Rename GitHub repo to `Blvckpanda/Colophon` (or configure publishers for the old name)
 - [ ] First publish of `colophon-pdf` (bootstrap path in [RELEASING.md](RELEASING.md))
 - [ ] Configure Trusted Publisher for `colophon-pdf` and complete a successful OIDC publish within 2 days

@@ -134,6 +134,18 @@ export {
   PROOF_PAGE_SIZE,
 } from './receipt.js';
 export {
+  RECORDS_SCHEMA,
+  RECORDS_SCHEMA_VERSION,
+  MAX_VARIABLE_RECORDS,
+  templatePlaceholders,
+  substituteTemplate,
+  parseCsvRecords,
+  parseJsonRecords,
+  loadDataRecords,
+  defaultRecordsOutDir,
+  convertRecords,
+} from './records.js';
+export {
   BUNDLE_FORMAT,
   BUNDLE_FORMAT_VERSION,
   BUNDLE_EXTENSION,

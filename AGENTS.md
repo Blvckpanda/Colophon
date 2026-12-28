@@ -44,6 +44,7 @@ contract profiles, render receipts, and proof sheets. Commands: `colophon`,
 | `src/presets.js` | document-furniture presets (`deck`, `report`, `book`, `invoice`, `contract`) |
 | `src/receipt.js` | deterministic render receipt + separate proof-sheet PDF |
 | `src/bundle.js` | capture bundles (`bundle()`), offline replay (`replay()`), integrity hash + engine-pin verification |
+| `src/records.js` | variable-data batch conversion: CSV/JSON parsing, `{{field}}` substitution, record cap, per-record outputs/receipts, machine summary |
 | `src/report.js` | stable `--json` report serializer |
 | `src/metrics.js` | page fill/shrink quality and rollups |
 | `src/lint.js` / `src/a11y.js` | lint rules and source accessibility audit |

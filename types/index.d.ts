@@ -2146,3 +2146,66 @@ export declare function validateWithPdfx(
   standard: string,
   options?: { pdfxValidatorPath?: string; validatorTimeoutMs?: number }
 ): PdfxValidationResult;
+
+
+/* ------------------------------------------- variable-data batch conversion */
+
+export declare const RECORDS_SCHEMA: 'colophon-variable-batch';
+export declare const RECORDS_SCHEMA_VERSION: string;
+export declare const MAX_VARIABLE_RECORDS: number;
+
+export interface RecordsOptions extends ConvertOptions {
+  /** Output directory per record (default `<template>-records` beside the template). */
+  outDir?: string;
+  /** Directory to write `<pdf>.receipt.json` for each record. */
+  receiptDir?: string;
+  /** Write a proof sheet beside each record PDF. */
+  proof?: boolean;
+}
+
+export interface RecordEntry {
+  index: number;
+  label: string;
+  ok: boolean;
+  pdf: string | null;
+  receiptPath: string | null;
+  proofPath: string | null;
+  receipt: RenderReceipt | null;
+  pages: number | null;
+  bytes: number | null;
+  layout: 'section' | 'flow' | null;
+  contentHash: string | null;
+  verificationOk: boolean | null;
+  fitPlan: FitPlan | null;
+  error: string | null;
+}
+
+export interface RecordsSummary {
+  schema: 'colophon-variable-batch';
+  schemaVersion: string;
+  ok: boolean;
+  template: string;
+  data: string;
+  outDir: string;
+  count: number;
+  passed: number;
+  failed: number;
+  maxRecords: number;
+  records: RecordEntry[];
+}
+
+export declare function templatePlaceholders(template: string): string[];
+export declare function substituteTemplate(
+  template: string,
+  record: Record<string, unknown>,
+  index?: number
+): string;
+export declare function parseCsvRecords(text: string): Array<Record<string, string>>;
+export declare function parseJsonRecords(text: string): Array<Record<string, string>>;
+export declare function loadDataRecords(dataPath: string): Array<Record<string, string>>;
+export declare function defaultRecordsOutDir(templatePath: string): string;
+export declare function convertRecords(
+  templatePath: string,
+  dataPath: string,
+  options?: RecordsOptions
+): Promise<RecordsSummary>;

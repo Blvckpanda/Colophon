@@ -82,6 +82,7 @@ invariants that bind them.
 | `src/toc.js` | Deterministic Contents HTML/CSS and page estimate | Decide page numbers itself |
 | `src/receipt.js` | Receipt construction, receipt JSON write, proof-sheet PDF, proof write | Modify the master PDF |
 | `src/bundle.js` | Capture bundles: snapshot/network capture glue, format v1, integrity hash, engine-pin check, offline replay verification | Trust an unvalidated bundle or hit the network during replay |
+| `src/records.js` | Variable-data batch conversion: CSV/JSON parsing and validation, `{{field}}` HTML-escaped substitution, record cap, deterministic per-record output naming, per-record receipts/proofs, machine summary | Launch a browser before validating data or let data choose output paths |
 | `src/acid-corpus.js` | Public versioned Paged Media Acid Test corpus: deterministic case definitions/checks, manifest/hash, corpus emission, embedded OFL font data | Fetch network resources or pretend a pinned-engine gap passes |
 | `src/acid.js` | Acid Test runner and scorecard: one-warm-browser per-engine/profile runs, pinned environment, honest pass/fail/skip reasons, JSON/Markdown scorecards, exit policy | Hide known gaps, invent measurements, or bypass `convert()` |
 | `src/doctor.js` | Environment checks (Node, pin, install, Chromium, ffmpeg) | Convert documents |
@@ -203,10 +204,11 @@ output-affecting options. Exact scope and caveats are in
 - `print`: `src/print.js` writes the deterministic PDF/X XMP
   (`pdfxid:GTS_PDFXVersion`, `pdf:Trapped`, title), the `GTS_PDFX` output
   intent with the embedded ICC profile, expanded MediaBox with TrimBox/BleedBox/
-  CropBox, DeviceCMYK bleed/crop marks, and optional Separation spot-color
-  resources/content rewrites. `finalize.js` writes `%PDF-1.7` (X-4) or
-  `%PDF-2.0` (X-6) and records the structural preflight; the pipeline runs an
-  optional external PDF/X validator fail-closed and records both in
+  CropBox, background-matched RGB bleed fill, DeviceCMYK crop marks, and
+  optional Separation spot-color resources/content rewrites. `finalize.js`
+  writes `%PDF-1.6` (X-4, ISO 15930-7) or `%PDF-2.0` (X-6) and records the
+  structural preflight; the pipeline runs an optional external PDF/X validator
+  fail-closed and records both in
   `result.standardsValidation` (`preflightOnly` when no external validator ran).
 - `einvoice`: `src/einvoice.js` embeds the CII XML via `addEmbeddedFile`
   (`/AFRelationship /Alternative`, `.xml` name), writes PDF/A-3b + Factur-X

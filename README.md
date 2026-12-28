@@ -103,6 +103,7 @@ await writeProofSheet(result, { input: 'statement.html' }, 'dist/statement-proof
 | Finishing: deterministic minify, watermark, split | `--minify`, `--watermark`, `--split` |
 | Email-optimized variant | `--email` |
 | Batch: files, URLs, stdin, globs, stdout through one warm browser | multiple inputs / `-o` |
+| Variable-data batch conversion: one HTML template + CSV/JSON data file → one PDF per record, per-record receipts/proofs and page-budget fit, 500-record cap | `colophon batch <template> --data <file>`, `convertRecords()` |
 | HTTP service with per-tenant keys, queue, TTL, optional durable state, Dockerfile | `colophon serve` |
 | 52-document corpus benchmark | `npm run corpus` |
 | Paged Media Acid Test: public versioned 30-case corpus + per-engine/profile scorecards with pinned environment and honest pass/fail/skip reasons | `colophon acid`, `--scorecard-dir`, `--emit` |

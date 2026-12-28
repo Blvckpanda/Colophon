@@ -243,7 +243,7 @@ means one structure tree and one finished document:
   PDF/X XMP (`pdfxid:GTS_PDFXVersion`, `pdf:Trapped`, title), a `GTS_PDFX`
   output intent bound to a validated ICC profile (vendored sRGB or
   `--icc-profile`), expanded MediaBox with TrimBox/BleedBox/CropBox, DeviceCMYK
-  crop marks and bleed fill, and optional Separation spot-color resources with
+  crop marks, background-matched RGB bleed fill, and optional Separation spot-color resources with
   exact-RGB content rewriting. Built-in preflight errors fail verification;
   warnings (DeviceRGB content, transparency, unused spot colors, CMYK intent
   with RGB content) are recorded. An optional external PDF/X validator is
@@ -361,6 +361,7 @@ See [SECURITY.md](SECURITY.md) for the full model and its current limits.
 | Security request gate | Shipped | `src/security.js`, `src/assets.js` |
 | PDF/A-4/4f and PDF/UA-2 (validator-gated) | Shipped (0.10.0 line) | `src/pdf2.js`, `src/validator.js`, `src/tagged.js` |
 | Print (PDF/X-4/X-6) and e-invoice (Factur-X/PDF/A-3b) profiles | Implemented (0.10.0 line; verification pending) | `src/print.js`, `src/einvoice.js`, `src/validator.js` |
+| Variable-data batch conversion (CSV/JSON records) | Implemented (0.10.0 line; verification pending) | `src/records.js` |
 | PDF/A-4e | Planned | [ROADMAP.md](ROADMAP.md) |
 | Capture bundle and replay | Shipped (0.10.0 line) | [BUNDLE.md](BUNDLE.md) |
 | Paged Media Acid Test | Implemented (0.10.0 line; verification pending) | `src/acid-corpus.js`, `src/acid.js`, [ACID.md](ACID.md) |

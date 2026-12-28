@@ -72,6 +72,13 @@ yet built; "Later" means valuable but not scheduled.
   `standards-pdfx4` and `standards-facturx` cases. Covered by
   `test/print-einvoice.test.mjs` (verification status in
   [PROGRESS.md](PROGRESS.md)).
+- Variable-data batch conversion (`colophon batch`, `convertRecords()`): one
+  HTML template with a CSV/JSON data file becomes one PDF per record through
+  one warm browser, with HTML-escaped `{{field}}` substitution, deterministic
+  `<template>-NNN.pdf` names, per-record receipts/proofs (summary schema
+  `colophon-variable-batch`), page-budget fit per record, a 500-record cap, and
+  fail-loud validation before browser launch. Covered by `test/records.test.mjs`
+  (verification status in [PROGRESS.md](PROGRESS.md)).
 - Finishing passes: deterministic minify, watermark, split.
 - HTTP service (`colophon serve`) with per-tenant keys, queue, TTL, optional
   durable single-machine state, metering, Dockerfile.
@@ -86,8 +93,6 @@ roadmap; the candidates below remain deliberate later work.
 
 ## Later
 
-- Variable-data batches (JSON/CSV) with per-record receipts, overflow
-  analytics, and page-budget fit.
 - Reading-order authoring and review for accessible PDFs.
 - Richer paged-media typesetting (running strings, footnotes, indexes) where
   Chromium's print pipeline still lacks support.

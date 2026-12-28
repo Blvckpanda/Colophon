@@ -14,6 +14,21 @@ use the former name and are kept as history. Migration map:
 [docs/MIGRATION.md](docs/MIGRATION.md).
 
 ### Added
+- **Variable-data batch conversion** (`src/records.js`, CLI `colophon batch
+  <template> --data <file>`, library `convertRecords(templatePath, dataPath,
+  options)`): renders one HTML template once per record from a `.csv` (header
+  row, quoted fields, escaped quotes, embedded commas/newlines) or `.json`
+  (array of flat objects) data file through one warm browser. `{{field}}`
+  placeholders are substituted with HTML-escaped values; every placeholder must
+  exist on every record. Outputs are deterministically named
+  `<template>-001.pdf`...; per-record receipts are always built into the
+  machine-readable `colophon-variable-batch` summary (`--json`) and can be
+  written with `--receipt <dir>` / `receiptDir`; `--proof` writes a proof sheet
+  beside each PDF. All conversion options (profiles, flow, `--max-pages`/fit,
+  verification) apply per record. Malformed data, missing fields, unsupported
+  file types and more than 500 records fail loudly before any browser work.
+  Tests: `test/records.test.mjs`; docs/API/CLI/ARCHITECTURE/TESTING updated and
+  the CLI/docs checks require `colophon batch` and `--data`.
 - **Print and e-invoice profiles** (`src/print.js`, `src/einvoice.js`, CLI
   `--print`, `--pdfx <X-4|X-6>`, `--bleed`, `--crop-marks`/`--no-crop-marks`,
   `--icc-profile`, repeatable `--spot-color`, `--einvoice`,
@@ -22,7 +37,8 @@ use the former name and are kept as history. Migration map:
   PDF/X-4 (or PDF/X-6 with a `%PDF-2.0` header) output with a validated ICC
   profile and `GTS_PDFX` output intent, deterministic PDF/X XMP
   (`pdfxid:GTS_PDFXVersion`, `pdf:Trapped`, title), expanded MediaBox and
-  TrimBox/BleedBox/CropBox, DeviceCMYK bleed/crop marks, exact-RGB Separation
+  TrimBox/BleedBox/CropBox, background-matched RGB bleed fill and DeviceCMYK
+  crop marks, exact-RGB Separation
   spot-color rewriting, and a structural preflight whose errors fail
   verification and whose warnings (DeviceRGB content, transparency, unused spot
   colors, CMYK intent with RGB content) are recorded in the result and receipt.
