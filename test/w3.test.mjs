@@ -44,8 +44,10 @@ test('a preset running footer resolves from the document title at run time', asy
   // flow-prose's <title> is "flow prose" (the document's own casing is kept)
   const r = await convert(fixture('flow-prose.html'), { out: out('preset-footer.pdf'), preset: 'contract' });
   const pages = await extractPages(r.master);
+  // pdfjs joins text items with ' '; on Linux system sans fonts (e.g. DejaVu
+  // Sans), the `fl` ligature item can split from `ow`, extracting `"fl ow prose"`.
   assert.ok(
-    pages.every((p) => p.includes('flow prose')),
+    pages.every((p) => /\bfl\s*ow\s+prose\b/.test(p)),
     `the title became the running footer (got: ${JSON.stringify(pages.map((p) => p.slice(0, 120)))})`
   );
   assert.ok(pages[0].includes('1 /'), 'contract also carries page numbers');
