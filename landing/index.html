@@ -34,7 +34,7 @@
 
     <section class="wrap strip" aria-label="At a glance">
       <div><b>2</b><span>layout engines: section &amp; flow</span></div>
-      <div><b>4</b><span>contract profiles: web, document, accessible, archive</span></div>
+      <div><b>8</b><span>contract profiles: web, document, accessible, archive, archive4, accessible2, print, einvoice</span></div>
       <div><b>1.0</b><span>deterministic receipt schema</span></div>
       <div><b>0</b><span>external validators claimed without evidence</span></div>
     </section>
@@ -128,17 +128,21 @@
         <div><code>--profile document</code><p>Flow + page numbers for prose.</p></div>
         <div><code>--profile accessible</code><p>Flow + tagged output: structure tree, language, title bar, XMP, PDF/UA-1 identifier.</p></div>
         <div><code>--profile archive</code><p>Flow + PDF/A-2b-shaped output with sRGB OutputIntent and pdfaid XMP.</p></div>
+        <div><code>--profile archive4</code><p>PDF 2.0 archival claim (PDF/A-4/4f): sRGB OutputIntent, font and embedded-file checks, fail-closed veraPDF gate.</p></div>
+        <div><code>--profile accessible2</code><p>PDF/UA-2: PDF 2.0 structure namespace, notes, MathML Associated Files, structure destinations, fail-closed veraPDF gate.</p></div>
+        <div><code>--profile print</code><p>PDF/X-4/X-6: GTS_PDFX output intent, bleed/trim/crop boxes, marks, spot colors, structural preflight, optional external validator.</p></div>
+        <div><code>--profile einvoice</code><p>Factur-X/ZUGFeRD on PDF/A-3b: embedded CII XML, Factur-X XMP, fail-closed veraPDF 3b + Mustangproject gates.</p></div>
       </div>
-      <p class="fine">Profiles compose with presets (<span class="mono">--preset book --profile accessible</span>); explicit flags win. Accessible and archive are separate claims at the pinned validator model and cannot combine yet. PDF/UA-2, PDF/A-4, PDF/X and Factur-X are roadmap work — measured claims are in <a href="https://github.com/Blvckpanda/Colophon/blob/main/docs/STANDARDS.md">docs/STANDARDS.md</a>.</p>
+      <p class="fine">Profiles compose with presets (<span class="mono">--preset book --profile accessible</span>); explicit flags win. The PDF 1.7 claims cannot combine at the pinned validator model; the PDF 2.0 pair (<span class="mono">archive4</span> + <span class="mono">tagged2</span>) can combine when both validator runs pass. PDF/A-4/4f and PDF/UA-2 are validator-gated fail-closed; print and e-invoice run their preflight/validator gates (verification pending); PDF/A-4e is roadmap work — measured claims are in <a href="https://github.com/Blvckpanda/Colophon/blob/main/docs/STANDARDS.md">docs/STANDARDS.md</a>.</p>
     </section>
 
     <section class="wrap band" id="also">
       <p class="eyebrow">Also shipped in 0.10.0</p>
       <h2>Everything around the page.</h2>
       <div class="grid4">
-        <div><h3>Page budgets</h3><p><span class="mono">--max-pages N</span> fails verification when the finished PDF exceeds N pages. The receipt records actual pages and the limit.</p></div>
+        <div><h3>Page budgets</h3><p><span class="mono">--max-pages N</span> runs a bounded fit plan — readable shrink ladder, flow reflow, optional alternate template — records the strategy and scale in the receipt and proof sheet, and fails only if the budget still cannot be met.</p></div>
         <div><h3>Lint &amp; a11y</h3><p>Named findings for sparse, stranded, overflowed, or broken pages. <span class="mono">--a11y</span> audits source language, alt text, contrast, headings, links, and tables.</p></div>
-        <div><h3>Preview &amp; goldens</h3><p>See sheet fill and shrink before printing. Fingerprint every page for CI; <span class="mono">--diff</span> writes side-by-side review images.</p></div>
+        <div><h3>Page inspector &amp; preview</h3><p>See sheet fill, shrink, boxes, break decisions, overflow/clipping overlays, reading order, and findings linked to DOM nodes in <span class="mono">colophon preview</span> and <span class="mono">colophon-ui</span>; export a layout trace. Fingerprint every page for CI; <span class="mono">--diff</span> writes side-by-side review images.</p></div>
         <div><h3>Safe &amp; steady</h3><p>File and SSRF gate on by default; offline/allowlists explicit. Exact-pinned engine, fixed metadata epoch, content-derived ID, byte-identical repeats.</p></div>
       </div>
       <p class="fine" style="margin-top:22px"><strong>Capture bundle &amp; replay:</strong> <span class="mono">colophon bundle</span> writes one self-contained snapshot + asset archive + engine pins + expected hashes; <span class="mono">colophon replay</span> reproduces the PDF bytes and receipt offline, refusing tampered bundles or engine drift unless explicitly allowed. <a href="https://github.com/Blvckpanda/Colophon/blob/main/docs/BUNDLE.md">Read the bundle spec</a>.</p>

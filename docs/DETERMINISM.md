@@ -43,8 +43,20 @@ The content hash is computed by `hashInput()` over the source bytes (or URL
 string) plus output-affecting options. It is not a security hash of everything
 in the universe; it is an identity input for the PDF metadata and receipt. It
 includes layout, page, email, outline, title/author/subject, wait options, fill
-policy, TOC, and the finishing flags (`tagged`, `pdfa`, `minify`, `watermark`).
-`maxPages` does not change output bytes and is not an output-hash input.
+policy, TOC, the finishing flags (`tagged`, `pdfa`, `minify`, `watermark`),
+PDF 2.0 claims (`pdfa4`, `pdfa4Conformance`, `tagged2`) and embedded
+attachment data, print/e-invoice options (`print`, `pdfx`, `bleed`,
+`cropMarks`, ICC profile data/name, spot colors, `einvoice`, `einvoiceXml`,
+file name, conformance, version), and — when set — the page budget and fit
+options, because
+these can change the scale, layout, template, or bytes. A run without these
+options keeps the same digest as before.
+
+For the PDF 2.0 profiles, the external validator and its version affect the
+receipt (`standardsValidation`) but not the PDF bytes; the PDF still carries
+fixed timestamps, content `/ID`, keyword, and producer. Reproducing a receipt
+that contains `standardsValidation` therefore requires the same validator
+version and report.
 
 ## The engine pin
 
@@ -67,6 +79,7 @@ change in [CHANGELOG.md](../CHANGELOG.md) and [RELEASING.md](RELEASING.md).
 | Remote assets/fonts | Changed media or blocked requests | Use `--offline` with inlined assets, or vendor assets |
 | Time-dependent page content (dates, clocks) | Different input content | Freeze the source's clock/date; `--wait-for` a ready signal |
 | Wall-clock receipt timestamp | Receipt bytes differ | Use default fixed epoch for deterministic receipts |
+| Validator version/report (PDF 2.0 claims) | `standardsValidation` bytes differ (PDF stays deterministic) | Pin the validator version; the receipt records the version |
 | Validator versions | Different reports | Record validator name/version alongside validation results |
 
 ## Tests that pin the contract

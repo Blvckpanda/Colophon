@@ -21,6 +21,9 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { PDFDocument, PDFHexString, PDFName, PDFRawStream, PDFArray, PDFRef } from 'pdf-lib';
 import { applyStandardsTail } from './tagged.js';
+import { setPdf2Header, setPdfHeaderVersion, applyPdf2Destinations, checkPdf2Structure } from './pdf2.js';
+import { applyPrintTail, checkPrintStructure } from './print.js';
+import { applyEinvoiceTail, checkEinvoiceStructure } from './einvoice.js';
 import { PRODUCER } from './brand.js';
 
 /** Fixed metadata epoch: every output carries the same timestamps. */
@@ -200,12 +203,16 @@ export function writeOutline(doc, pages, entries) {
  * @param {string} inputPath PDF written by Chromium
  * @param {string} outputPath where the finalised PDF goes (may equal inputPath)
  * @param {object} [opts] { contentHash, title, author, subject, creator, outline?,
- *   tagged?, pdfa?, lang? } — `tagged` applies the standards tail
+ *   tagged?, pdfa?, pdfa4?, pdfa4Conformance?, tagged2?, attachments?,
+ *   sourceFeatures?, lang? } — `tagged` applies the standards tail
  *   (ViewerPreferences /DisplayDocTitle, /Lang, the pipeline-owned
  *   deterministic XMP with the PDF/UA-1 identifier); lang is sourced from
  *   the page's <html lang>. `pdfa` adds the PDF/A-2 halves — the
  *   pdfaid:part/conformance XMP and the GTS_PDFA1 OutputIntent bound to the
  *   embedded sRGB profile — without which no PDF/A claim is written.
+ *   `pdfa4`/`tagged2` select the PDF 2.0 pack: PDF 2.0 header, PDF/A-4/4f or
+ *   PDF/UA-2 identification, embedded-file/structure rules, structure
+ *   destinations, and a structural preflight returned as `standards`.
  * @returns {Promise<{bytes: number}>}
  */
 export async function finalizePdf(inputPath, outputPath, opts = {}) {
@@ -216,11 +223,52 @@ export async function finalizePdf(inputPath, outputPath, opts = {}) {
   if (opts.author) doc.setAuthor(opts.author);
   if (opts.subject) doc.setSubject(opts.subject);
   applyDeterministicMetadata(doc, opts);
-  if (opts.tagged || opts.pdfa) applyStandardsTail(doc, opts);
+  const printSpec = opts.printSpec && opts.printSpec.print ? opts.printSpec : null;
+  const einvoiceSpec = opts.einvoiceSpec && opts.einvoiceSpec.einvoice ? opts.einvoiceSpec : null;
+  if ((printSpec || einvoiceSpec) && (opts.tagged || opts.pdfa || opts.pdfa4 || opts.tagged2)) {
+    throw new Error('print/einvoice tails cannot combine with tagged/pdfa claims (validated upstream)');
+  }
+  let tailInfo = null;
+  let printInfo = null;
+  let printPreflight = null;
+  let einvoiceInfo = null;
+  let einvoicePreflight = null;
+  if (printSpec) {
+    printInfo = applyPrintTail(doc, printSpec, opts);
+    printPreflight = checkPrintStructure(doc, printSpec, { tail: printInfo });
+  } else if (einvoiceSpec) {
+    einvoiceInfo = applyEinvoiceTail(doc, einvoiceSpec, opts);
+    einvoicePreflight = checkEinvoiceStructure(doc, einvoiceSpec, { tail: einvoiceInfo });
+  } else if (opts.tagged || opts.pdfa || opts.pdfa4 || opts.tagged2) {
+    tailInfo = applyStandardsTail(doc, opts);
+  }
   if (Array.isArray(opts.outline) && opts.outline.length) {
     writeOutline(doc, doc.getPages(), opts.outline);
   }
-  const bytes = await doc.save({ useObjectStreams: false, updateMetadata: false });
+  let destinations = null;
+  if (opts.tagged2) {
+    destinations = applyPdf2Destinations(doc);
+  }
+  let standards = null;
+  if (opts.pdfa4 || opts.tagged2) {
+    standards = checkPdf2Structure(doc, opts, {
+      tail: tailInfo && tailInfo.pdf2 ? tailInfo.pdf2 : null,
+      destinations,
+    });
+  }
+  let bytes = await doc.save({ useObjectStreams: false, updateMetadata: false });
+  if (opts.pdfa4 || opts.tagged2) {
+    bytes = setPdf2Header(bytes);
+  } else if (printSpec) {
+    bytes = setPdfHeaderVersion(bytes, printSpec.pdfx === 'X-6' ? '2.0' : '1.7');
+  } else if (einvoiceSpec) {
+    bytes = setPdfHeaderVersion(bytes, '1.7');
+  }
   fs.writeFileSync(outputPath, bytes);
-  return { bytes: bytes.length };
+  return {
+    bytes: bytes.length,
+    standards,
+    print: printInfo ? { ...printInfo, preflight: printPreflight } : null,
+    einvoice: einvoiceInfo ? { ...einvoiceInfo, preflight: einvoicePreflight } : null,
+  };
 }

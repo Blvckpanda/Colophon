@@ -102,11 +102,14 @@ and proxy timeouts for untrusted public use. See [SECURITY.md](SECURITY.md).
 ## Build a local preview/UI
 
 ```bash
-colophon preview report.html        # loopback-only sheet preview, default port 4319
-npm run ui                          # local UI, prints a tokenized URL
+colophon preview report.html        # loopback-only inspector + sheet preview, default port 4319
+colophon preview report.html --trace report.trace.json   # also refresh a layout trace file
+npm run ui                          # local UI with PDF + Page inspector tabs, prints a tokenized URL
 ```
 
 Do not expose these directly to the internet; they are local developer tools.
+The inspector trace contains source excerpts and layout boxes for local
+diagnosis; treat it like the source document.
 
 ## Renderer pin and upgrades
 

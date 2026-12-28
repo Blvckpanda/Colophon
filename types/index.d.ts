@@ -97,16 +97,99 @@ export interface ConvertOptions {
   preset?: 'deck' | 'report' | 'book' | 'invoice' | 'contract';
   /**
    * Contract profile: web (default), document (flow + page numbers),
-   * accessible (flow + tagged), archive (flow + PDF/A-2b). Combines with a
-   * preset; explicit options win.
+   * accessible (flow + tagged, PDF/UA-1), archive (flow + PDF/A-2b),
+   * archive4 (flow + PDF/A-4/4f, validator-gated), accessible2 (flow +
+   * PDF/UA-2, validator-gated). Combines with a preset; explicit options win.
    */
-  profile?: 'web' | 'document' | 'accessible' | 'archive';
-  /** Fail verification when the finished PDF exceeds this page count. */
+  profile?:
+    | 'web'
+    | 'document'
+    | 'accessible'
+    | 'archive'
+    | 'archive4'
+    | 'accessible2'
+    | 'print'
+    | 'einvoice';
+  /**
+   * Page budget. When the first render exceeds it, Colophon runs a bounded,
+   * reported fit plan (readable shrink ladder, flow reflow, optional alternate
+   * template) and fails verification only if the budget still cannot be met.
+   */
   maxPages?: number;
+  /**
+   * Page-budget fit options; require `maxPages`. `alternateTemplate` is a
+   * complete HTML document string containing `slot` exactly once; the marker
+   * is replaced by the document content. Default slot: DEFAULT_FIT_SLOT
+   * (`<!-- colophon-slot -->`).
+   */
+  fit?: {
+    alternateTemplate?: string;
+    slot?: string;
+  };
   /** Flow-only: tagged output with the PDF/UA-1-shaped deterministic tail. */
   tagged?: boolean;
   /** Flow-only: PDF/A-2b-shaped output with sRGB OutputIntent. */
   pdfa?: boolean;
+  /**
+   * Flow-only PDF 2.0 archive claim (PDF/A-4, or PDF/A-4f when attachments
+   * are supplied). Validator-gated fail-closed: veraPDF flavour 4/4f must
+   * pass or the conversion's verification fails. Cannot combine with `pdfa`.
+   */
+  pdfa4?: boolean;
+  /** Explicit PDF/A-4 conformance (`4` or `4f`); requires `pdfa4`. */
+  pdfa4Conformance?: '4' | '4f';
+  /**
+   * Flow-only PDF 2.0 accessibility claim (PDF/UA-2). Validator-gated
+   * fail-closed: veraPDF flavour ua2 must pass. Cannot combine with `tagged`.
+   * May combine with `pdfa4`; both validators must pass.
+   */
+  tagged2?: boolean;
+  /**
+   * Files embedded as Associated Files (requires `pdfa4` or `tagged2`).
+   * Under `pdfa4` the claim becomes PDF/A-4f automatically unless
+   * `pdfa4Conformance` says otherwise.
+   */
+  attachments?: AttachmentInput[];
+  /** Executable for the external standards validator (default COLOPHON_VERAPDF or verapdf). */
+  validatorPath?: string;
+  /** Timeout in ms for one validator invocation. Default 120000. */
+  validatorTimeoutMs?: number;
+  /** Flow-only: PDF/X print output (same as profile `print`). */
+  print?: boolean;
+  /** PDF/X standard for print output: `X-4` (default) or `X-6` (PDF 2.0 header). */
+  pdfx?: 'X-4' | 'X-6';
+  /** Bleed per side in inches for print output (default 0.125; 0..2). */
+  bleed?: number;
+  /** Draw crop marks outside the bleed area (print default: true). */
+  cropMarks?: boolean;
+  /** Base64-encoded custom ICC output profile for print (default: vendored sRGB). */
+  iccProfile?: string;
+  /** Display name for the custom ICC profile. */
+  iccProfileName?: string;
+  /**
+   * Map exact RGB colors to PDF Separation spot colors. Entries are
+   * `Name:c,m,y,k:#rrggbb` (CMYK 0..1 or 0..100) or objects.
+   */
+  spotColors?: Array<string | SpotColorInput>;
+  /** Flow-only: Factur-X/ZUGFeRD e-invoice on the PDF/A-3b archival path. */
+  einvoice?: boolean;
+  /** CII CrossIndustryInvoice XML content (required when `einvoice` is on). */
+  einvoiceXml?: string;
+  /** Embedded XML file name (default `factur-x.xml`). */
+  einvoiceFileName?: string;
+  /** Override the inferred Factur-X conformance level. */
+  einvoiceConformance?: FacturxConformanceLevel;
+  /** Factur-X XML version written to XMP (default `1.0`). */
+  einvoiceVersion?: string;
+  /** Mustangproject-compatible Factur-X validator (default COLOPHON_MUSTANG or mustang). */
+  facturxValidatorPath?: string;
+  /** Optional external PDF/X validator (default COLOPHON_PDFX_VALIDATOR; unset = preflight only). */
+  pdfxValidatorPath?: string;
+  /**
+   * Collect the page-layout inspector model on the result (`result.inspector`).
+   * Uses the same measurement pass as the converter; section layout only.
+   */
+  inspector?: boolean;
   /** Set false to skip self-verification. Default true. */
   verify?: boolean;
   /** Gather the source accessibility audit (used by `lint --a11y`). */
@@ -232,6 +315,210 @@ export interface SourceAudit {
   imageCount?: number | null;
 }
 
+export interface AttachmentInput {
+  /** Plain file name (no path separators). */
+  name: string;
+  /** File contents; base64 when `encoding` is "base64" (default utf8). */
+  data: string;
+  encoding?: 'utf8' | 'base64';
+  /** MIME type. Default "application/octet-stream". */
+  mimeType?: string;
+  description?: string;
+  /** /AFRelationship value. Default "Unspecified". */
+  afRelationship?:
+    | 'Source'
+    | 'Data'
+    | 'Alternative'
+    | 'Supplement'
+    | 'EncryptedPayload'
+    | 'FormData'
+    | 'Schema'
+    | 'Unspecified';
+}
+
+export type FitStrategy = 'none' | 'shrink' | 'reflow' | 'alternate-template';
+
+export interface FitAttempt {
+  strategy: FitStrategy;
+  scale: number;
+  layout: 'section' | 'flow';
+  pages: number;
+  fits: boolean;
+}
+
+export interface FitOverflowReason {
+  sectionId: string | null;
+  title: string | null;
+  page: number;
+  endPage?: number;
+  pages: number;
+  reason: string;
+  detail: string;
+  floorReached: boolean;
+}
+
+export interface FitPlan {
+  budget: number;
+  initialLayout: 'section' | 'flow';
+  floor: number;
+  ladder: number[];
+  maxAttempts: number;
+  stopped: 'fits' | 'exhausted';
+  floorReached: boolean;
+  chosen: FitAttempt | null;
+  attempts: FitAttempt[];
+  skipped: Array<{ strategy: string; reason: string }>;
+  overflow: FitOverflowReason[];
+}
+
+export interface StandardsFinding {
+  specification: string | null;
+  clause: string | null;
+  testNumber: string | null;
+  status: string;
+  passedChecks: number;
+  failedChecks: number;
+  description: string | null;
+  object: string | null;
+  test: string | null;
+  contexts: string[];
+  claim?: string;
+  flavour?: string;
+}
+
+export interface StandardsClaimResult {
+  claim: string;
+  flavour: string;
+  ok: boolean;
+  compliant: boolean | null;
+  profileName: string | null;
+  statement: string | null;
+  counts: {
+    passedRules: number;
+    failedRules: number;
+    passedChecks: number;
+    failedChecks: number;
+  } | null;
+  findings: StandardsFinding[];
+  exitCode: number | null;
+  error: string | null;
+}
+
+export interface StandardsPreflightFinding {
+  severity: 'error' | 'warning';
+  claim: string;
+  code: string;
+  description: string;
+  detail?: unknown;
+}
+
+export interface StandardsValidation {
+  gate: 'fail-closed';
+  ok: boolean;
+  validatorOk: boolean;
+  validator: { name: string; version: string | null; rawVersion: string | null };
+  claims: StandardsClaimResult[];
+  findings: StandardsFinding[];
+  error: string | null;
+  preflight: { ok: boolean; findings: StandardsPreflightFinding[] };
+  structure: Record<string, unknown> | null;
+  /** True when only Colophon's built-in preflight ran (no external validator configured). */
+  preflightOnly?: boolean;
+  /** Additional mandatory validator results (e.g. Mustangproject Factur-X validation). */
+  additionalValidators?: FacturxValidationResult[];
+}
+
+export type FacturxConformanceLevel =
+  | 'MINIMUM'
+  | 'BASIC WL'
+  | 'BASIC'
+  | 'EN 16931'
+  | 'EXTENDED'
+  | 'XRECHNUNG';
+
+export interface SpotColorInput {
+  name: string;
+  cmyk: [number, number, number, number] | string | { c: number; m: number; y: number; k: number };
+  rgb: string;
+}
+
+export interface SpotColorSpec {
+  name: string;
+  cmyk: number[];
+  rgb: { r: number; g: number; b: number };
+  hex: string;
+}
+
+export interface PrintTailInfo {
+  applied: true;
+  standard: string;
+  pdfx: 'X-4' | 'X-6';
+  headerVersion: string;
+  bleedIn: number;
+  bleedPt: number;
+  cropMarks: boolean;
+  markMarginPt: number;
+  offsetPt: number;
+  iccProfile: { name: string; description: string; channels: number; colorSpace: string };
+  outputIntent: string;
+  spotColors: Array<{ name: string; hex: string; cmyk: number[]; replacements: number }>;
+  pages: number;
+  content: { rgbOperators: number; replacements: number };
+  preflight: PrintPreflight;
+}
+
+export interface EinvoiceTailInfo {
+  applied: true;
+  profile: string;
+  flavour: string;
+  part: string;
+  conformance: string;
+  xmlFileName: string;
+  xmlVersion: string;
+  xmlConformance: FacturxConformanceLevel;
+  xmlGuideline: string | null;
+  xmlBytes: number;
+  afRelationship: string;
+  mimeType: string;
+  outputIntent: string;
+  embeddedFileRef: string;
+  headerVersion: string;
+  preflight: PrintPreflight;
+}
+
+export interface PrintPreflight {
+  ok: boolean;
+  findings: StandardsPreflightFinding[];
+  structure: Record<string, unknown> | null;
+}
+
+export interface FacturxValidationResult {
+  gate: 'fail-closed';
+  ok: boolean;
+  validator: { name: string; version: string | null; rawVersion: string | null };
+  claim: string;
+  flavour: string;
+  valid: boolean | null;
+  status: string | null;
+  errors: string[];
+  notices: string[];
+  findings: StandardsFinding[];
+  exitCode: number | null;
+  error: string | null;
+}
+
+export interface PdfxValidationResult {
+  configured: boolean;
+  gate: 'fail-closed';
+  ok: boolean;
+  skipped: boolean;
+  standard: string;
+  validator: { name: string; version: string | null; rawVersion: string | null };
+  findings: StandardsPreflightFinding[];
+  exitCode: number | null;
+  error: string | null;
+}
+
 export interface ConvertResult {
   /** Path of the master PDF. */
   master: string;
@@ -248,9 +535,38 @@ export interface ConvertResult {
   /** Deterministic content digest recorded in the PDF keyword (missing on old results). */
   contentHash?: string;
   /** Contract profile used for the run (default "web"). */
-  profile?: 'web' | 'document' | 'accessible' | 'archive';
+  profile?:
+    | 'web'
+    | 'document'
+    | 'accessible'
+    | 'archive'
+    | 'archive4'
+    | 'accessible2'
+    | 'print'
+    | 'einvoice';
   /** Present for bundle()/replay() results: capture/replay verification metadata. */
   bundle?: BundleInfo | null;
+  /** Present with `pdfa4`: PDF/A-4/4f tail applied (validated in standardsValidation). */
+  pdfa4?: {
+    applied: true;
+    profile: string;
+    part: string;
+    rev: string;
+    conformance: string | null;
+    flavour: '4' | '4f';
+  } | null;
+  /** Present with `tagged2`: PDF/UA-2 tagged tail applied. */
+  tagged2?: { applied: true; lang: string | null } | null;
+  /** Present with `print`: PDF/X tail applied (with built-in preflight result). */
+  print?: PrintTailInfo | null;
+  /** Present with `einvoice`: Factur-X PDF/A-3b tail applied (with preflight). */
+  einvoice?: EinvoiceTailInfo | null;
+  /** Built-in standards preflight summary when a print/einvoice profile ran. */
+  preflight?: { ok: boolean; findings: StandardsPreflightFinding[] } | null;
+  /** Present with `pdfa4`/`tagged2`/`print`/`einvoice`: fail-closed gate record. */
+  standardsValidation?: StandardsValidation | null;
+  /** Present when `inspector: true`: page-layout inspector model (section layout). */
+  inspector?: InspectorReport | null;
   /** Resolved page geometry, including `columnW` and `loadW`. */
   geometry: ReturnType<typeof resolveGeometry>;
   /** The resolved page background carried into the output. */
@@ -320,6 +636,8 @@ export interface ConvertResult {
   layout: 'section' | 'flow';
   /** Per-page quality measurements, index-aligned with the final PDF. */
   pages: PageQuality[];
+  /** Page-budget fit plan when `maxPages` was set (absent otherwise). */
+  fitPlan?: FitPlan | null;
   /** Rollup of `pages`: fill, stranded headings, splits, shrinks. */
   quality: QualitySummary;
   /** Source-document audit behind the `colophon lint` rules. */
@@ -578,6 +896,8 @@ export interface SectionMeasurement {
   brokenImages: SourceAssetRef[];
   /** Rendered path for preview, or null when no screenshot was taken. */
   shot: string | null;
+  /** Page-layout inspector snapshot when `collectInspector: true`. */
+  inspector?: Record<string, unknown> | null;
 }
 
 /** Measure every section without printing anything. */
@@ -586,7 +906,7 @@ export declare function measureSections(
   templateHtml: string,
   sections: Array<{ html: string; id: string; title?: string | null; prelude?: boolean }>,
   geo: ReturnType<typeof resolveGeometry>,
-  options?: ConvertOptions & { shotDir?: string }
+  options?: ConvertOptions & { shotDir?: string; collectInspector?: boolean }
 ): Promise<SectionMeasurement[]>;
 
 /**
@@ -613,6 +933,7 @@ export declare function previewPage(opts?: { title?: string }): string;
 /** The JSON report the preview page renders. */
 export interface PreviewReport {
   input: string;
+  layout: 'section' | 'flow';
   strategy: SectionDetection['strategy'];
   confidence: number;
   background: string;
@@ -624,6 +945,7 @@ export interface PreviewReport {
   pages: Array<PageQuality & { title: string | null; heightPx: number; shot: string | null }>;
   findings: LintFinding[];
   summary: { errors: number; warnings: number; notes: number; ok: boolean };
+  inspector: InspectorReport;
   generatedAt: string;
 }
 
@@ -634,8 +956,190 @@ export declare function buildPreviewReport(
 
 /** Start the local preview server; `close()` stops it and its browser. */
 export declare function createPreviewServer(
-  options: ConvertOptions & { input: string; port?: number; shotDir?: string }
-): Promise<{ url: string; port: number; refresh(why?: string): Promise<void>; close(): Promise<void>; report(): PreviewReport | null }>;
+  options: ConvertOptions & { input: string; port?: number; shotDir?: string; tracePath?: string }
+): Promise<{
+  url: string;
+  port: number;
+  refresh(why?: string): Promise<void>;
+  close(): Promise<void>;
+  report(): PreviewReport | null;
+  trace(): LayoutTrace | null;
+  traceError(): string | null;
+}>;
+
+/** Box in sheet-page CSS pixels (96/inch). */
+export interface InspectorBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface InspectorBoxes {
+  units: 'px';
+  dpi: 96;
+  page: InspectorBox;
+  margin: { top: number; right: number; bottom: number; left: number };
+  marginBoxes: { top: InspectorBox; right: InspectorBox; bottom: InspectorBox; left: InspectorBox };
+  content: InspectorBox;
+}
+
+export interface InspectorElement {
+  page: number;
+  sectionId: string | null;
+  selector: string;
+  descriptor: string | null;
+  tag: string;
+  id: string | null;
+  role: string | null;
+  className: string;
+  depth: number;
+  text: string;
+  pdfTag: string | null;
+  semantic: boolean;
+  order: number | null;
+  layoutBox: InspectorBox;
+  sheetBox: InspectorBox;
+  flags: {
+    overflowX: boolean;
+    overflowY: boolean;
+    amountX: number;
+    amountY: number;
+    clipX: boolean;
+    clipY: boolean;
+    sheetClipX: boolean;
+    sheetClipY: boolean;
+    fixed: boolean;
+    brokenImage: boolean;
+  };
+  image: { src: string | null; alt: string | null; hasAlt?: boolean; broken?: boolean } | null;
+}
+
+export interface InspectorBreakDecision {
+  type: string;
+  page: number;
+  atY?: number;
+  scale?: number;
+  count?: number;
+  reason: string;
+}
+
+export interface InspectorPage {
+  index: number;
+  page: number;
+  sectionId: string | null;
+  title: string | null;
+  shot: string | null;
+  layout: 'section' | 'flow';
+  fillRatio: number | null;
+  scaleApplied: number;
+  scaledFor: string | null;
+  contentHeightPx: number | null;
+  usableHeightPx: number | null;
+  blankTailPx: number | null;
+  underfilled: boolean | null;
+  strandedHeading: boolean;
+  lastBlockKind: string | null;
+  keptTogether: boolean | null;
+  boxes: InspectorBoxes;
+  breaks: InspectorBreakDecision[];
+  elements: InspectorElement[];
+  overlays: {
+    overflow: Array<Record<string, unknown>>;
+    clipping: Array<Record<string, unknown>>;
+  };
+  snapshot: { total: number; truncated: boolean; rootWidth: number | null; rootHeight: number | null } | null;
+}
+
+export interface InspectorReadingOrderEntry {
+  order: number;
+  page: number;
+  sectionId: string | null;
+  selector: string;
+  sourceTag: string;
+  pdfTag: string;
+  level: number | null;
+  text: string;
+  depth: number;
+  sheetBox: InspectorBox;
+}
+
+export interface LinkedFindingNode {
+  selector: string | null;
+  tag: string | null;
+  page: number | null;
+  sectionId: string | null;
+  sheetBox: InspectorBox | null;
+  text: string | null;
+  pdfTag: string | null;
+}
+
+export interface InspectorFinding extends LintFinding {
+  node?: LinkedFindingNode | null;
+  nodes?: LinkedFindingNode[];
+}
+
+export interface InspectorReport {
+  schema: 'colophon-layout-inspector';
+  version: '1.0';
+  input: string | null;
+  layout: 'section' | 'flow';
+  units: 'px';
+  sheet: { w: number; h: number };
+  geometry: ReturnType<typeof resolveGeometry> | Record<string, unknown>;
+  boxes: {
+    page: InspectorBox;
+    margin: { top: number; right: number; bottom: number; left: number };
+    marginBoxes: { top: InspectorBox; right: InspectorBox; bottom: InspectorBox; left: InspectorBox };
+    content: InspectorBox;
+  };
+  pages: InspectorPage[];
+  readingOrder: InspectorReadingOrderEntry[];
+  sourceToPage: Array<{
+    selector: string;
+    page: number;
+    sectionId: string | null;
+    title: string | null;
+    tag: string;
+    pdfTag: string | null;
+    order: number | null;
+    sheetBox: InspectorBox;
+  }>;
+  findings: InspectorFinding[];
+  summary: {
+    pages: number;
+    elements: number;
+    readingOrder: number;
+    overflow: number;
+    clipping: number;
+    findings: number;
+    errors: number;
+    warnings: number;
+    notes: number;
+  };
+  quality?: QualitySummary;
+  qualityLine?: string;
+}
+
+export interface LayoutTrace extends Omit<InspectorReport, 'schema'> {
+  schema: 'colophon-layout-trace';
+  product: { name: string; package: string; version: string };
+}
+
+export declare const INSPECTOR_SCHEMA: 'colophon-layout-inspector';
+export declare const INSPECTOR_TRACE_SCHEMA: 'colophon-layout-trace';
+export declare const INSPECTOR_VERSION: '1.0';
+export declare const INSPECTOR_MAX_ELEMENTS: number;
+export declare function buildPageBoxes(geo: Record<string, unknown>): InspectorBoxes;
+export declare function predictedPdfTag(tag: string, role?: string | null): string | null;
+export declare function headingLevel(tag: string): number | null;
+export declare function collectInspectorInPage(spec?: { rootSelector?: string; maxElements?: number }): Record<string, unknown>;
+export declare function linkFindings(findings: LintFinding[], pages: InspectorPage[]): InspectorFinding[];
+export declare function buildInspectorReport(input: Record<string, unknown>): InspectorReport;
+export declare function buildLayoutTrace(source: Record<string, any> | InspectorReport): LayoutTrace;
+export declare function formatLayoutTrace(source: Record<string, any> | InspectorReport | LayoutTrace): string;
+export declare function traceFileName(input: string): string;
+export declare function writeLayoutTrace(source: Record<string, any> | InspectorReport, outPath: string): { path: string; trace: LayoutTrace };
 
 /** In-page source audit, serialized into page.evaluate by the pipeline. */
 export declare function auditSourceInPage(): {
@@ -853,7 +1357,15 @@ export declare const PRODUCER: string;
 export declare const RECEIPT_SCHEMA_VERSION: string;
 export declare function env(name: string): string | undefined;
 
-export type ProfileName = 'web' | 'document' | 'accessible' | 'archive';
+export type ProfileName =
+  | 'web'
+  | 'document'
+  | 'accessible'
+  | 'archive'
+  | 'archive4'
+  | 'accessible2'
+  | 'print'
+  | 'einvoice';
 export declare const PROFILES: Record<ProfileName, Partial<ConvertOptions>>;
 export declare const PROFILE_NAMES: ProfileName[];
 export declare function profileDefaults(name: ProfileName): Partial<ConvertOptions>;
@@ -864,6 +1376,40 @@ export declare const PRESETS: Record<PresetName, Partial<ConvertOptions> & { foo
 export declare const PRESET_NAMES: PresetName[];
 export declare function presetDefaults(name: PresetName): Partial<ConvertOptions>;
 export declare function applyPreset<T extends ConvertOptions>(name: PresetName | '' | undefined, options?: T): T;
+
+/* --------------------------------------------------- page-budget fitting */
+
+export declare const FIT_FLOOR: number;
+export declare const FIT_LADDER: readonly number[];
+export declare const FIT_STRATEGIES: readonly FitStrategy[];
+export declare const DEFAULT_FIT_SLOT: string;
+export declare const MAX_FIT_ATTEMPTS: number;
+export declare function prepareFit(
+  fit: ConvertOptions['fit'] | null | undefined,
+  maxPages?: number | null
+): { alternateTemplate: string | null; slot: string; template: string | null };
+export declare function buildCandidates(spec: {
+  initialLayout: 'section' | 'flow';
+  hasAlternate?: boolean;
+}): Array<{ strategy: FitStrategy; scale: number; layout: 'flow'; template: 'primary' | 'alternate' }>;
+export declare function pickBestAttempt(attempts: Array<{ pages: number; fits?: boolean }>): number;
+export declare function overflowReasons(spec: {
+  layout: 'section' | 'flow';
+  sections: Array<{ id?: string | null; title?: string | null }>;
+  maxPages: number;
+  floorReached?: boolean;
+  analysis?: { pages?: unknown[] } | null;
+  mapped?: Array<number | null> | null;
+  tocPages?: number;
+}): FitOverflowReason[];
+export declare function buildFitRecord(spec: {
+  budget: number;
+  initialLayout: 'section' | 'flow';
+  attempts: FitAttempt[];
+  chosen?: FitAttempt | null;
+  skipped?: Array<{ strategy: string; reason: string }>;
+  overflow?: FitOverflowReason[];
+}): FitPlan;
 
 /* ------------------------------------------------------------ receipts */
 
@@ -892,7 +1438,13 @@ export interface RenderReceipt {
   standards: {
     tagged: { applied: true; lang: string | null } | null;
     pdfa: { applied: true; part: string | null; conformance: string | null; profile: string | null } | null;
+    pdfa4?: Record<string, unknown> | null;
+    tagged2?: Record<string, unknown> | null;
+    print?: Record<string, unknown> | null;
+    einvoice?: Record<string, unknown> | null;
   };
+  standardsValidation?: StandardsValidation | null;
+  preflight?: PrintPreflight | null;
   quality: {
     pages: number;
     targetFill: number;
@@ -1053,7 +1605,7 @@ export declare function buildTaggedXmp(opts?: Record<string, unknown>): string;
 export declare function applyStandardsTail(
   doc: import('pdf-lib').PDFDocument,
   opts?: Record<string, unknown>
-): void;
+): { pdf2: Record<string, unknown> } | null;
 export declare function inspectTagged(bytes: Buffer | Uint8Array | string): {
   structTreeRoot: boolean;
   markInfo: boolean;
@@ -1065,6 +1617,72 @@ export declare function inspectTagged(bytes: Buffer | Uint8Array | string): {
   pdfaid: string | null;
   pdfaConformance: string | null;
   tagged: boolean;
+  version: string | null;
+  pdf2Header: boolean;
+  pdfaRev: string | null;
+  uaRev: string | null;
+  pdf2Namespace: boolean;
+  embeddedFileCount: number;
+  afRelationshipCount: number;
+  associatedFileCount: number;
+  structureDestinationCount: number;
+  noteCount: number;
+  formulaCount: number;
+};
+
+export declare const PDF2_VERSION: '2.0';
+export declare const PDF2_HEADER: string;
+export declare const PDF2_NAMESPACE: string;
+export declare const PDF_A4_PART: '4';
+export declare const PDF_A4_REV: '2020';
+export declare const PDF_A4F_CONFORMANCE: 'F';
+export declare const PDF_UA2_VERSION: '2';
+export declare const PDF_UA2_REV: '2024';
+export declare const AF_RELATIONSHIPS: readonly string[];
+export declare function collectPdf2SourceInPage(): { math: Array<Record<string, unknown>>; notes: Array<Record<string, unknown>> };
+export declare function normalizeMathMlText(math: Record<string, unknown>): string | null;
+export declare function normalizeAttachments(list: AttachmentInput[] | null | undefined): Array<Required<AttachmentInput>>;
+export declare function normalizePdf2Options(options?: ConvertOptions): {
+  pdfa4: boolean;
+  pdfa4Conformance: '4' | '4f' | null;
+  tagged2: boolean;
+  attachments: Array<Required<AttachmentInput>>;
+};
+export declare function readPdfVersion(bytes: Buffer | Uint8Array): string | null;
+export declare function setPdf2Header(bytes: Buffer | Uint8Array): Buffer;
+export declare function applyPdf2Tail(doc: import('pdf-lib').PDFDocument, opts?: Record<string, unknown>): Record<string, unknown>;
+export declare function applyPdf2Destinations(doc: import('pdf-lib').PDFDocument): {
+  destinations: number;
+  structureDestinations: number;
+  missing: number;
+};
+export declare function checkPdf2Structure(
+  doc: import('pdf-lib').PDFDocument,
+  opts?: Record<string, unknown>,
+  extra?: Record<string, unknown>
+): { ok: boolean; findings: StandardsPreflightFinding[]; structure: Record<string, unknown> };
+
+export declare const VALIDATOR_NAME: string;
+export declare const DEFAULT_VALIDATOR_TIMEOUT_MS: number;
+export declare function resolveValidatorCommand(options?: { validatorPath?: string }): string;
+export declare function claimsForPdf2(pdf2: {
+  pdfa4?: boolean;
+  pdfa4Conformance?: '4' | '4f' | null;
+  tagged2?: boolean;
+}): Array<{ claim: string; flavour: string }>;
+export declare function parseVersionOutput(text: string): string | null;
+export declare function parseVeraPdfXml(xml: string): Record<string, unknown>;
+export declare function validateWithVeraPdf(
+  file: string,
+  claims: Array<{ claim: string; flavour: string }>,
+  options?: { validatorPath?: string; validatorTimeoutMs?: number }
+): {
+  gate: 'fail-closed';
+  ok: boolean;
+  validator: { name: string; version: string | null; rawVersion: string | null };
+  claims: StandardsClaimResult[];
+  findings: StandardsFinding[];
+  error: string | null;
 };
 
 export declare const STAMP_OPACITY: number;
@@ -1156,3 +1774,375 @@ export declare function meterJobUpdate<T extends Record<string, number>>(
 export declare function summarizeDoctor(
   checks: Array<{ required: boolean; ok: boolean; [key: string]: unknown }>
 ): { ok: boolean; failed: number };
+
+
+export declare const ACID_SCHEMA: 'colophon-paged-media-acid';
+export declare const ACID_CORPUS_VERSION: string;
+export declare const ACID_CATEGORIES: Record<string, string>;
+export declare const ACID_CATEGORY_NAMES: string[];
+export declare const ACID_ZIP_BOMB_PLACEHOLDER: string;
+export type AcidEngine = 'section' | 'flow';
+export type AcidProfile =
+  | 'web'
+  | 'document'
+  | 'accessible'
+  | 'archive'
+  | 'archive4'
+  | 'accessible2'
+  | 'print'
+  | 'einvoice';
+export interface AcidCheck {
+  type:
+    | 'text'
+    | 'pattern'
+    | 'minPages'
+    | 'maxPages'
+    | 'minBytes'
+    | 'landscape'
+    | 'imagesMin'
+    | 'blockedMin'
+    | 'blockedReasons'
+    | 'tocStable'
+    | 'standard';
+  value?: string | number | boolean;
+  flags?: string;
+  pattern?: string;
+  known?: string;
+  description?: string;
+}
+export interface AcidCase {
+  id: string;
+  category: string;
+  title: string;
+  description: string;
+  hazards: string[];
+  engines: AcidEngine[];
+  profile: AcidProfile;
+  options: ConvertOptions & Record<string, unknown>;
+  html: string;
+  checks: AcidCheck[];
+  planned?: boolean;
+  plannedReason?: string;
+}
+export interface AcidCorpusManifest {
+  schema: typeof ACID_SCHEMA;
+  version: string;
+  hash: string;
+  cases: Array<Omit<AcidCase, 'html'> & { file: string }>;
+}
+export interface AcidCheckResult {
+  type: string;
+  value?: unknown;
+  description?: string;
+  known?: string;
+  ok: boolean;
+  detail: string;
+}
+export interface AcidCheckEvaluation {
+  ok: boolean;
+  checks: AcidCheckResult[];
+  failed: AcidCheckResult[];
+  failedKnown: number;
+  failedUnexpected: number;
+  knownGapOnly: boolean;
+}
+export interface AcidObservation {
+  text?: string;
+  pages?: number | null;
+  bytes?: number;
+  landscape?: boolean | null;
+  images?: number;
+  blocked?: number;
+  blockedDetails?: Array<{ url?: string; reason?: string }>;
+  toc?: Record<string, unknown> | null;
+  standards?: Record<string, { applied?: boolean } | null | undefined>;
+}
+export interface AcidEnvironment {
+  colophon: string;
+  node: string;
+  platform: string;
+  os: string;
+  playwright: { pinned: string | null; installed: string | null; exact: boolean };
+  chromium: { available: boolean; version: string | null; executable: string | null; error: string | null };
+  validator: {
+    name: string;
+    command: string | null;
+    available: boolean;
+    version: string | null;
+    rawVersion: string | null;
+    error: string | null;
+  };
+  facturxValidator?: {
+    name: string;
+    command: string | null;
+    available: boolean;
+    version: string | null;
+    rawVersion: string | null;
+    error: string | null;
+  };
+}
+export interface AcidRun {
+  runId: string;
+  id: string;
+  category: string;
+  title: string;
+  hazards: string[];
+  engine: AcidEngine;
+  profile: AcidProfile;
+  planned: boolean;
+  status: 'pass' | 'fail' | 'skip';
+  reason: string | null;
+  knownGap: boolean;
+  checks: AcidCheckResult[];
+  pages: number | null;
+  bytes: number | null;
+  durationMs: number;
+}
+export interface AcidScorecard {
+  engine: AcidEngine;
+  profile: AcidProfile;
+  status: 'pass' | 'fail' | 'skip' | 'known-gaps';
+  total: number;
+  pass: number;
+  fail: number;
+  skip: number;
+  knownGapFailures: number;
+  unexpectedFailures: number;
+  cases: Array<{ runId: string; id: string; status: 'pass' | 'fail' | 'skip'; knownGap: boolean; reason: string | null }>;
+}
+export interface AcidReport {
+  schema: typeof ACID_SCORECARD_SCHEMA;
+  schemaVersion: string;
+  corpus: { schema: string; version: string; hash: string | null; cases: number | null };
+  environment: AcidEnvironment;
+  environmentPin: string;
+  status: 'pass' | 'fail' | 'skip' | 'known-gaps';
+  fatal: string | null;
+  summary: {
+    cases: number;
+    pass: number;
+    fail: number;
+    skip: number;
+    knownGapFailures: number;
+    unexpectedFailures: number;
+    status: string;
+    byCategory: Record<
+      string,
+      { cases: number; pass: number; fail: number; skip: number; knownGapFailures: number; unexpectedFailures: number }
+    >;
+  };
+  scorecards: AcidScorecard[];
+  runs: AcidRun[];
+}
+export declare const ACID_SCORECARD_SCHEMA: 'colophon-acid-scorecard';
+export declare const ACID_SCORECARD_VERSION: string;
+export declare const ACID_ENGINES: AcidEngine[];
+export declare const ACID_PROFILES: AcidProfile[];
+export declare const ACID_PLANNED_PROFILES: AcidProfile[];
+export declare const ACID_VALIDATOR_PROFILES: AcidProfile[];
+export declare function buildAcidCorpus(): AcidCase[];
+export declare function acidCorpusHash(cases: AcidCase[]): string;
+export declare function materializeAcidHtml(caseDef: AcidCase): string;
+export declare function acidCorpusManifest(cases?: AcidCase[]): AcidCorpusManifest;
+export declare function writeAcidCorpus(dir: string): {
+  dir: string;
+  files: string[];
+  count: number;
+  version: string;
+  hash: string;
+  manifest: AcidCorpusManifest;
+};
+export declare function probeAcidValidator(options?: {
+  validatorPath?: string;
+  validatorTimeoutMs?: number;
+}): AcidEnvironment['validator'];
+export declare function probeAcidFacturxValidator(options?: {
+  facturxValidatorPath?: string;
+  validatorTimeoutMs?: number;
+}): NonNullable<AcidEnvironment['facturxValidator']>;
+export declare function collectAcidEnvironment(options?: {
+  browser?: import('playwright').Browser;
+  validatorPath?: string;
+  facturxValidatorPath?: string;
+  executablePath?: string;
+}): Promise<AcidEnvironment>;
+export declare function acidEnvironmentPin(environment?: Partial<AcidEnvironment> | Record<string, unknown>): string;
+export declare function evaluateAcidChecks(checks?: AcidCheck[], observation?: AcidObservation): AcidCheckEvaluation;
+export declare function buildAcidScorecard(input?: {
+  runs?: AcidRun[];
+  environment?: AcidEnvironment | Record<string, unknown>;
+  corpus?: { schema?: string; version?: string; hash?: string | null; cases?: number | null };
+  fatal?: string | null;
+}): AcidReport;
+export declare function formatAcidScorecard(report: AcidReport): string;
+export declare function formatAcidReport(report: AcidReport): string;
+export declare function writeAcidScorecard(
+  report: AcidReport,
+  opts?: { dir?: string; markdown?: string }
+): { json: string | null; markdown: string | null; files: string[] };
+export declare function acidExitCode(report: AcidReport | null | undefined, opts?: { strict?: boolean }): number;
+export declare function runAcid(options?: {
+  caseIds?: string[] | string;
+  categories?: string[] | string;
+  engines?: AcidEngine[] | string;
+  profiles?: AcidProfile[] | string;
+  limit?: number;
+  validatorPath?: string;
+  facturxValidatorPath?: string;
+  pdfxValidatorPath?: string;
+  keepDir?: string;
+  executablePath?: string;
+  browser?: import('playwright').Browser;
+  onProgress?: (progress: {
+    index: number;
+    total: number;
+    runId: string;
+    caseId: string;
+    engine: AcidEngine;
+    profile: AcidProfile;
+    status: 'pass' | 'fail' | 'skip';
+    reason: string | null;
+    knownGap: boolean;
+    pages: number | null;
+    bytes: number | null;
+    durationMs: number;
+  }) => void;
+}): Promise<AcidReport>;
+
+
+/* ------------------------------------------------ print (PDF/X) profile */
+
+export declare const PDFX_STANDARDS: readonly string[];
+export declare const PRINT_DEFAULT_PDFX: 'X-4';
+export declare const PRINT_DEFAULT_BLEED_IN: number;
+export declare const PRINT_MAX_BLEED_IN: number;
+export declare const PRINT_MARK_MARGIN_PT: number;
+export declare const PRINT_MAX_SPOT_COLORS: number;
+export declare const PRINT_OUTPUT_INTENT: 'GTS_PDFX';
+export declare const PRINT_XMP_NS: string;
+export declare const SPOT_RGB_TOLERANCE: number;
+export declare function normalizePdfxVersion(value: string): 'X-4' | 'X-6';
+export declare function pdfxLabel(version: string): string;
+export declare function validateIccProfileBytes(bytes: Buffer | Uint8Array): {
+  channels: number;
+  colorSpace: string;
+};
+export declare function parseSpotColor(entry: string | SpotColorInput): SpotColorSpec;
+export declare function normalizeSpotColors(
+  list: Array<string | SpotColorInput> | string | null | undefined
+): SpotColorSpec[];
+export declare function normalizePrintOptions(options?: ConvertOptions & Record<string, unknown>): {
+  print: boolean;
+  pdfx: 'X-4' | 'X-6' | null;
+  standard: string | null;
+  bleed: number;
+  bleedPt: number;
+  cropMarks: boolean;
+  iccProfile: {
+    base64: string;
+    bytes: Buffer;
+    name: string;
+    description: string;
+    channels: number;
+    colorSpace: string;
+  } | null;
+  spotColors: SpotColorSpec[];
+};
+export declare function buildPrintXmp(opts?: Record<string, unknown>): string;
+export declare function rewriteSpotColors(
+  buf: Buffer | Uint8Array,
+  spotColors: SpotColorSpec[]
+): { bytes: Buffer; rgbOperators: number; replacements: number; hits: number[] };
+export declare function applyPrintTail(
+  doc: import('pdf-lib').PDFDocument,
+  spec: ReturnType<typeof normalizePrintOptions>,
+  meta?: Record<string, unknown>
+): Omit<PrintTailInfo, 'preflight'>;
+export declare function checkPrintStructure(
+  doc: import('pdf-lib').PDFDocument,
+  spec: ReturnType<typeof normalizePrintOptions>,
+  extra?: Record<string, unknown>
+): PrintPreflight;
+
+/* ----------------------------------------------- e-invoice (Factur-X) */
+
+export declare const FACTURX_FILENAME: 'factur-x.xml';
+export declare const FACTURX_VERSION: '1.0';
+export declare const FACTURX_NAMESPACE: string;
+export declare const FACTURX_PREFIX: 'fx';
+export declare const FACTURX_MAX_XML_BYTES: number;
+export declare const FACTURX_CONFORMANCE_LEVELS: readonly FacturxConformanceLevel[];
+export declare const EINVOICE_PDFA_PART: '3';
+export declare const EINVOICE_PDFA_CONFORMANCE: 'B';
+export declare function isCrossIndustryInvoiceXml(xml: string): boolean;
+export declare function inferFacturxConformance(
+  xml: string
+): { level: FacturxConformanceLevel; guideline: string } | null;
+export declare function normalizeEinvoiceOptions(options?: ConvertOptions & Record<string, unknown>): {
+  einvoice: boolean;
+  xml: string | null;
+  xmlBytes: number;
+  fileName: string | null;
+  version: string | null;
+  conformance: FacturxConformanceLevel | null;
+  guideline: string | null;
+  afRelationship: string;
+  mimeType: string;
+  pdfaPart: string;
+  pdfaConformance: string;
+};
+export declare function buildEinvoiceXmp(opts?: Record<string, unknown>): string;
+export declare function applyEinvoiceTail(
+  doc: import('pdf-lib').PDFDocument,
+  spec: ReturnType<typeof normalizeEinvoiceOptions>,
+  meta?: Record<string, unknown>
+): Omit<EinvoiceTailInfo, 'preflight'>;
+export declare function checkEinvoiceStructure(
+  doc: import('pdf-lib').PDFDocument,
+  spec: ReturnType<typeof normalizeEinvoiceOptions>,
+  extra?: Record<string, unknown>
+): PrintPreflight;
+
+/* ------------------------------------- validator adapters (print/einvoice) */
+
+export declare const FACTURX_VALIDATOR_NAME: string;
+export declare const PDFX_VALIDATOR_NAME: string;
+export declare function resolveFacturxCommand(options?: {
+  facturxValidatorPath?: string;
+  mustangPath?: string;
+}): string;
+export declare function resolvePdfxCommand(options?: {
+  pdfxValidatorPath?: string;
+}): string | null;
+export declare function parseMustangXml(xml: string): Record<string, unknown>;
+export declare function probeValidator(options?: {
+  validatorPath?: string;
+  validatorTimeoutMs?: number;
+}): {
+  name: string;
+  command: string;
+  available: boolean;
+  version: string | null;
+  rawVersion: string | null;
+  error: string | null;
+};
+export declare function probeFacturxValidator(options?: {
+  facturxValidatorPath?: string;
+  validatorTimeoutMs?: number;
+}): {
+  name: string;
+  command: string;
+  available: boolean;
+  version: string | null;
+  rawVersion: string | null;
+  error: string | null;
+};
+export declare function validateWithFacturx(
+  file: string,
+  options?: { facturxValidatorPath?: string; validatorTimeoutMs?: number }
+): FacturxValidationResult;
+export declare function validateWithPdfx(
+  file: string,
+  standard: string,
+  options?: { pdfxValidatorPath?: string; validatorTimeoutMs?: number }
+): PdfxValidationResult;

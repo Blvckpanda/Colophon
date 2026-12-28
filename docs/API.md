@@ -51,8 +51,21 @@ options are described in [CLI.md](CLI.md); library-only options are:
 | `emailQuality` | JPEG quality for the email variant (default 0.82) |
 | `out` / `emailOut` | Explicit output paths |
 | `verify` | Set `false` to skip verification (incompatible with `maxPages`) |
-| `maxPages` | Positive integer page budget enforced by verification |
-| `profile` | `'web' \| 'document' \| 'accessible' \| 'archive'` |
+| `maxPages` | Positive integer page budget: runs the bounded fit plan and fails verification only if still over |
+| `fit` | Page-budget fit options (`{ alternateTemplate, slot }`); requires `maxPages`. The alternate template is an HTML string containing the slot marker exactly once (default `DEFAULT_FIT_SLOT`, `<!-- colophon-slot -->`) |
+| `profile` | `'web' \| 'document' \| 'accessible' \| 'archive' \| 'archive4' \| 'accessible2' \| 'print' \| 'einvoice'` |
+| `pdfa4` / `pdfa4Conformance` | Flow-only PDF/A-4 (or `4f`) claim; validator-gated fail-closed. `attachments` auto-select `4f` |
+| `tagged2` | Flow-only PDF/UA-2 claim; validator-gated fail-closed. Allowed combined with `pdfa4` only when both validators pass |
+| `attachments` | Files embedded as Associated Files (`[{ name, data, encoding?, mimeType?, description?, afRelationship? }]`); requires `pdfa4` or `tagged2` |
+| `validatorPath` / `validatorTimeoutMs` | External veraPDF-compatible CLI and timeout for the PDF 2.0 and einvoice (`3b`) gates (default `COLOPHON_VERAPDF` or `verapdf`) |
+| `print` / `pdfx` / `bleed` / `cropMarks` | Flow-only PDF/X print contract (`X-4` default or `X-6`; bleed 0..2 in, default 0.125; crop marks default true) |
+| `iccProfile` / `iccProfileName` | Base64-encoded custom ICC output profile and display name for print (default vendored sRGB) |
+| `spotColors` | Array of `Name:c,m,y,k:#rrggbb` strings or `{ name, cmyk, rgb }` objects; matching RGB `rg`/`RG` operators are rewritten to Separation spot colors |
+| `pdfxValidatorPath` | Optional external PDF/X validator (`--validate <file> --standard PDF/X-4\|PDF/X-6`), fail-closed when configured (default `COLOPHON_PDFX_VALIDATOR`) |
+| `einvoice` / `einvoiceXml` | Flow-only Factur-X/ZUGFeRD contract on PDF/A-3b; `einvoiceXml` is the CII `CrossIndustryInvoice` XML string (required) |
+| `einvoiceFileName` / `einvoiceConformance` / `einvoiceVersion` | Embedded XML filename (default `factur-x.xml`), conformance override, and XMP version (default `1.0`) |
+| `facturxValidatorPath` | Mustangproject-compatible Factur-X validator for the einvoice gate (default `COLOPHON_MUSTANG` or `mustang`) |
+| `inspector` | `true` collects the page-layout inspector model in `result.inspector` (section layout; uses the existing measurement pass) |
 | `browser` | Reuse an existing Playwright browser (batch/caller-owned) |
 | `executablePath` | Explicit Chromium executable path |
 | `onProgress` | `(event, data) => void` |
@@ -61,7 +74,11 @@ options are described in [CLI.md](CLI.md); library-only options are:
 `convert` applies `options.preset` and then `options.profile` before rendering;
 explicit values win through nullish merging. `maxPages` requires verification.
 A conversion with `verify: false` and `maxPages` throws before launching a
-browser.
+browser. With `maxPages`, Colophon runs a bounded fit plan (readable shrink
+ladder floor 0.9, reflow to flow, optional alternate template/slot), records
+it in `result.fitPlan`, and fails verification only when the budget still
+cannot be met. Malformed `fit` options (missing slot marker, no `maxPages`)
+throw before launching a browser.
 
 ### Result
 
@@ -71,11 +88,25 @@ browser.
 - `detection` (strategy, confidence, sections);
 - `geometry`, `background`, `contentMaxWidth`, `contentWidthRequested`;
 - `contentHash` and `profile`;
-- `layout` (`'section'` or `'flow'`), `layoutChoice`;
+- `layout` (`'section'` or `'flow'`), `layoutChoice`, `fitPlan` (when
+  `maxPages` was set: chosen strategy/scale, ordered attempts, readable floor
+  and ladder, skipped strategies, per-section overflow reasons);
 - `pages`, `quality`, `audit`;
 - `verification` (shape depends on layout; includes `pageBudget` when set);
+- `pdfa4` / `tagged2` tail records when requested, and `standardsValidation`
+  (the fail-closed validator gate: `{ ok, validator: { name, version },
+  claims, findings, error, preflight, structure }`, plus
+  `additionalValidators` for einvoice's Factur-X result and `preflightOnly` for
+  print without an external validator);
+- `print` / `einvoice` tail records and the top-level `preflight` summary
+  `{ ok, findings }` when those profiles ran;
+- `inspector` when `inspector: true` (section layout): page/margin boxes, break
+  decisions, collected source elements with overflow/clipping flags,
+  source-to-page mapping, predicted tag/reading-order list, linked findings,
+  and summary counts;
 - pass records: `toc`, `outline`, `fillPolicy`, `minify`, `stamp`, `split`,
-  `tagged`, `pdfa`, `a11y`, `assetInlining`.
+  `tagged`, `pdfa`, `pdfa4`, `tagged2`, `print`, `einvoice`, `preflight`,
+  `a11y`, `assetInlining`.
 
 See `types/index.d.ts` for the complete typed shape.
 
@@ -113,7 +144,7 @@ const opts = applyProfile('accessible', applyPreset('book', {}));
 - `applyProfile(name, options)` / `applyPreset(name, options)` return a merged
   copy; explicit values win via `??`; unknown names throw.
 - `profileDefaults` / `presetDefaults` return copies of the table entry.
-- `PROFILE_NAMES` is `['web', 'document', 'accessible', 'archive']`.
+- `PROFILE_NAMES` is `['web', 'document', 'accessible', 'archive', 'archive4', 'accessible2', 'print', 'einvoice']`.
 - `PRESET_NAMES` is `['deck', 'report', 'book', 'invoice', 'contract']`.
 
 ## Proof and receipt helpers
@@ -135,6 +166,18 @@ import {
 | `writeProofSheet(result, meta, outPath, receipt?)` | Async; writes the proof PDF using the supplied receipt or a freshly built one. Returns `{ path, receipt, bytes }`. |
 | `sha256Hex(value)` | Lowercase SHA-256 hex of a string or bytes. |
 | `applyPageBudget(verification, maxPages)` | Pure; adds `pageBudget` and adjusts `ok`. |
+| `prepareFit(fit, maxPages)` | Pure; validates/normalizes fit options and materializes the alternate template's slot. |
+| `buildCandidates`, `pickBestAttempt`, `overflowReasons`, `buildFitRecord` | Pure page-budget fit-plan arithmetic: candidate order, selection, per-section overflow reasons, recorded plan. |
+| `FIT_FLOOR`, `FIT_LADDER`, `FIT_STRATEGIES`, `DEFAULT_FIT_SLOT`, `MAX_FIT_ATTEMPTS` | Readable floor (0.9), fixed ladder, strategy names, default slot marker, and attempt cap. |
+| `normalizePdf2Options`, `normalizeAttachments`, `applyPdf2Tail`, `applyPdf2Destinations`, `checkPdf2Structure` | PDF 2.0 claim validation, attachment normalization, structured tail, structure destinations, and structural preflight. |
+| `validateWithVeraPdf`, `parseVeraPdfXml`, `claimsForPdf2`, `resolveValidatorCommand` | Fail-closed external validator runner and exact-findings parser for PDF/A-4/4f, PDF/UA-2, and PDF/A-3b. |
+| `normalizePrintOptions`, `parseSpotColor`, `normalizeSpotColors`, `validateIccProfileBytes`, `buildPrintXmp`, `rewriteSpotColors`, `applyPrintTail`, `checkPrintStructure` | Print contract validation, spot-color parsing and content rewriting, ICC header validation, PDF/X XMP, tail application (output intent, boxes, bleed/marks), and structural preflight. |
+| `normalizeEinvoiceOptions`, `inferFacturxConformance`, `isCrossIndustryInvoiceXml`, `buildEinvoiceXmp`, `applyEinvoiceTail`, `checkEinvoiceStructure` | Factur-X option/XML validation, conformance inference, PDF/A-3b + Factur-X XMP, embedded Alternative XML tail, and structural preflight. |
+| `parseMustangXml`, `validateWithFacturx`, `probeFacturxValidator`, `resolveFacturxCommand`, `validateWithPdfx`, `resolvePdfxCommand`, `probeValidator` | Fail-closed Mustangproject Factur-X gate, optional PDF/X external gate, and validator availability probes. |
+| `PDF2_VERSION`, `PDF2_HEADER`, `PDF2_NAMESPACE`, `PDF_A4_PART`, `PDF_A4_REV`, `PDF_A4F_CONFORMANCE`, `PDF_UA2_VERSION`, `PDF_UA2_REV`, `AF_RELATIONSHIPS`, `VALIDATOR_NAME`, `FACTURX_FILENAME`, `FACTURX_VERSION`, `FACTURX_NAMESPACE`, `FACTURX_CONFORMANCE_LEVELS`, `PDFX_STANDARDS`, `PRINT_OUTPUT_INTENT` | PDF 2.0, Factur-X, and print identification/namespace/relationship and validator constants. |
+| `buildInspectorReport`, `buildLayoutTrace`, `formatLayoutTrace`, `writeLayoutTrace`, `traceFileName` | Page-layout inspector model from existing measurements; standalone layout trace (schema `colophon-layout-trace`), serialization, and file write. |
+| `buildPageBoxes`, `predictedPdfTag`, `headingLevel`, `linkFindings`, `collectInspectorInPage` | Page/margin/content box geometry, expected PDF tag mapping, finding-to-DOM linking, and the serialized in-page element collector. |
+| `INSPECTOR_SCHEMA`, `INSPECTOR_TRACE_SCHEMA`, `INSPECTOR_VERSION`, `INSPECTOR_MAX_ELEMENTS` | Inspector/trace schema and version constants, and the per-page element cap. |
 
 The library does **not** automatically write receipts on `convert()`. Call the
 helpers (or use the CLI `--receipt` / `--proof` flags) when you want side
@@ -161,7 +204,7 @@ if (!replayed.bundle.ok) {
 
 | Function / value | Behavior |
 |---|---|
-| `bundle(input, options?)` | Runs `convert()` with capture enabled, writes the bundle JSON (`bundleOut`, default `defaultBundlePath(input)`), and returns the result with `bundle: BundleInfo`. `options` accepts `ConvertOptions` + `bundleOut`. |
+| `bundle(input, options?)` | Runs `convert()` with capture enabled, writes the bundle JSON (`bundleOut`, default `defaultBundlePath(input)`), and returns the result with `bundle: BundleInfo`. `options` accepts `ConvertOptions` + `bundleOut`; PDF 2.0 claims and attachment data are stored, `validatorPath` is a runtime choice and is not stored. |
 | `replay(bundlePath, options?)` | Loads/validates the bundle, checks engine pins, runs conversion offline from the snapshot and captured response map, and returns the result with `bundle: BundleInfo`. Options: `out`, `emailOut`, `allowEngineMismatch`. Rendering options come from the bundle. |
 | `loadBundle(path)` | Reads and validates a bundle file; throws with `code` `BUNDLE_NOT_FOUND`, `BUNDLE_INVALID`, or `BUNDLE_TAMPERED`. |
 | `validateBundle(object)` | Pure structural + integrity hash validation → `{ ok, errors }`. |
@@ -176,6 +219,74 @@ if (!replayed.bundle.ok) {
 `browserMismatch`, `ok`, and `path`. A plain `convert()` result has no
 `result.bundle` (`undefined`). See [BUNDLE.md](BUNDLE.md) for the format,
 guarantees, and limits.
+
+## Page inspector and trace
+
+```js
+import {
+  buildPreviewReport, buildLayoutTrace, writeLayoutTrace,
+} from 'colophon-pdf';
+
+const report = await buildPreviewReport({ input: 'report.html' });
+const trace = buildLayoutTrace(report); // { schema: 'colophon-layout-trace', pages, readingOrder, findings, ... }
+writeLayoutTrace(report, 'report.trace.json');
+```
+
+`buildPreviewReport()` returns `report.inspector` (schema
+`colophon-layout-inspector`): per-page page/margin/content boxes, break
+decisions, source elements with overflow/clipping flags, source-to-page mapping,
+the predicted tag/reading-order list, and lint findings linked to their DOM
+nodes (`finding.node` / `finding.nodes`). `createPreviewServer()` accepts a
+`tracePath` option (the CLI `preview --trace <file>` flag), serves the current
+trace at `GET /trace`, and exposes `trace()` / `traceError()` on the returned
+server handle. `convert({ inspector: true })` collects the same model into
+`result.inspector` on the existing section measurement pass; the local UI serves
+it at `GET /inspector` and `GET /trace` behind its per-session token. The
+inspector covers section-layout sheet previews; the tag list is the source
+reading order with predicted PDF tags, not a second structure-tree writer.
+
+## Paged Media Acid Test
+
+```js
+import {
+  buildAcidCorpus, acidCorpusHash, writeAcidCorpus,
+  runAcid, buildAcidScorecard, evaluateAcidChecks,
+  formatAcidScorecard, writeAcidScorecard, acidExitCode,
+} from 'colophon-pdf';
+
+const report = await runAcid({
+  categories: ['paged-media', 'security'],
+  engines: ['flow'],
+  validatorPath: '/opt/verapdf/verapdf', // optional; validator-gated cases skip if absent
+  facturxValidatorPath: '/opt/mustang/mustang.jar', // required for the einvoice case
+  onProgress: (p) => console.error(p.caseId, p.status, p.reason || ''),
+});
+writeAcidScorecard(report, { dir: 'acid-scorecard' });
+process.exitCode = acidExitCode(report, { strict: false });
+```
+
+| Function / value | Behavior |
+|---|---|
+| `buildAcidCorpus()` | Returns the versioned, deterministic case definitions (id, category, hazards, engines, profile, options, checks, HTML). 30 cases across modern CSS, paged media, international text, standards, security, and scale. |
+| `acidCorpusHash(cases)` / `acidCorpusManifest(cases?)` | SHA-256 corpus identity (16 hex) and metadata-only manifest with emitted `file` names. |
+| `materializeAcidHtml(caseDef)` | Expands the deterministic zip-bomb gzip placeholder for writing/running. |
+| `writeAcidCorpus(dir)` | Writes one `<id>.html` per case plus `manifest.json`; returns `{ dir, files, count, version, hash, manifest }`. |
+| `runAcid(options?)` | Runs the selected cases through one warm browser (or a supplied `browser`), grouped by engine/profile, and returns an `AcidReport`. Options: `caseIds`, `categories`, `engines`, `profiles`, `limit`, `validatorPath`, `facturxValidatorPath`, `pdfxValidatorPath`, `keepDir`, `executablePath`, `browser`, `onProgress`. |
+| `evaluateAcidChecks(checks, observation)` | Pure check evaluator over extracted PDF text, pages, bytes, orientation, image count, blocked requests, TOC and standards records; distinguishes known-gap failures. |
+| `collectAcidEnvironment(options?)` / `acidEnvironmentPin(environment)` | Pinned environment snapshot (Colophon, Node, platform/OS, Playwright pin/installed/exact, Chromium version/executable, veraPDF and Factur-X validator availability/version) and its one-line pin. |
+| `buildAcidScorecard(input)` | Pure scorecard assembly: per-engine/profile scorecards, summary/byCategory counts, statuses, and exit policy input. |
+| `formatAcidScorecard(report)` / `formatAcidReport(report)` | Full Markdown scorecard and compact console summary. |
+| `writeAcidScorecard(report, { dir?, markdown? })` | Writes `scorecard.json` + `SCORECARD.md` into `dir` and/or Markdown to `markdown`. |
+| `acidExitCode(report, { strict? })` | `0` unless an unexpected failure/fatal error (or any failure with `strict`); skips do not fail. |
+| `ACID_SCHEMA`, `ACID_CORPUS_VERSION`, `ACID_CATEGORIES`, `ACID_CATEGORY_NAMES`, `ACID_ZIP_BOMB_PLACEHOLDER` | Corpus schema/version/category constants and the zip-bomb placeholder. |
+| `ACID_SCORECARD_SCHEMA`, `ACID_SCORECARD_VERSION`, `ACID_ENGINES`, `ACID_PROFILES`, `ACID_PLANNED_PROFILES`, `ACID_VALIDATOR_PROFILES`, `probeAcidValidator`, `probeAcidFacturxValidator` | Scorecard schema/version, engine/profile lists, planned/validator-gated profile sets, and the validator availability probes. |
+
+Scorecards include known-gap failures as `fail` with `knownGap: true` and an
+exact reason; validator-gated profiles (`archive4`, `accessible2`, `einvoice`)
+skip with a reason when no usable validator exists (einvoice requires veraPDF
+and Mustangproject). `ACID_PLANNED_PROFILES` is empty now that `print` and
+`einvoice` are active profiles. See [ACID.md](ACID.md) for the
+corpus catalog, scorecard shape, known gaps, and CI integration.
 
 ## Brand and environment helpers
 
@@ -213,9 +324,11 @@ COLOPHON_KEYS="key_live_abc:acme" colophon serve --port 8080
 A job request never accepts a server file path. `options` may include design
 values plus `flow`, `pageNumbers`, `layout`, `fill`, `toc`, `pageFooter`,
 `preset`, and `maxPages`. Network policy (`offline`, `allowNet`) is owned by the
-server and is dropped from client options. Standards flags (`tagged`, `pdfa`),
-contract profiles, and receipts/proofs are not exposed through the HTTP job API
-in 0.10.0.
+server and is dropped from client options. A `maxPages` job gets the bounded
+shrink/reflow fit plan; `fit.alternateTemplate` is not exposed over HTTP in
+0.10.0. Standards flags (`tagged`, `pdfa`, `pdfa4`, `tagged2`, `print`,
+`einvoice`), contract profiles, attachments, the validator gates, and
+receipts/proofs are not exposed through the HTTP job API in 0.10.0.
 
 A job that converts but fails its own verification is reported as **failed**:
 the contract is a verified PDF, not merely a PDF.

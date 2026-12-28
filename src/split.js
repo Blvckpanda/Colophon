@@ -19,6 +19,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { PDFDocument } from 'pdf-lib';
 import { applyDeterministicMetadata } from './finalize.js';
+import { readPdfVersion, setPdf2Header } from './pdf2.js';
 
 /**
  * Read a document info text field without failing on an absent one —
@@ -63,6 +64,7 @@ export async function splitPdf(file, opts = {}) {
   const author = infoField(src, (d) => d.getAuthor());
   const subject = infoField(src, (d) => d.getSubject());
   const creator = infoField(src, (d) => d.getCreator());
+  const isPdf2 = readPdfVersion(bytes) === '2.0';
   const files = [];
   for (let i = 1; i <= total; i++) {
     const part = await PDFDocument.create();
@@ -73,7 +75,8 @@ export async function splitPdf(file, opts = {}) {
     applyDeterministicMetadata(part);
     const [copied] = await part.copyPages(src, [i - 1]);
     part.addPage(copied);
-    const saved = await part.save({ updateMetadata: false, useObjectStreams: false });
+    let saved = await part.save({ updateMetadata: false, useObjectStreams: false });
+    if (isPdf2) saved = setPdf2Header(saved);
     const partPath = path.join(dir, `${stem}-p${String(i).padStart(pad, '0')}.pdf`);
     fs.writeFileSync(partPath, saved);
     files.push(partPath);

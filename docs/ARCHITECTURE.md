@@ -31,9 +31,9 @@ invariants that bind them.
         └─────────────────┴────────┬────────┴─────────────────┘
                                    ▼
 ┌─────────────────────────────────────────────────────────────────────────┐
-│ PDF finishing & standards — src/finalize.js, src/tagged.js               │
+│ PDF finishing & standards — finalize.js · tagged.js · pdf2.js · validator │
 │  fixed metadata · content /ID · keyword · Producer · outline             │
-│  optional tagged tail (PDF/UA-1-shaped) · optional PDF/A-2b tail          │
+│  PDF/UA-1 and PDF/A-2b tails · PDF 2.0 pack + fail-closed validator gate │
 └─────────────────────────────────┬───────────────────────────────────────┘
                                   ▼
 ┌─────────────────────────────────────────────────────────────────────────┐
@@ -58,9 +58,14 @@ invariants that bind them.
 | `src/security.js` | Request gate decisions and Playwright routing | Decide policy from client input in serve |
 | `src/assets.js` | Inline allowed local sibling images as data URIs | Unblock `file://` resources |
 | `src/browser.js` | Chromium discovery (`COLOPHON_CHROMIUM` / legacy / Playwright cache) and launch options | Download browsers |
-| `src/tagged.js` | XMP builder, tagged output inspection, PDF/A-2b tail, PDF/UA-1 identifier | Claim PDF/UA-2 or PDF/A-4 |
+| `src/tagged.js` | XMP builder, tagged output inspection, PDF/A-2b tail, PDF/UA-1 identifier, PDF 2.0 XMP selection | Decide whether an artifact passes an external validator |
+| `src/pdf2.js` | PDF 2.0 pack: source feature collection (in-page), attachment/embedded-file rules, structure namespace/Document root, FENote notes, MathML Associated Files, structure destinations, structural preflight | Trust a validator verdict or mutate layout |
+| `src/print.js` | Print profile (PDF/X-4/X-6): option validation, ICC header validation, GTS_PDFX output intent, PDF/X XMP, bleed/trim/crop boxes, DeviceCMYK crop marks, spot-color Separation rewrite, structural preflight | Claim PDF/X compliance without the preflight/validator gate |
+| `src/einvoice.js` | E-invoice profile (Factur-X/ZUGFeRD): CII XML validation and conformance inference, PDF/A-3b + Factur-X extension-schema XMP, embedded Alternative XML tail, structural preflight | Trust unvalidated XML or skip the external gates |
+| `src/validator.js` | Fail-closed external validator gates: veraPDF runner (version check, per-flavour validation, exact XML findings), Mustangproject Factur-X runner/parser, optional external PDF/X validator, availability probes | Claim compliance without a validator pass |
 | `src/finalize.js` | Deterministic metadata, content `/ID`, outline writer, stream dedupe, final save | Depend on wall-clock time |
 | `src/verify.js` | Probe matcher, output verification, page-budget enforcement | Mutate documents |
+| `src/fit.js` | Pure page-budget fit planning: bounded shrink ladder, reflow candidate, alternate template/slot validation, selection, overflow reasons | Render or launch a browser |
 | `src/metrics.js` | Per-page fill/shrink judgment and quality rollup | Judge flow pages with section rules |
 | `src/lint.js` | Source audit, rule evaluation, reports, exit code | Rasterize |
 | `src/a11y.js` | Source accessibility audit and findings | Certify WCAG conformance |
@@ -69,13 +74,16 @@ invariants that bind them.
 | `src/stamp.js` | Deterministic watermark pass | Silently skip a page |
 | `src/split.js` | Per-sheet artifacts from the finished master | Re-render pages |
 | `src/golden.js` | Page fingerprints, baseline compare, raster harness, diff images | Need a server or port |
-| `src/preview.js` | Sheet preview HTML and local measurement server | Promise the initial shrink estimate is final |
-| `src/ui/server.js` | Token-gated local UI and SSE stream | Listen on non-loopback addresses |
+| `src/inspector.js` | Page-layout inspector model and trace: in-page element/box collection, page/margin boxes, break decisions, source-to-page mapping, overflow/clipping overlays, predicted tags/reading order, linked findings | Measure differently from the printer or add a layout engine |
+| `src/preview.js` | Sheet preview HTML, page inspector UI, and local measurement server (sheets and `/trace`) | Promise the initial shrink estimate is final |
+| `src/ui/server.js` | Token-gated local UI, SSE stream, page inspector and trace routes | Listen on non-loopback addresses |
 | `src/serve.js` | HTTP API, per-tenant jobs, queue, TTL, auth, metering, durable state wiring | Accept server paths from callers |
 | `src/serve-state.js` | Durable key store, job journal, meter (atomic JSON files) | Provide multi-machine coordination |
 | `src/toc.js` | Deterministic Contents HTML/CSS and page estimate | Decide page numbers itself |
 | `src/receipt.js` | Receipt construction, receipt JSON write, proof-sheet PDF, proof write | Modify the master PDF |
 | `src/bundle.js` | Capture bundles: snapshot/network capture glue, format v1, integrity hash, engine-pin check, offline replay verification | Trust an unvalidated bundle or hit the network during replay |
+| `src/acid-corpus.js` | Public versioned Paged Media Acid Test corpus: deterministic case definitions/checks, manifest/hash, corpus emission, embedded OFL font data | Fetch network resources or pretend a pinned-engine gap passes |
+| `src/acid.js` | Acid Test runner and scorecard: one-warm-browser per-engine/profile runs, pinned environment, honest pass/fail/skip reasons, JSON/Markdown scorecards, exit policy | Hide known gaps, invent measurements, or bypass `convert()` |
 | `src/doctor.js` | Environment checks (Node, pin, install, Chromium, ffmpeg) | Convert documents |
 | `src/report.js` | Stable `--json` report serialization | Derive facts not present in the result |
 | `src/argv.js` | Pure flag parsing | Perform I/O |
@@ -93,11 +101,13 @@ In `convert(inputPath, raw)`:
    options.
 2. `applyProfile(options.profile, options)` folds the contract defaults under
    explicit options. Explicit values win because the merge is a nullish chain.
-3. Page-budget validation runs before any browser launch: a positive integer is
-   required, and `verify: false` with `maxPages` is refused because there would
-   be no page count to enforce against.
-4. Existing validations run: PDF/A + tagged refusal, output directory existence,
-   empty watermark refusal.
+3. Print and e-invoice validation runs before any browser launch: option/XML/
+   ICC/spot-color validation and claim conflicts (`print` vs `pdfa`/`tagged`/
+   `attachments`/`einvoice`; `einvoice` vs `pdfa`/`tagged`/`attachments`) throw,
+   and both profiles require flow.
+4. Existing validations run: PDF 1.7 `pdfa` + `tagged` refusal, PDF 2.0
+   claim conflicts (`pdfa4`/`tagged2` composition, attachment rules, explicit
+   `4f` conformance), output directory existence, empty watermark refusal.
 5. Output paths are resolved. The CLI's own directory/stdout routing sits above
    this in `bin/colophon.js`.
 
@@ -120,14 +130,24 @@ In `convert(inputPath, raw)`:
 ### 3.3 Layout branching
 
 - **Flow** (`useFlow`): build a flow document with page numbers/footer/fill CSS,
-  print it once (or try the bounded tight candidates 1, 0.98, 0.97), analyze
-  the resulting PDF pages, optionally run TOC convergence passes (bounded at
-  three), map outline targets from the PDF text layer, finalize in place,
-  verify with `verifyFlow()`, and apply any page budget.
+  print it once (or try the bounded tight candidates 1, 0.98, 0.97; with
+  `maxPages`, run the bounded fit plan: baseline → readable shrink ladder down
+  to 0.9 → optional alternate template), analyze the resulting PDF pages,
+  optionally run TOC convergence passes (bounded at three), map outline targets
+  from the PDF text layer, finalize in place (including the PDF 2.0 standards
+  tail when requested), run finishing passes, verify with `verifyFlow()`, and
+  apply any page budget (`result.fitPlan` records strategy, scale, attempts,
+  and overflow reasons). For `pdfa4`/`tagged2`, the finished artifact is then
+  checked by the structural preflight, destinations patch, and the external
+  validator gate; the result records `standardsValidation` and verification
+  fails if the gate fails.
 - **Section**: print the master (and optional email variant) through the clean
   template, one print per section with shrink-to-fit until the invariant holds,
   merge centered with pdf-lib, apply the deterministic tail, optional stamp /
-  minify / split, verify with `verifyOutputs()`, and apply any page budget.
+  minify / split, verify with `verifyOutputs()`, and apply any page budget. A
+  budget below the section count triggers the reflow candidate into flow layout
+  (unless `email` is set, in which case the fit plan records the skipped
+  reflow). `src/fit.js` owns the candidate arithmetic and overflow reasons.
 
 `layout: auto` measures all sections before branch selection and records its
 decision in `layoutChoice`; the chosen branch is still section or flow.
@@ -137,8 +157,11 @@ decision in `layoutChoice`; the chosen branch is still section or flow.
 Both branches return a rich result: `master`, optional `email`, detection,
 geometry, background, blocked requests, `contentHash`, `profile`, `layout`,
 `layoutChoice`, per-page quality records, `quality`, `audit`, verification
-(including `pageBudget` when set), and the pass-specific records (`toc`,
-`outline`, `fillPolicy`, `minify`, `stamp`, `split`, `tagged`, `pdfa`).
+(including `pageBudget` when set), `fitPlan` when `maxPages` was set,
+`pdfa4`/`tagged2` when those claims ran, `standardsValidation` when the PDF 2.0
+validator gate ran, `inspector` when `inspector: true` (section layout), and
+the pass-specific records (`toc`, `outline`, `fillPolicy`, `minify`, `stamp`,
+`split`, `tagged`, `pdfa`).
 
 `buildJsonReport()` serializes a stable subset for `--json`.
 
@@ -166,18 +189,46 @@ output-affecting options. Exact scope and caveats are in
   the PDF/UA-1 identifier and link alternate descriptions.
 - `pdfa`: `GTS_PDFA1` OutputIntent bound to `assets/icc/sRGB-v2-micro.icc`
   (456 bytes, CC0, vendored verbatim), and pdfaid XMP. One packet carries one
-  claim; `tagged` and `pdfa` are refused together.
+  PDF 1.7 claim; `tagged` and `pdfa` are refused together.
+- `pdfa4`/`tagged2`: the PDF 2.0 pack. `tagged.js` writes the deterministic
+  XMP identification; `pdf2.js` attaches files with the F/UF/AFRelationship/
+  EF/Params rules, embeds MathML Associated Files, normalises the structure
+  tree to one Document root in `http://iso.org/pdf2/ssn` with `FENote` notes,
+  and adds `/SD` structure destinations to internal links, OpenAction and
+  outline items. `finalize.js` rewrites the header to `%PDF-2.0` and runs the
+  structural preflight; `validator.js` runs veraPDF flavours `4`/`4f`/`ua2`
+  fail-closed and the pipeline records name/version/findings in
+  `result.standardsValidation`. Combined `pdfa4` + `tagged2` requires both
+  validator runs to pass.
+- `print`: `src/print.js` writes the deterministic PDF/X XMP
+  (`pdfxid:GTS_PDFXVersion`, `pdf:Trapped`, title), the `GTS_PDFX` output
+  intent with the embedded ICC profile, expanded MediaBox with TrimBox/BleedBox/
+  CropBox, DeviceCMYK bleed/crop marks, and optional Separation spot-color
+  resources/content rewrites. `finalize.js` writes `%PDF-1.7` (X-4) or
+  `%PDF-2.0` (X-6) and records the structural preflight; the pipeline runs an
+  optional external PDF/X validator fail-closed and records both in
+  `result.standardsValidation` (`preflightOnly` when no external validator ran).
+- `einvoice`: `src/einvoice.js` embeds the CII XML via `addEmbeddedFile`
+  (`/AFRelationship /Alternative`, `.xml` name), writes PDF/A-3b + Factur-X
+  extension-schema XMP and the sRGB `GTS_PDFA1` intent, and runs its structural
+  preflight. The pipeline also runs veraPDF flavour `3b` and Mustangproject
+  Factur-X validation, both mandatory and fail-closed, recording the Factur-X
+  result in `standardsValidation.additionalValidators`.
 
-`src/serve.js` allows `maxPages` in job options; standards flags and contract
-profiles are not exposed through the HTTP job API yet (they remain on the
-CLI/library side of the current spike).
+`src/serve.js` allows `maxPages` in job options (so jobs get the bounded
+shrink/reflow fit plan; `fit.alternateTemplate` is not exposed); standards flags
+(including the PDF 2.0 pack, print, and einvoice) and contract profiles are not
+exposed through the
+HTTP job API yet (they remain on the CLI/library side of the current spike).
 
 ## 6. Receipts, proof sheets, capture bundles
 
 `src/receipt.js` is intentionally separate from the pipeline:
 
 - `buildReceipt(result, meta)` reads the finished master, hashes it, summarizes
-  the existing result/verification/quality/audit/a11y fields into checks and
+  the existing result/verification/quality/audit/a11y fields (including the
+  fit plan when a budget was set, and the PDF 2.0 validator record when the
+  gate ran) into checks and
   warnings, and returns a deterministic object with a content-derived
   `receiptId`. Section verification output paths are normalized to basenames.
 - `writeReceipt()` writes JSON and creates parent directories.
@@ -236,8 +287,18 @@ from client options.
 ### Preview and local UI
 
 `colophon preview` reuses the printer's measurement path to render one sheet per
-detected section with overlays and findings, bound to loopback. `colophon-ui`
-is a token-gated localhost page with file watching, conversion, and PDF pane.
+detected section, bound to loopback, and serves `/trace` for the current
+inspector trace. Its page-layout inspector (`src/inspector.js`) collects source
+elements on the same clean-template page the printer measures and transforms
+them—never re-laying out—into page and margin boxes, break decisions,
+source-to-page mapping, overflow and clipping overlays, a predicted tag /
+reading-order view, and lint findings linked to their DOM nodes. The preview
+page overlays those boxes on the sheets and can export the trace; `--trace
+<file>` writes it to disk on each refresh. `colophon-ui` is a token-gated
+localhost page with file watching, conversion, a PDF pane, and the same
+inspector model served at `/inspector` and `/trace`. The inspector currently
+models the section-layout sheet previews; its tag view is the source reading
+order with predicted PDF tags, not a second structure-tree writer.
 
 ## 8. Invariants and hard rules
 
@@ -256,8 +317,9 @@ is a token-gated localhost page with file watching, conversion, and PDF pane.
 6. **`pdfjs-dist` stays 3.11.174.** Newer builds throw in text extraction; it
    is loaded lazily through `createRequire` legacy build.
 7. **No silent conformance.** `--tagged` and `--pdfa` are refused together;
-   unsupported flag/mode combinations exit with a usage error; validator
-   residue is documented.
+   the PDF 2.0 pair (`pdfa4` + `tagged2`) is allowed only when both external
+   validations pass; unsupported flag/mode combinations exit with a usage
+   error; validator residue is documented.
 8. **A failed stamp fails the conversion.** An unstamped file that looks
    watermarked is worse than an error.
 9. **Side artifacts never modify the master.** Receipts and proof sheets are
@@ -327,12 +389,14 @@ receipt layers. See [ROADMAP.md](ROADMAP.md) and ADR-0002.
 - The HTTP service is deliberately a single-machine spike with durable seams;
   multi-machine scheduling, plans, audit logs, and per-tenant fair-share are
   not implemented.
-- `--tagged` and `--pdfa` cannot combine at the pinned validator build.
+- `--tagged` and `--pdfa` cannot combine at the pinned PDF 1.7 validator
+  build; the PDF 2.0 combined claim (`pdfa4` + `tagged2`) is allowed only with
+  both validator runs passing.
 - Section mode's merged pages share no single structure tree; tagged output is
   flow-only.
-- The deep page-layout inspector and reading-order authoring are planned; today
-  `lint`, `preview`, `--receipt`, and `colophon test --diff` are the evidence
-  tools.
+- Reading-order authoring is still planned; the page-layout inspector, `lint`,
+  `preview`, `--receipt`, and `colophon test --diff` are the evidence tools
+  today.
 - Receipt schema 1.0 is deterministic and unsigned. Signing/attestation layers
   (for example an external signature over the receipt JSON) are a roadmap
   consideration, not a shipped claim.

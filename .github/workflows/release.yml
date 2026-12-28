@@ -50,6 +50,8 @@ jobs:
         run: npm run docs:check
       - name: Smoke convert (fixture → PDF → verify)
         run: npm run smoke
+      - name: Paged Media Acid Test
+        run: node bin/colophon.js acid --scorecard-dir acid-scorecard
 
   # Holds id-token (plus read-only checkout): publishes the tarball to npm via OIDC.
   publish:

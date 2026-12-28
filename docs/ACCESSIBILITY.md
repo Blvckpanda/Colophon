@@ -64,8 +64,34 @@ Constraints and measured residue:
 - **Measured validator residue (veraPDF 1.30.3, PDF/UA-1):** 105 of 106 rules,
   809 of 811 checks. One rule (7.1) fails because the engine leaves pre-content
   page fill/clip operations unmarked. See [STANDARDS.md](STANDARDS.md).
-- **PDF/UA-2 is planned**, not shipped. `--profile accessible` is the
-  PDF/UA-1-shaped tagged path.
+- **PDF/UA-2 is shipped in the 0.10.0 line** as `--profile accessible2` /
+  `--tagged2`, validator-gated fail-closed. See the next section.
+
+## PDF/UA-2: `--flow --tagged2` / `--profile accessible2`
+
+The PDF 2.0 accessibility profile keeps Chromium's tag tree but upgrades the
+surrounding structure and identification, then requires a veraPDF `ua2` pass
+(fail-closed, recorded in the receipt):
+
+- `%PDF-2.0` header and `pdfuaid:part 2`, `pdfuaid:rev 2024` XMP;
+- a single `Document` structure element as the structure-tree root's only
+  child, in the PDF 2.0 namespace (`http://iso.org/pdf2/ssn`), with the root
+  `/Namespaces` list;
+- notes: `Note`/`Aside` structure elements paired with source notes are
+  normalised to `/FENote` with stable IDs;
+- Associated Files: source `<math>` elements are embedded as MathML
+  (`application/mathml+xml`) Associated Files (`/AFRelationship /Supplement`);
+  when Chromium provides a `Formula` structure element the file is attached
+  to it and `Alt` text comes from the source `aria-label`/`alt`/text;
+- structure destinations (`/SD`) for internal link annotations, catalog
+  OpenAction, and outline bookmarks, pointing at the first structure element
+  of the target page;
+- optional `--attach` files and the structural preflight (fonts,
+  embedded-file keys, single Document root, destinations) must pass.
+
+`--tagged` remains the PDF/UA-1-shaped path. PDF/UA-2 is not a certification of
+WCAG conformance, and Chromium's structure fidelity at the engine pin still
+limits what automated checks can claim.
 
 ## Reading order
 
@@ -73,11 +99,15 @@ Tagged PDF structure order is what a screen reader follows. Today:
 
 - The structure tree is Chromium's; it follows Chromium's normal document
   semantics.
+- `colophon preview` and the local UI include a page inspector with a predicted
+  tag / reading-order view of the source DOM, linked to the sheet boxes, plus
+  findings linked to the DOM nodes that cause them. Its tags are predicted PDF
+  structure tags from source elements, not the finished PDF tag tree.
 - There is **no interactive reading-order editor** yet. Complex visual layouts
   (sidebars, absolute positioning, cards read in a different visual order) need
   careful source DOM ordering.
-- An explicit reading-order authoring/review surface is on the roadmap. Until
-  then, test with a screen reader and fix the source DOM order.
+- An explicit reading-order authoring surface is on the roadmap. Until then,
+  test with a screen reader and fix the source DOM order.
 
 ## Math, figures, and tables
 
@@ -86,8 +116,9 @@ Tagged PDF structure order is what a screen reader follows. Today:
 - Give meaningful images real `alt` text; use `alt=""` for decorative images.
 - Charts should carry a text alternative and ideally a data table. A chart
   drawn on canvas without fallback text will not become accessible in the PDF.
-- Footnote/note structure and MathML tagging are roadmap items for the
-  next-generation profile; do not assume them today.
+- Footnote/note structure and MathML tagging are handled by the PDF/UA-2
+  profile where the source provides `<math>` and note elements, and remain the
+  source document's responsibility for PDF/UA-1.
 
 ## Manual review checklist
 
@@ -107,11 +138,10 @@ Before calling a high-stakes PDF accessible:
 
 ## Planned accessibility work
 
-- PDF/UA-2 profile (PDF 2.0 structure, notes, MathML, structure destinations,
-  Associated Files).
 - Reading-order workbench with explicit, reviewable overrides.
 - Better authoring checks for charts, table header associations, and generated
   content.
-- Validator-backed profile gate and a11y receipt section.
+- Richer source-to-structure mapping for notes/MathML when Chromium's tag tree
+  does not expose the needed structure.
 
 See [ROADMAP.md](ROADMAP.md).

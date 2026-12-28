@@ -55,6 +55,7 @@ export const REQUIRED_DOCS = [
   'docs/GLOSSARY.md',
   'docs/SERVE.md',
   'docs/BENCHMARKS.md',
+  'docs/ACID.md',
   'docs/adr/README.md',
   'docs/adr/0001-colophon-name-and-print-compiler.md',
   'docs/adr/0002-two-layout-engines-over-chromium.md',
@@ -158,18 +159,36 @@ function checkWiring(root) {
   for (const rel of ['bin/tympan.js', 'bin/tympan-ui.js', 'bin/colophon.js', 'bin/colophon-ui.js']) {
     if (!exists(root, rel)) errors.push(`missing CLI file: ${rel}`);
   }
-  for (const script of ['test', 'docs:check', 'serve', 'smoke', 'ui']) {
+  for (const script of ['test', 'docs:check', 'serve', 'smoke', 'ui', 'acid']) {
     if (!pkg.scripts || !pkg.scripts[script]) errors.push(`package.json: missing script "${script}"`);
   }
 
   const cli = read(root, 'bin/colophon.js');
   const cliDoc = read(root, 'docs/CLI.md');
-  for (const command of ['bundle', 'replay', 'doctor', 'serve', 'preview', 'lint', 'bytes', 'test']) {
+  for (const command of ['bundle', 'replay', 'doctor', 'serve', 'preview', 'lint', 'bytes', 'test', 'acid']) {
     if (!new RegExp(`colophon\\s+${command}\\b`).test(cli)) {
       errors.push(`bin/colophon.js: usage text does not name command "${command}"`);
     }
   }
-  for (const flag of ['--profile', '--max-pages', '--receipt', '--proof', '--bundle-out', '--allow-engine-mismatch', '--host']) {
+  for (const flag of [
+    '--profile',
+    '--max-pages',
+    '--receipt',
+    '--proof',
+    '--bundle-out',
+    '--allow-engine-mismatch',
+    '--host',
+    '--scorecard-dir',
+    '--emit',
+    '--pdfx',
+    '--bleed',
+    '--icc-profile',
+    '--spot-color',
+    '--einvoice-xml',
+    '--einvoice-conformance',
+    '--facturx-validator',
+    '--pdfx-validator',
+  ]) {
     if (!cli.includes(flag)) errors.push(`bin/colophon.js: missing flag ${flag}`);
     if (!cliDoc.includes(flag)) errors.push(`docs/CLI.md: missing documentation for ${flag}`);
   }

@@ -17,13 +17,17 @@ import { expandInputs, isUrlInput } from '../src/glob.js';
 import { applyPreset, PRESET_NAMES } from '../src/presets.js';
 import { profileDefaults, PROFILE_NAMES } from '../src/profiles.js';
 import { env } from '../src/brand.js';
+import { normalizePdf2Options } from '../src/pdf2.js';
+import { normalizePrintOptions } from '../src/print.js';
+import { normalizeEinvoiceOptions } from '../src/einvoice.js';
 
 const USAGE = `Usage: colophon <input...> [options]
        colophon bundle <input> [options]
        colophon replay <bundle> [options]
+       colophon acid [options]
        colophon doctor [--json]
        colophon serve [--host <addr>] [--port <n>]
-       colophon preview <input> [--port <n>]
+       colophon preview <input> [--port <n>] [--trace <file>]
        colophon lint <input...> [--strict] [--json] [--a11y]
        colophon bytes <input...> [--json]
        colophon test <input...> [--update] [--golden <dir>] [--json]
@@ -72,15 +76,75 @@ Options:
                        a validator accepts is measured and recorded in
                        SPEC §6, not asserted
                        (a preset may resolve it from the document title)
+  --pdfa4             With --flow: PDF 2.0 path + PDF/A-4 claim (PDF/A-4f when
+                       attachments are supplied). Validator-gated fail-closed:
+                       veraPDF flavour 4/4f must pass or verification fails
+  --pdfa4f            With --flow: claim PDF/A-4f explicitly (embedded files)
+  --tagged2           With --flow: PDF 2.0 tagged path + PDF/UA-2 claim
+                       (Document root namespace, FENote, Associated Files,
+                       structure destinations, MathML where present).
+                       Validator-gated fail-closed: veraPDF flavour ua2 must pass
+  --attach <file>     With --pdfa4 or --tagged2: embed a file as an Associated
+                       File (repeatable; PDF/A-4 becomes 4f)
+  --validator <path>  veraPDF-compatible validator CLI for --pdfa4/--tagged2
+                       and einvoice (default: COLOPHON_VERAPDF or verapdf on PATH)
+  --print             With --flow: PDF/X print output (same as --profile print):
+                       GTS_PDFX output intent, bleed/trim/crop marks, preflight
+  --pdfx <X-4|X-6>    With --flow print output: PDF/X standard (default X-4;
+                       X-6 writes a %PDF-2.0 header)
+  --bleed <inches>    With --flow print output: bleed per side in inches
+                       (default 0.125; 0 to 2)
+  --crop-marks        Draw crop marks outside the bleed area (print default)
+  --no-crop-marks     Omit crop marks (bleed/trim boxes and output intent remain)
+  --icc-profile <f>   With --flow print output: custom ICC output profile file
+                       (default: the vendored sRGB profile)
+  --spot-color <spec> Map an exact RGB color to a PDF Separation spot color:
+                       Name:c,m,y,k:#rrggbb (repeatable; CMYK channels 0..1
+                       or 0..100; exact RGB operators in page content are
+                       rewritten to the spot color)
+  --einvoice          With --flow: Factur-X/ZUGFeRD e-invoice on the PDF/A-3b
+                       archival path (same as --profile einvoice); requires
+                       --einvoice-xml. Validator-gated fail-closed: veraPDF
+                       flavour 3b and Mustangproject Factur-X validation must
+                       both pass
+  --einvoice-xml <f>  With --flow: CII CrossIndustryInvoice XML file embedded
+                       as factur-x.xml (AFRelationship Alternative). The
+                       conformance level is inferred from its guideline URN
+  --einvoice-conformance <level>
+                       Override the inferred Factur-X conformance level:
+                       MINIMUM | BASIC WL | BASIC | EN 16931 | EXTENDED |
+                       XRECHNUNG
+  --facturx-validator <path>
+                       Factur-X validator CLI for einvoice (default:
+                       COLOPHON_MUSTANG or mustang on PATH; .jar runs with
+                       java -jar, .mjs/.js runs with node)
+  --pdfx-validator <path>
+                       Optional external PDF/X validator for print output,
+                       invoked as <cmd> --validate <file> --standard
+                       <PDF/X-4|PDF/X-6>; exit 0 = pass (default:
+                       COLOPHON_PDFX_VALIDATOR; built-in preflight always runs)
   --preset <name>     deck | report | book | invoice | contract: a documented
                        bundle of defaults; explicit flags always win
-  --profile <name>    web (default) | document | accessible | archive: a
-                       contract about the PDF. document = flow + page numbers;
-                       accessible = flow + tagged; archive = flow + PDF/A-2b.
-                       Combines with --preset; explicit flags win
-  --max-pages <n>     Verification contract: fail the render if the finished
-                       PDF exceeds N pages (combine with --fill tight or --lint
-                       to diagnose before printing). Requires verification
+  --profile <name>    web (default) | document | accessible | archive |
+                       archive4 | accessible2 | print | einvoice: a contract
+                       about the PDF.
+                       document = flow + page numbers; accessible = flow +
+                       tagged (PDF/UA-1); archive = flow + PDF/A-2b;
+                       archive4 = flow + PDF/A-4 (validator-gated);
+                       accessible2 = flow + PDF/UA-2 (validator-gated);
+                       print = flow + PDF/X-4 print output (preflight, bleed,
+                       marks, output intent); einvoice = flow + Factur-X
+                       PDF/A-3b (validator-gated). Combines with --preset;
+                       explicit flags win
+  --max-pages <n>     Page budget: fit a bounded plan (readable shrink ladder
+                       down to 90%, reflow to flow, optional alternate
+                       template) and fail verification only if the finished
+                       PDF still exceeds N pages. Requires verification
+  --fit-template <f>  With --max-pages: alternate HTML template file used as a
+                       last-resort fit strategy. It must contain the slot
+                       marker exactly once (default "<!-- colophon-slot -->")
+  --fit-slot <text>   With --fit-template: the slot marker text to replace
+                       (default "<!-- colophon-slot -->")
   --receipt <path>    Write a deterministic render receipt (JSON) for the
                        conversion: hashes, checks, warnings, engine version.
                        With several inputs, path must be a directory
@@ -171,6 +235,9 @@ colophon preview (see where the cut will fall, before converting):
   the shrink factor, how full the sheet will be and which rules the page trips.
   Save the file and it re-measures. It binds to 127.0.0.1 only.
   --port <n>           Port to listen on (default 4319; 0 picks a free one)
+  --trace <file>       Write the page-layout inspector trace (JSON) for the
+                       current measurement; refreshed whenever the file changes
+                       and downloadable from the preview page too
 
   Convert options (--selector, --format, --orientation, --margin, --background,
   --content-width, --teaser, --wait-for, --offline, --allow-net,
@@ -217,7 +284,37 @@ colophon test (pixel-golden regression — did the pages still look the same?):
                        the sheet changed
   --tolerance <frac>   Share of differing cells allowed (default 0.02)
   -o, --out <dir>      Keep the generated PDFs in this directory for review
-  --json               Machine-readable report on stdout`;
+  --json               Machine-readable report on stdout
+
+colophon acid (Paged Media Acid Test - public versioned corpus + scorecards):
+  Runs the public, versioned Acid Test corpus through one warm browser, grouped
+  by layout engine (section, flow) and profile (web, document, accessible,
+  archive, archive4, accessible2, print, einvoice). Each scorecard records the
+  pinned environment and exact pass/fail/skip reasons. Known gaps fail honestly
+  and are marked; only unexpected failures make the default exit code non-zero.
+  Corpus categories: modern-css, paged-media, international, standards,
+  security, scale.
+  --list               List corpus cases and exit (no browser needed)
+  --emit <dir>         Write the public corpus (HTML files + manifest.json) and exit
+  --case <ids>         Run only these case ids (comma-separated)
+  --category <names>   Run only these categories (comma-separated)
+  --engine <names>     Run only these engines: section, flow
+  --profile <names>    Run only these profiles: web, document, accessible,
+                       archive, archive4, accessible2, print, einvoice
+  --limit <n>          Run only the first N selected runs
+  --validator <path>   veraPDF-compatible validator for archive4/accessible2/
+                       einvoice (default: COLOPHON_VERAPDF or verapdf on PATH)
+  --facturx-validator <path>
+                       Mustangproject/Factur-X validator for einvoice (default:
+                       COLOPHON_MUSTANG or mustang on PATH)
+  --pdfx-validator <path>
+                       Optional external PDF/X validator for print cases
+  -o, --out <dir>      Keep converted PDFs in this directory for inspection
+  --scorecard-dir <d>  Write scorecard.json and SCORECARD.md into a directory
+  --markdown <file>    Write the Markdown scorecard to a file
+  --strict             Make known-gap failures fail the exit code too
+  --json               Machine-readable scorecard JSON on stdout
+  --quiet              Suppress per-run progress lines`;
 
 const SPEC = {
   valued: [
@@ -242,6 +339,7 @@ const SPEC = {
     '--target-fill',
     '--host',
     '--port',
+    '--trace',
     '--concurrency',
     '--state-dir',
     '--layout',
@@ -249,11 +347,29 @@ const SPEC = {
     '--preset',
     '--profile',
     '--max-pages',
+    '--fit-template',
+    '--fit-slot',
+    '--validator',
+    '--pdfx',
+    '--bleed',
+    '--icc-profile',
+    '--spot-color',
+    '--einvoice-xml',
+    '--einvoice-conformance',
+    '--facturx-validator',
+    '--pdfx-validator',
     '--receipt',
     '--bundle-out',
     '--watermark',
+    '--case',
+    '--category',
+    '--engine',
+    '--markdown',
+    '--scorecard-dir',
+    '--emit',
+    '--limit',
   ],
-  repeatable: ['--allow-net'],
+  repeatable: ['--allow-net', '--attach', '--spot-color'],
   // (boolean list is below; --toc joins it)
   boolean: [
     '--email',
@@ -274,6 +390,14 @@ const SPEC = {
     '--split',
     '--tagged',
     '--pdfa',
+    '--pdfa4',
+    '--pdfa4f',
+    '--tagged2',
+    '--print',
+    '--crop-marks',
+    '--no-crop-marks',
+    '--einvoice',
+    '--list',
     '-h',
     '--help',
   ],
@@ -387,6 +511,20 @@ function convertOptions() {
     // Flow-only.
     tagged: args.has('--tagged'),
     pdfa: args.has('--pdfa'),
+    pdfa4: args.has('--pdfa4') || args.has('--pdfa4f'),
+    pdfa4Conformance: args.has('--pdfa4f') ? '4f' : undefined,
+    tagged2: args.has('--tagged2'),
+    print: args.has('--print'),
+    pdfx: args.value('--pdfx'),
+    bleed: args.has('--bleed') ? args.value('--bleed') : undefined,
+    cropMarks: args.has('--crop-marks') ? true : args.has('--no-crop-marks') ? false : undefined,
+    spotColors: args.list('--spot-color').length ? args.list('--spot-color') : undefined,
+    einvoice: args.has('--einvoice'),
+    einvoiceXml: undefined,
+    einvoiceConformance: args.value('--einvoice-conformance'),
+    facturxValidatorPath: args.value('--facturx-validator') || undefined,
+    pdfxValidatorPath: args.value('--pdfx-validator') || undefined,
+    validatorPath: args.value('--validator') || undefined,
   };
   // A preset sets documented defaults; explicit flags always win over them.
   // Applied FIRST so later reads of opts read the folded values.
@@ -418,7 +556,60 @@ function convertOptions() {
     if (defaults.pageNumbers && !args.has('--page-numbers')) opts.pageNumbers = true;
     if (defaults.tagged && !args.has('--tagged')) opts.tagged = true;
     if (defaults.pdfa && !args.has('--pdfa')) opts.pdfa = true;
+    if (defaults.pdfa4 && !args.has('--pdfa4') && !args.has('--pdfa4f')) opts.pdfa4 = true;
+    if (defaults.tagged2 && !args.has('--tagged2')) opts.tagged2 = true;
+    if (defaults.print && !args.has('--print')) opts.print = true;
+    if (defaults.pdfx && !args.has('--pdfx')) opts.pdfx = defaults.pdfx;
+    if (defaults.bleed != null && !args.has('--bleed')) opts.bleed = defaults.bleed;
+    if (
+      defaults.cropMarks != null &&
+      !args.has('--crop-marks') &&
+      !args.has('--no-crop-marks')
+    ) {
+      opts.cropMarks = defaults.cropMarks;
+    }
+    if (defaults.einvoice && !args.has('--einvoice') && !args.has('--einvoice-xml')) {
+      opts.einvoice = true;
+    }
     opts.profile = name;
+  }
+  if (args.has('--crop-marks') && args.has('--no-crop-marks')) {
+    usageError('--crop-marks and --no-crop-marks contradict each other');
+  }
+  if (args.has('--icc-profile')) {
+    const p = args.value('--icc-profile');
+    if (!String(p || '').trim()) usageError('--icc-profile expects a file path');
+    if (!fs.existsSync(p) || !fs.statSync(p).isFile()) usageError(`--icc-profile not found: ${p}`);
+    opts.iccProfile = fs.readFileSync(p).toString('base64');
+    opts.iccProfileName = path.basename(p);
+  }
+  if (args.has('--einvoice-xml')) {
+    const p = args.value('--einvoice-xml');
+    if (!String(p || '').trim()) usageError('--einvoice-xml expects a file path');
+    if (!fs.existsSync(p) || !fs.statSync(p).isFile()) usageError(`--einvoice-xml not found: ${p}`);
+    if (fs.statSync(p).size > 16 * 1024 * 1024) {
+      usageError(`--einvoice-xml exceeds ${16 * 1024 * 1024} bytes: ${p}`);
+    }
+    opts.einvoiceXml = fs.readFileSync(p, 'utf8');
+    opts.einvoice = true;
+  }
+  if (
+    args.has('--pdfx') ||
+    args.has('--bleed') ||
+    args.has('--icc-profile') ||
+    args.has('--spot-color') ||
+    args.has('--crop-marks') ||
+    args.has('--no-crop-marks')
+  ) {
+    opts.print = true;
+  }
+  // Validate the print/einvoice contracts early: option errors and conflicting
+  // claims must be usage errors (exit 2) before any browser work.
+  try {
+    normalizePrintOptions(opts);
+    normalizeEinvoiceOptions(opts);
+  } catch (e) {
+    usageError(e && e.message ? e.message : String(e));
   }
   if (args.has('--max-pages')) {
     const n = Number(args.value('--max-pages'));
@@ -429,6 +620,19 @@ function convertOptions() {
       usageError('--max-pages requires verification; remove --no-verify');
     }
     opts.maxPages = n;
+  }
+  if (args.has('--fit-slot') && !args.has('--fit-template')) {
+    usageError('--fit-slot requires --fit-template');
+  }
+  if (args.has('--fit-template')) {
+    if (!args.has('--max-pages')) usageError('--fit-template requires --max-pages');
+    const templatePath = args.value('--fit-template');
+    if (!fs.existsSync(templatePath) || !fs.statSync(templatePath).isFile()) {
+      usageError(`--fit-template not found: ${templatePath}`);
+    }
+    const fit = { alternateTemplate: fs.readFileSync(templatePath, 'utf8') };
+    if (args.has('--fit-slot')) fit.slot = args.value('--fit-slot');
+    opts.fit = fit;
   }
   if (args.has('--layout')) {
     const layout = args.value('--layout').toLowerCase();
@@ -451,6 +655,16 @@ function convertOptions() {
       '--tagged applies to --flow only: deck mode merges one print per section, so the pages cannot share one structure tree (pass --flow, or --layout flow)'
     );
   }
+  if ((opts.print || args.has('--pdfx') || args.has('--bleed') || args.has('--icc-profile') || args.has('--spot-color')) && !opts.flow) {
+    usageError(
+      '--print / PDF/X flags apply to --flow only: the print tail and page boxes land on the finished single print (pass --flow, or --layout flow)'
+    );
+  }
+  if ((opts.einvoice || args.has('--einvoice-xml')) && !opts.flow) {
+    usageError(
+      '--einvoice applies to --flow only: the archival tail and embedded XML land on the finished single print (pass --flow, or --layout flow)'
+    );
+  }
   if (opts.pdfa && !opts.flow) {
     usageError(
       '--pdfa applies to --flow only: the OutputIntent and PDF/A XMP identification land on the finished single print (pass --flow, or --layout flow)'
@@ -460,6 +674,66 @@ function convertOptions() {
     usageError(
       '--pdfa and --tagged cannot combine: one XMP packet cannot carry the attested PDF/A identification and the PDF/UA-1 identifier at the validator build this pipeline is measured against (see SPEC §6); pick one claim'
     );
+  }
+  if (opts.pdfa4 && !opts.flow) {
+    usageError(
+      '--pdfa4 applies to --flow only: the PDF 2.0 structure and standards tail land on the finished single print (pass --flow, or --layout flow)'
+    );
+  }
+  if (opts.tagged2 && !opts.flow) {
+    usageError(
+      '--tagged2 applies to --flow only: the PDF 2.0 structure and standards tail land on the finished single print (pass --flow, or --layout flow)'
+    );
+  }
+  if (opts.pdfa && opts.pdfa4) {
+    usageError('--pdfa and --pdfa4 cannot combine: pick one archival claim (PDF/A-2b or PDF/A-4)');
+  }
+  if (opts.tagged && opts.tagged2) {
+    usageError('--tagged and --tagged2 cannot combine: pick one accessibility claim (PDF/UA-1 or PDF/UA-2)');
+  }
+  if (opts.pdfa4 && opts.tagged) {
+    usageError('--pdfa4 cannot combine with --tagged (PDF/UA-1): use --tagged2 for the PDF 2.0 accessibility claim');
+  }
+  if (opts.pdfa && opts.tagged2) {
+    usageError('--pdfa (PDF/A-2b) cannot combine with --tagged2 (PDF/UA-2): use --pdfa4 with --tagged2');
+  }
+  const attachPaths = args.list('--attach');
+  if (attachPaths.length && !opts.pdfa4 && !opts.tagged2) {
+    usageError('--attach requires --pdfa4 or --tagged2 (or profile archive4 / accessible2)');
+  }
+  if (attachPaths.length) {
+    const MIME_BY_EXT = {
+      '.xml': 'application/xml',
+      '.json': 'application/json',
+      '.pdf': 'application/pdf',
+      '.csv': 'text/csv',
+      '.txt': 'text/plain',
+      '.html': 'text/html',
+      '.htm': 'text/html',
+      '.mml': 'application/mathml+xml',
+    };
+    opts.attachments = attachPaths.map((p) => {
+      if (!fs.existsSync(p) || !fs.statSync(p).isFile()) usageError(`--attach not found: ${p}`);
+      const ext = path.extname(p).toLowerCase();
+      return {
+        name: path.basename(p),
+        data: fs.readFileSync(p).toString('base64'),
+        encoding: 'base64',
+        mimeType: MIME_BY_EXT[ext] || 'application/octet-stream',
+        afRelationship: 'Unspecified',
+      };
+    });
+  }
+  if (opts.pdfa4 || opts.tagged2 || (opts.attachments && opts.attachments.length)) {
+    try {
+      const pdf2 = normalizePdf2Options(opts);
+      opts.pdfa4 = pdf2.pdfa4;
+      opts.pdfa4Conformance = pdf2.pdfa4Conformance;
+      opts.tagged2 = pdf2.tagged2;
+      opts.attachments = pdf2.attachments;
+    } catch (e) {
+      usageError(e && e.message ? e.message : String(e));
+    }
   }
   if (args.has('--fill')) {
     const fill = args.value('--fill').toLowerCase();
@@ -642,6 +916,195 @@ function outFor(plan, input) {
 }
 
 const positionals = args.positionals;
+
+// -------------------------------------------------------------- acid
+if (positionals[0] === 'acid') {
+  const rest = positionals.slice(1);
+  if (rest.length) usageError(`colophon acid takes no positional inputs, got: ${rest.join(' ')}`);
+  const {
+    ACID_CATEGORY_NAMES,
+    ACID_SCHEMA,
+    ACID_CORPUS_VERSION,
+    acidCorpusManifest,
+    buildAcidCorpus,
+    writeAcidCorpus,
+  } = await import('../src/acid-corpus.js');
+  const {
+    ACID_ENGINES,
+    ACID_PROFILES,
+    acidExitCode,
+    formatAcidReport,
+    runAcid,
+    writeAcidScorecard,
+  } = await import('../src/acid.js');
+  const splitList = (value) =>
+    String(value || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+  const allCases = buildAcidCorpus();
+  const caseIds = args.has('--case') ? splitList(args.value('--case')) : undefined;
+  const categories = args.has('--category') ? splitList(args.value('--category')) : undefined;
+  const engines = args.has('--engine') ? splitList(args.value('--engine')) : undefined;
+  const profiles = args.has('--profile') ? splitList(args.value('--profile')) : undefined;
+  if (caseIds) {
+    const known = new Set(allCases.map((c) => c.id));
+    const unknown = caseIds.filter((id) => !known.has(id));
+    if (!caseIds.length || unknown.length) {
+      usageError(`--case must name known acid cases${unknown.length ? ` (unknown: ${unknown.join(', ')})` : ''}; run 'colophon acid --list'`);
+    }
+  }
+  if (categories) {
+    const unknown = categories.filter((c) => !ACID_CATEGORY_NAMES.includes(c));
+    if (!categories.length || unknown.length) {
+      usageError(`--category must be one of ${ACID_CATEGORY_NAMES.join('|')}${unknown.length ? ` (got: ${unknown.join(', ')})` : ''}`);
+    }
+  }
+  if (engines) {
+    const unknown = engines.filter((e) => !ACID_ENGINES.includes(e));
+    if (!engines.length || unknown.length) {
+      usageError(`--engine must be one of ${ACID_ENGINES.join('|')}${unknown.length ? ` (got: ${unknown.join(', ')})` : ''}`);
+    }
+  }
+  if (profiles) {
+    const unknown = profiles.filter((p) => !ACID_PROFILES.includes(p));
+    if (!profiles.length || unknown.length) {
+      usageError(`acid --profile must be one of ${ACID_PROFILES.join('|')}${unknown.length ? ` (got: ${unknown.join(', ')})` : ''}`);
+    }
+  }
+  let limit;
+  if (args.has('--limit')) {
+    limit = Number(args.value('--limit'));
+    if (!Number.isInteger(limit) || limit < 1) {
+      usageError(`--limit expects a positive integer, got: ${args.value('--limit')}`);
+    }
+  }
+
+  const listFlag = args.has('--list');
+  const emitArg = args.value('--emit');
+  if (args.has('--emit')) {
+    if (!String(emitArg || '').trim()) usageError('--emit expects a directory');
+    const target = path.resolve(emitArg);
+    if (fs.existsSync(target) && !fs.statSync(target).isDirectory()) {
+      usageError(`--emit expects a directory, got file: ${emitArg}`);
+    }
+    let emitted;
+    try {
+      emitted = writeAcidCorpus(target);
+    } catch (e) {
+      fail(e && e.message ? e.message : String(e));
+    }
+    if (args.has('--json') && !listFlag) {
+      await writeStdout(JSON.stringify(emitted.manifest, null, 2) + '\n');
+    } else if (!args.has('--quiet')) {
+      console.error(
+        `colophon acid: emitted ${emitted.count} case(s), corpus ${ACID_SCHEMA} ${ACID_CORPUS_VERSION} (hash ${emitted.hash}) to ${target}`
+      );
+    }
+    if (!listFlag) process.exit(0);
+  }
+  if (listFlag) {
+    if (args.has('--json')) {
+      await writeStdout(JSON.stringify(acidCorpusManifest(allCases), null, 2) + '\n');
+    } else {
+      const lines = allCases.map(
+        (c) => `${c.id}\t${c.category}\t${c.engines.join(',')}\t${c.profile}\t${c.hazards.join(',')}${c.planned ? '\tplanned' : ''}`
+      );
+      await writeStdout(lines.join('\n') + '\n');
+    }
+    process.exit(0);
+  }
+
+  const outArg = args.value('--out') ?? args.value('-o');
+  if (outArg === '-') usageError("colophon acid cannot write PDFs to stdout; --out is a directory");
+  let keepDir;
+  if (outArg !== undefined) {
+    keepDir = path.resolve(outArg);
+    if (fs.existsSync(keepDir) && !fs.statSync(keepDir).isDirectory()) {
+      usageError(`--out expects a directory for acid, got file: ${outArg}`);
+    }
+  }
+  let scorecardDir;
+  if (args.has('--scorecard-dir')) {
+    const v = args.value('--scorecard-dir');
+    if (!String(v || '').trim()) usageError('--scorecard-dir expects a directory');
+    scorecardDir = path.resolve(v);
+    if (fs.existsSync(scorecardDir) && !fs.statSync(scorecardDir).isDirectory()) {
+      usageError(`--scorecard-dir expects a directory, got file: ${v}`);
+    }
+  }
+  let markdownFile;
+  if (args.has('--markdown')) {
+    const v = args.value('--markdown');
+    if (!String(v || '').trim()) usageError('--markdown expects a file path');
+    markdownFile = path.resolve(v);
+    if (fs.existsSync(markdownFile) && fs.statSync(markdownFile).isDirectory()) {
+      usageError(`--markdown expects a file path, got directory: ${v}`);
+    }
+  }
+  let validatorPath;
+  if (args.has('--validator')) {
+    const v = args.value('--validator');
+    if (!String(v || '').trim()) usageError('--validator expects a path or command');
+    validatorPath = v;
+  }
+  let facturxValidatorPath;
+  if (args.has('--facturx-validator')) {
+    const v = args.value('--facturx-validator');
+    if (!String(v || '').trim()) usageError('--facturx-validator expects a path or command');
+    facturxValidatorPath = v;
+  }
+  let pdfxValidatorPath;
+  if (args.has('--pdfx-validator')) {
+    const v = args.value('--pdfx-validator');
+    if (!String(v || '').trim()) usageError('--pdfx-validator expects a path or command');
+    pdfxValidatorPath = v;
+  }
+
+  let report;
+  try {
+    report = await runAcid({
+      caseIds,
+      categories,
+      engines,
+      profiles,
+      limit,
+      validatorPath,
+      facturxValidatorPath,
+      pdfxValidatorPath,
+      keepDir,
+      onProgress: args.has('--quiet')
+        ? undefined
+        : (p) => {
+            const mark = p.status === 'pass' ? 'pass' : p.status === 'fail' ? 'FAIL' : 'skip';
+            const gap = p.knownGap ? ' (known gap)' : '';
+            const why = p.reason ? ` — ${p.reason}` : '';
+            process.stderr.write(
+              `colophon acid: [${p.index}/${p.total}] ${p.caseId} (${p.engine}/${p.profile}) ${mark}${gap}${why}\n`
+            );
+          },
+    });
+  } catch (e) {
+    fail(e && e.message ? e.message : String(e));
+  }
+  let written = null;
+  if (scorecardDir || markdownFile) {
+    try {
+      written = writeAcidScorecard(report, { dir: scorecardDir, markdown: markdownFile });
+    } catch (e) {
+      fail(e && e.message ? e.message : String(e));
+    }
+  }
+  if (args.has('--json')) {
+    await writeStdout(JSON.stringify(report, null, 2) + '\n');
+  } else {
+    console.error(formatAcidReport(report));
+    if (written && written.files.length) {
+      console.error(`colophon acid: wrote ${written.files.join(', ')}`);
+    }
+  }
+  process.exit(acidExitCode(report, { strict: args.has('--strict') }));
+}
 
 // ---------------------------------------------------------------- doctor
 if (positionals[0] === 'doctor') {
@@ -866,18 +1329,33 @@ if (positionals[0] === 'preview') {
   }
   const opts = convertOptions();
   delete opts.onProgress;
+  const traceArg = args.value('--trace');
+  let tracePath = null;
+  if (traceArg != null) {
+    tracePath = path.resolve(traceArg);
+    if (fs.existsSync(tracePath) && fs.statSync(tracePath).isDirectory()) {
+      usageError(`--trace expects a file path, got directory: ${traceArg}`);
+    }
+  }
   let server;
   try {
     server = await createPreviewServer({
       ...opts,
       input: inputs[0],
       port,
+      ...(tracePath ? { tracePath } : {}),
     });
   } catch (e) {
     fail(e && e.message ? e.message : String(e));
   }
   const report = server.report();
   if (report) console.error(`colophon preview: ${report.pages.length} page(s). ${report.qualityLine}`);
+  if (tracePath) {
+    const traceErr = server.traceError ? server.traceError() : null;
+    if (traceErr) console.error(`colophon preview: trace not written: ${traceErr}`);
+    else if (report) console.error(`colophon preview: trace ${tracePath}`);
+    else console.error('colophon preview: trace not written: initial measurement failed');
+  }
   console.error(`colophon preview: ${server.url}  (Ctrl-C to stop)`);
   const stop = async () => {
     await server.close();
@@ -1083,10 +1561,25 @@ if (resolved.inputs.length === 1) {
       v.overflowPx > 0 ? `content ${v.overflowPx}px wider than the column` : null,
       v.probeOk === false ? 'probe text not found on the last page' : null,
       v.pageBudget && v.pageBudget.ok === false
-        ? `page budget exceeded: ${v.pageBudget.pages} page(s), ${v.pageBudget.max} allowed`
+        ? `page budget exceeded: ${v.pageBudget.pages} page(s), ${v.pageBudget.max} allowed` +
+          (result.fitPlan && result.fitPlan.chosen
+            ? ` (fit plan: strategy ${result.fitPlan.chosen.strategy}, scale ${result.fitPlan.chosen.scale})`
+            : '')
+        : null,
+      result.standardsValidation && result.standardsValidation.ok === false
+        ? `standards validation failed: ${result.standardsValidation.error || 'see receipt'}`
         : null,
     ].filter(Boolean);
     console.error(`colophon: ${result.master}: verification failed${why.length ? ' — ' + why.join('; ') : ''}`);
+    for (const reason of (result.fitPlan && result.fitPlan.overflow) || []) {
+      console.error(`colophon:   overflow: ${reason.sectionId || 'section'} — ${reason.detail}`);
+    }
+    for (const finding of ((result.standardsValidation && result.standardsValidation.findings) || []).slice(0, 10)) {
+      console.error(
+        `colophon:   finding: ${finding.claim || 'standard'} clause ${finding.clause || '?'} test ${finding.testNumber || '?'}` +
+          (finding.description ? ` — ${finding.description}` : '')
+      );
+    }
   }
   for (const o of result.verification?.outputs || []) {
     if (o.probeOk === false || !o.pagesOk) ok = false;

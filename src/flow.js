@@ -9,8 +9,10 @@
  *
  * Flow mode prints ONE document containing the whole body with print CSS
  * injected for breaks, and Chromium paginates it. It flows instead of
- * shrinking, so `scaleApplied` is 1 by construction — and the page count is
- * whatever the content needs, not whatever the section count demands.
+ * shrinking, so `scaleApplied` is 1 by construction except for the explicit,
+ * bounded candidates (`--fill tight` and a page-budget fit plan) — and the
+ * page count is whatever the content needs, not whatever the section count
+ * demands.
  *
  * Two consequences the pipeline must respect:
  *
@@ -31,6 +33,7 @@ import { createRequire } from 'node:module';
 import { armRequestPolicy } from './security.js';
 import { probeRegex } from './verify.js';
 import { clampViewportSizedBlocksInPage } from './template.js';
+import { FIT_FLOOR } from './fit.js';
 
 // Fonts settle deterministically: a stylesheet `@import` applies after the
 // load event and its font binaries only START loading the next frame, so a
@@ -142,8 +145,9 @@ export function buildFlowDocument(templateHtml, bodyHtml, opts = {}) {
  * @param {object} geo resolveGeometry() output
  * @param {object} [opts] { offline, allowNet, waitFor, waitTimeout, onProgress,
  *   capture, replay, scale }
- *   `scale` is 1 in every mode except opt-in `--fill tight`, where a bounded
- *   0.98/0.97 candidate may win (plan section 3.4; floor 0.97 by construction)
+ *   `scale` is 1 in every mode except opt-in `--fill tight` (0.98/0.97) and a
+ *   page-budget fit plan, which uses the readable ladder down to FIT_FLOOR
+ *   (0.9); below the floor is refused here too
  * @returns {Promise<{overflowPx: number, widthPx: number}>} DOM overflow, in px
  */
 export async function printFlow(browser, docHtml, outPath, geo, opts = {}) {
@@ -205,9 +209,9 @@ export async function printFlow(browser, docHtml, outPath, geo, opts = {}) {
       },
       displayHeaderFooter: false,
       // 1 means "flow, never shrink": anything else would silently undo the
-      // point of this mode. `--fill tight` is the opt-in exception, and it is
-      // a bounded, reported candidate — never a silent open loop.
-      scale: opts.scale && opts.scale >= 0.97 ? opts.scale : 1,
+      // point of this mode. `--fill tight` and a page-budget fit plan are the
+      // opt-in exceptions, bounded at FIT_FLOOR (0.9) — never an open loop.
+      scale: opts.scale && opts.scale >= FIT_FLOOR && opts.scale <= 1 ? opts.scale : 1,
       // `tagged` is opt-in AND flow-only (see pipeline.js): with one print
       // per document the engine's own structure tree survives whole, which
       // is the only shape a merged document cannot have.
@@ -558,7 +562,7 @@ export function verifyFlow(analysis, opts = {}) {
     blankPages,
     clippedPages,
     overflowPx,
-    scaleApplied: opts.scale && opts.scale >= 0.97 ? opts.scale : 1,
+    scaleApplied: opts.scale && opts.scale >= FIT_FLOOR && opts.scale <= 1 ? opts.scale : 1,
     fillPolicy: opts.fillPolicy ?? null,
     strandedHeadingPages: opts.strandedHeadingPages || [],
     // Not measurable from a flowing print: Chromium never tells us which  page

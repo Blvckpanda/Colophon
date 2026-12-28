@@ -90,26 +90,66 @@ await writeProofSheet(result, { input: 'statement.html' }, 'dist/statement-proof
 | Section/sheet layout with closed-loop shrink-to-fit, prelude cover, footer merge, background fidelity | Default / `--layout deck` |
 | Flow layout, auto chooser, fill policies, page numbers, running footer, TOC, outline mapping | `--flow`, `--layout auto`, `--fill`, `--toc`, `--page-footer`, `--outline` |
 | Presets: `deck`, `report`, `book`, `invoice`, `contract` | `--preset` |
-| Contract profiles: `web`, `document`, `accessible`, `archive` | `--profile` |
-| Page-budget assertion (fail when over N pages) | `--max-pages` |
+| Contract profiles: `web`, `document`, `accessible`, `archive`, `archive4`, `accessible2`, `print`, `einvoice` | `--profile` |
+| PDF 2.0 standards pack: PDF/A-4 / PDF/A-4f and PDF/UA-2 profiles with validator-backed fail-closed gates; validator version and exact findings recorded in the receipt | `--profile archive4`, `--profile accessible2`, `--pdfa4`, `--pdfa4f`, `--tagged2`, `--attach`, `--validator` |
+| Print PDF/X-4/X-6 profile: `GTS_PDFX` output intent with ICC validation, bleed/trim/crop boxes, DeviceCMYK crop marks, spot-color Separation rewrite, built-in preflight with recorded warnings, optional external PDF/X validator | `--profile print`, `--print`, `--pdfx`, `--bleed`, `--crop-marks`, `--icc-profile`, `--spot-color`, `--pdfx-validator` |
+| E-invoice Factur-X/ZUGFeRD profile: embedded CII XML (`/AFRelationship /Alternative`) on the PDF/A-3b archival path with Factur-X extension-schema XMP and fail-closed veraPDF `3b` + Mustangproject gates | `--profile einvoice`, `--einvoice-xml`, `--einvoice-conformance`, `--facturx-validator` |
+| Page-budget fitting: bounded shrink ladder (floor 90%), reflow to flow, optional alternate template/slot; result/receipt/proof record the chosen strategy and scale | `--max-pages`, `--fit-template`, `--fit-slot` |
 | Deterministic render receipt + separate proof sheet | `--receipt`, `--proof` |
 | Capture bundle + deterministic offline replay (snapshot, assets, options, engine pins, tamper check) | `colophon bundle`, `colophon replay`, `bundle()`, `replay()` |
 | Tagged output (PDF/UA-1-shaped, flow-only) and PDF/A-2b-shaped output (flow-only) | `--tagged`, `--pdfa` (one claim per artifact) |
 | Lint + source accessibility audit; byte audit; pixel-golden regression | `colophon lint`, `lint --a11y`, `colophon bytes`, `colophon test` |
-| Live sheet preview and local UI | `colophon preview`, `colophon-ui` |
+| Live page-layout inspector + sheet preview and local UI | `colophon preview`, `colophon-ui` |
 | Finishing: deterministic minify, watermark, split | `--minify`, `--watermark`, `--split` |
 | Email-optimized variant | `--email` |
 | Batch: files, URLs, stdin, globs, stdout through one warm browser | multiple inputs / `-o` |
 | HTTP service with per-tenant keys, queue, TTL, optional durable state, Dockerfile | `colophon serve` |
 | 52-document corpus benchmark | `npm run corpus` |
+| Paged Media Acid Test: public versioned 30-case corpus + per-engine/profile scorecards with pinned environment and honest pass/fail/skip reasons | `colophon acid`, `--scorecard-dir`, `--emit` |
 
 Standards claims are deliberately scoped. Tagged output is measured with
 veraPDF PDF/UA-1 at **105/106 rules, 809/811 checks** (one engine-owned rule
 fails); PDF/A-2b is **fully compliant** on artifacts tried. No external
-validator runs inside conversion, and `--tagged` + `--pdfa` cannot combine at
-the pinned validator model. PDF/UA-2, PDF/A-4, PDF/X, Factur-X, and validator-
-gated profiles are on the [roadmap](docs/ROADMAP.md). Read
-[STANDARDS.md](docs/STANDARDS.md) before making a compliance claim.
+validator runs inside conversion for the PDF 1.7 profiles, and `--tagged` +
+`--pdfa` cannot combine at the pinned validator model.
+
+The **PDF 2.0 pack** (`--profile archive4` / `--profile accessible2`, or the
+explicit `--pdfa4` / `--tagged2` flags) is different: it writes a PDF 2.0
+header and the PDF/A-4/4f or PDF/UA-2 tail, then runs **veraPDF** (flavour
+`4`, `4f`, or `ua2`) as a fail-closed gate and records the validator version
+and exact findings in the receipt. `archive4` + `tagged2` is the allowed
+combined claim, and passes only when both validator runs pass. Install a
+veraPDF CLI and point `COLOPHON_VERAPDF` / `--validator` at it; conversion
+fails verification if the validator is missing or non-compliant. The **print**
+profile produces PDF/X-4 (or `X-6` with `--pdfx`) output with its built-in
+structural preflight (warnings like uncovered DeviceRGB content, transparency
+or unused spot colors are recorded in the receipt), and an optional external
+PDF/X validator can be wired through `--pdfx-validator` /
+`COLOPHON_PDFX_VALIDATOR`. The **einvoice** profile embeds a CII
+`CrossIndustryInvoice` XML as `factur-x.xml` on the PDF/A-3b archival path and
+is gated fail-closed by both veraPDF flavour `3b` and Mustangproject
+(`--facturx-validator` / `COLOPHON_MUSTANG`). PDF/A-4e remains on the
+[roadmap](docs/ROADMAP.md). Read [STANDARDS.md](docs/STANDARDS.md) before
+making a compliance claim.
+
+## Paged Media Acid Test
+
+```bash
+colophon acid --scorecard-dir acid-scorecard
+colophon acid --list
+colophon acid --emit dist/acid-corpus
+```
+
+`colophon acid` runs a public, versioned 30-case corpus covering modern CSS,
+paged media, international text, standards, security, and scale. It publishes
+per-engine (`section`, `flow`) and per-profile (`web` through `einvoice`)
+scorecards carrying a pinned environment and exact pass/fail/skip reasons.
+Documented Chromium/Colophon gaps (shadow DOM, canvas, source `@page` margin
+boxes/named pages, footnotes, cross-references) are reported as known-gap
+failures, not hidden; validator-gated cases (`archive4`, `accessible2`,
+`einvoice`) skip with a reason when veraPDF / Mustangproject are unavailable.
+CI emits the corpus, runs the suite, appends the Markdown scorecard to the job
+summary, and uploads the scorecard artifact. See [ACID.md](docs/ACID.md).
 
 ## Two layout engines
 
@@ -125,6 +165,22 @@ keep-together as unmeasured because Chromium does not expose the mapping.
 
 `--layout auto` measures first and picks one, recording its arithmetic.
 
+## Page inspector and trace
+
+```bash
+colophon preview report.html --trace report.trace.json
+```
+
+`colophon preview` and the local UI (`colophon-ui`) include a page-layout
+inspector built from the same clean-template measurement pass as printing: page
+and margin boxes, break decisions, source-to-page mapping, overflow and
+clipping overlays, a predicted tag/reading-order view, and `lint` findings
+linked to the DOM nodes that cause them. The preview page overlays them on the
+sheets and offers an "Export trace" link; the local UI opens the same model in
+its Page inspector tab. A trace (`schema: colophon-layout-trace`) can be written
+with `--trace <file>`, downloaded from `/trace`, or built with
+`buildLayoutTrace()`. It is a diagnostic artifact, not a render receipt.
+
 ## Receipts and proof sheets
 
 ```bash
@@ -132,6 +188,13 @@ colophon statement.html --profile document --max-pages 2 \
   --receipt out/statement.receipt.json --proof
 ```
 
+- **Page budget fitting.** With `--max-pages N` / `maxPages`, Colophon first
+  renders normally, then runs an explicit bounded plan if the result is over
+  budget: a readable shrink ladder down to 0.9, reflow into flow layout, and an
+  optional alternate template with a slot (`fit.alternateTemplate` /
+  `--fit-template`). The chosen strategy and scale, attempts, and per-section
+  overflow reasons are recorded in `result.fitPlan`, the receipt, and the proof
+  sheet. If nothing fits within the floor, verification still fails honestly.
 - The **receipt** is deterministic JSON: schema version, product/engine
   identity, input content hash, output SHA-256/bytes/pages, profile, layout,
   checks, warnings, quality, and fixed-epoch timestamp. It is written even when
@@ -171,6 +234,7 @@ The full map is [docs/README.md](docs/README.md). Common entry points:
 - [BUNDLE.md](docs/BUNDLE.md) — capture bundle format, replay, guarantees and limits
 - [CONCEPTS.md](docs/CONCEPTS.md) / [ARCHITECTURE.md](docs/ARCHITECTURE.md) — how it works
 - [STANDARDS.md](docs/STANDARDS.md) / [ACCESSIBILITY.md](docs/ACCESSIBILITY.md) — measured claims and limits
+- [ACID.md](docs/ACID.md) — Paged Media Acid Test corpus, scorecards, and known gaps
 - [SECURITY.md](docs/SECURITY.md) — threat model and controls
 - [COMPETITORS.md](docs/COMPETITORS.md) — sourced competitor landscape and where we stand
 - [PROGRESS.md](docs/PROGRESS.md) — live status tracker, release readiness, blockers
@@ -193,6 +257,7 @@ npx playwright install chromium
 npm test
 npm run docs:check
 npm run smoke
+npm run acid -- --scorecard-dir acid-scorecard
 ```
 
 No build step; ESM JavaScript plus hand-written `types/index.d.ts`. See

@@ -27,6 +27,13 @@ import { withPrelude } from './detect.js';
 import { mergeFooter } from './email.js';
 import { judgePage, summarizeQuality, formatQualityLine } from './metrics.js';
 import { lintDocument, summarizeLint } from './lint.js';
+import {
+  buildInspectorReport,
+  buildLayoutTrace,
+  formatLayoutTrace,
+  writeLayoutTrace,
+  traceFileName,
+} from './inspector.js';
 
 /** Default preview port (overridable with --port; 0 picks a free one). */
 export const PREVIEW_DEFAULT_PORT = 4319;
@@ -77,6 +84,7 @@ export async function buildPreviewReport(options) {
     const limited = rest.teaser ? sections.slice(0, rest.teaser) : sections;
     const measured = await measureSections(browser, shell.templateHtml, limited, geo, {
       shotDir,
+      collectInspector: true,
       offline: rest.offline,
       allowNet: rest.allowNet,
     });
@@ -110,8 +118,24 @@ export async function buildPreviewReport(options) {
       audit,
       targetFill: rest.targetFill,
     });
+    const inspector = buildInspectorReport({
+      input,
+      layout: 'section',
+      geometry: geo,
+      pages,
+      snapshots: measured.map((p, i) => (p.inspector ? {
+        ...p.inspector,
+        sectionId: pages[i]?.sectionId ?? null,
+        title: measured[i]?.title ?? null,
+        vhClamped: p.vhClamped ?? 0,
+      } : null)),
+      findings: lint.findings,
+      quality,
+      qualityLine: formatQualityLine(quality),
+    });
     return {
       input,
+      layout: 'section',
       strategy: shell.detection.strategy,
       confidence: shell.detection.confidence,
       background: shell.background,
@@ -121,8 +145,9 @@ export async function buildPreviewReport(options) {
       quality,
       qualityLine: formatQualityLine(quality),
       pages,
-      findings: lint.findings,
+      findings: inspector.findings,
       summary: summarizeLint([lint]),
+      inspector,
       generatedAt: new Date().toISOString(),
     };
   } finally {
@@ -148,32 +173,66 @@ export function previewPage(opts = {}) {
   @media (prefers-color-scheme: dark) { :root { --ink: #eee; --paper: #1b1b1f; } }
   * { box-sizing: border-box; }
   body { margin: 0; font: 13px/1.5 system-ui, sans-serif; color: var(--ink); display: flex; }
-  #side { width: 320px; height: 100vh; overflow-y: auto; padding: 16px; border-right: 1px solid var(--line); position: sticky; top: 0; }
+  #side { width: 360px; height: 100vh; overflow-y: auto; padding: 16px; border-right: 1px solid var(--line); position: sticky; top: 0; }
   #stage { flex: 1; padding: 24px; display: flex; flex-direction: column; align-items: center; gap: 24px; background: #6661; }
   h1 { font-size: 15px; margin: 0 0 4px; }
+  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: #888; margin: 18px 0 6px; }
   .path { font-family: ui-monospace, monospace; font-size: 11px; word-break: break-all; color: #888; margin-bottom: 12px; }
   .slot { position: relative; flex: none; }
-  .sheet { position: absolute; top: 0; left: 0; transform-origin: top left; background: var(--paper); box-shadow: 0 2px 12px #0003; }
-  .sheet img { display: block; position: absolute; left: 50%; transform-origin: top center; }
+  .sheet { position: absolute; top: 0; left: 0; transform-origin: top left; background: var(--paper); box-shadow: 0 2px 12px #0003; overflow: hidden; }
+  .sheet img { display: block; position: absolute; }
+  .sheet-placeholder { position: absolute; border: 1px dashed #8886; display: flex; align-items: center; justify-content: center; color: #888; font-size: 12px; }
   .sheet .usable { position: absolute; border: 1px dashed #dc2626aa; pointer-events: none; }
+  .sheet .page-box { position: absolute; border: 1px solid #2563eb88; pointer-events: none; }
+  .sheet .margin-box { position: absolute; background: #f59e0b18; border: 1px dashed #d9770677; pointer-events: none; }
   .sheet .break { position: absolute; left: 0; right: 0; border-top: 2px solid #dc2626; pointer-events: none; }
-  .sheet .tag { position: absolute; right: 6px; font: 11px/1.4 ui-monospace, monospace; background: #000000cc; color: #fff; padding: 2px 6px; border-radius: 3px; }
+  .sheet .break-note { position: absolute; left: 6px; font: 10px/1.35 ui-monospace, monospace; color: #991b1b; background: #ffffffd9; padding: 1px 4px; border-radius: 2px; max-width: 78%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; pointer-events: none; }
+  .sheet .tag { position: absolute; right: 6px; font: 11px/1.4 ui-monospace, monospace; background: #000000cc; color: #fff; padding: 2px 6px; border-radius: 3px; pointer-events: none; }
   .sheet .no { top: 6px; left: 6px; }
   .sheet .fill { top: 6px; right: 6px; }
   .sheet .stranded { bottom: 6px; left: 6px; background: #b45309ee; }
   .sheet .off { display: none; }
-  .finding { border-left: 3px solid #888; padding: 2px 0 2px 8px; margin: 8px 0; font-size: 12px; }
+  .sheet .overlay { position: absolute; pointer-events: auto; cursor: pointer; display: none; }
+  .sheet .overlay.overflow { border: 2px solid #d97706; background: #d9770622; }
+  .sheet .overlay.clipping { border: 2px dashed #dc2626; background: #dc262622; }
+  .sheet .elbox { position: absolute; border: 1px solid #0ea5e966; background: #0ea5e911; pointer-events: auto; cursor: pointer; display: none; }
+  .sheet .elbox.selected { display: block; border-color: #2563eb; background: #2563eb33; box-shadow: 0 0 0 2px #2563eb55; }
+  .sheet .order-badge { position: absolute; font: 9px/1 ui-monospace, monospace; background: #1d4ed8dd; color: #fff; padding: 1px 3px; border-radius: 2px; pointer-events: auto; cursor: pointer; display: none; }
+  .sheet .order-badge.selected { display: block; background: #111; }
+  .sheet .finding-mark { position: absolute; border: 2px solid #dc2626; background: #dc262622; pointer-events: none; display: none; }
+  .sheet .finding-mark.show { display: block; }
+  .sheet .page-box, .sheet .margin-box { display: none; }
+  body.layer-boxes .sheet .page-box, body.layer-boxes .sheet .margin-box { display: block; }
+  body.layer-elements .sheet .elbox { display: block; }
+  body.layer-overflow .sheet .overlay { display: block; }
+  body.layer-order .sheet .order-badge { display: block; }
+  body.no-overlay .sheet .usable, body.no-overlay .sheet .break, body.no-overlay .sheet .break-note,
+  body.no-overlay .sheet .page-box, body.no-overlay .sheet .margin-box, body.no-overlay .sheet .elbox,
+  body.no-overlay .sheet .overlay, body.no-overlay .sheet .order-badge, body.no-overlay .sheet .finding-mark { display: none; }
+  .finding { border-left: 3px solid #888; padding: 2px 0 2px 8px; margin: 8px 0; font-size: 12px; cursor: pointer; }
+  .finding.active { outline: 1px solid #2563eb88; background: #2563eb14; }
   .finding.error { border-color: #dc2626; }
   .finding.warning { border-color: #d97706; }
   .finding.note { border-color: #2563eb; }
   .finding code { font-size: 11px; color: #888; }
+  .finding .node-link { color: #2563eb; font-family: ui-monospace, monospace; font-size: 10px; margin-top: 2px; word-break: break-all; }
   dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; margin: 12px 0; font-size: 12px; }
   dt { color: #888; }
   dd { margin: 0; }
-  button { font: inherit; padding: 6px 10px; cursor: pointer; }
+  button, a.button { font: inherit; padding: 6px 10px; cursor: pointer; border: 1px solid #8886; background: #8881; color: inherit; border-radius: 4px; text-decoration: none; display: inline-block; }
+  .inspector-controls { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; font-size: 12px; }
+  .inspector-controls strong { display: block; margin-bottom: 4px; }
+  .inspector-controls label { display: block; cursor: pointer; }
+  .node-info { margin-top: 10px; padding: 8px; border: 1px solid var(--line); border-radius: 4px; font-family: ui-monospace, monospace; font-size: 11px; white-space: pre-wrap; word-break: break-word; min-height: 42px; }
+  .list { max-height: 260px; overflow-y: auto; border: 1px solid var(--line); border-radius: 4px; font-size: 11px; }
+  .list-row { padding: 4px 6px; border-bottom: 1px solid var(--line); cursor: pointer; display: flex; gap: 6px; align-items: baseline; }
+  .list-row:hover { background: #8881; }
+  .row-badge { font-family: ui-monospace, monospace; color: #1d4ed8; min-width: 18px; }
+  .row-tag { font-family: ui-monospace, monospace; }
+  .row-meta { color: #888; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .muted { color: #888; font-size: 12px; }
   /* A narrow window (a side panel, a half-screen terminal) gets the findings
-     above the sheets instead of a 320px strip of unreadable text. */
+     above the sheets instead of a 360px strip of unreadable text. */
   @media (max-width: 900px) {
     body { flex-direction: column; }
     #side { width: 100%; height: auto; position: static; border-right: 0; border-bottom: 1px solid var(--line); }
@@ -186,81 +245,329 @@ export function previewPage(opts = {}) {
   <h1>colophon preview</h1>
   <div class="path" id="input"></div>
   <div id="summary" class="muted">measuring…</div>
-  <div style="display:flex;gap:8px;margin:10px 0">
+  <div style="display:flex;gap:8px;margin:10px 0;flex-wrap:wrap">
     <button id="refresh">Re-measure</button>
     <button id="toggle">Overlay on/off</button>
+    <a id="traceLink" class="button" href="/trace" download>Export trace</a>
   </div>
+  <div class="inspector-controls" id="controls">
+    <strong>Page inspector</strong>
+    <label><input type="checkbox" class="insp-toggle" data-layer="boxes" checked> Page &amp; margin boxes</label>
+    <label><input type="checkbox" class="insp-toggle" data-layer="elements"> Source boxes</label>
+    <label><input type="checkbox" class="insp-toggle" data-layer="overflow" checked> Overflow &amp; clipping</label>
+    <label><input type="checkbox" class="insp-toggle" data-layer="order"> Tags &amp; reading order</label>
+  </div>
+  <div id="nodeInfo" class="node-info muted">Select a box, a reading-order row, or a finding to link it to its DOM node.</div>
   <dl id="facts"></dl>
+  <h2>Findings</h2>
   <div id="findings"></div>
+  <h2>Tags &amp; reading order</h2>
+  <div id="readingOrder" class="list"></div>
+  <h2>Source → page</h2>
+  <div id="sourceMap" class="list"></div>
+  <h2>Break decisions</h2>
+  <div id="breaks" class="list"></div>
 </div>
 <div id="stage"></div>
 <script>
   const el = (id) => document.getElementById(id);
   let overlay = true;
   let lastReport = null;
-  const px = (n) => Math.round(n) + 'px';
-  const pct = (n) => Math.round(n * 100) + '%';
-
-  function sheetFor(page, report) {
-    const { sheet, geometry } = report;
+  const px = (n) => Math.round(Number(n) || 0) + 'px';
+  const pct = (n) => Math.round((Number(n) || 0) * 100) + '%';
+  const styleBox = (node, box) => {
+    if (!box) return;
+    node.style.left = px(box.x);
+    node.style.top = px(box.y);
+    node.style.width = px(box.w);
+    node.style.height = px(box.h);
+  };
+  const pageModel = (num) => {
+    if (!lastReport || !lastReport.inspector) return null;
+    for (const pg of lastReport.inspector.pages) if (pg.index === num) return pg;
+    return null;
+  };
+  const elementBy = (page, selector) => {
+    const pg = pageModel(page);
+    if (!pg) return null;
+    for (const entry of pg.elements || []) if (entry.selector === selector) return entry;
+    return null;
+  };
+  const scrollPage = (num) => {
+    const sheet = el('page-' + num);
+    if (sheet && sheet.scrollIntoView) sheet.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' });
+  };
+  const describeNode = (entry) => {
+    if (!entry) return 'No element data for this selection.';
+    const flags = entry.flags || {};
+    const bits = ['page ' + entry.page, entry.tag];
+    if (entry.pdfTag) bits.push('predicted tag ' + entry.pdfTag);
+    if (entry.order != null) bits.push('reading order ' + entry.order);
+    if (flags.overflowX || flags.overflowY) bits.push('overflow ' + Math.round((flags.amountX || 0) + (flags.amountY || 0)) + 'px');
+    if (flags.clipX || flags.clipY || flags.sheetClipX || flags.sheetClipY) bits.push('clipping risk');
+    if (flags.fixed) bits.push('position:fixed');
+    if (entry.image && entry.image.broken) bits.push('image failed');
+    return bits.join(' · ') + ' — ' + entry.selector + (entry.text ? ' — "' + entry.text + '"' : '');
+  };
+  function clearSelection() {
+    for (const n of document.querySelectorAll('.elbox.selected, .order-badge.selected, .overlay.selected')) n.classList.remove('selected');
+    el('nodeInfo').textContent = 'Select a box, a reading-order row, or a finding to link it to its DOM node.';
+  }
+  function selectNode(page, selector) {
+    for (const n of document.querySelectorAll('.elbox.selected, .order-badge.selected, .overlay.selected')) n.classList.remove('selected');
+    const entry = elementBy(page, selector);
+    for (const n of document.querySelectorAll('.elbox')) {
+      if (Number(n.dataset.page) === Number(page) && n.dataset.selector === selector) n.classList.add('selected');
+    }
+    for (const n of document.querySelectorAll('.order-badge')) {
+      if (Number(n.dataset.page) === Number(page) && n.dataset.selector === selector) n.classList.add('selected');
+    }
+    el('nodeInfo').textContent = describeNode(entry);
+    scrollPage(page);
+  }
+  function sheetFor(pg, report) {
+    const boxes = pg.boxes || (report.inspector && report.inspector.boxes);
+    const sheet = report.sheet;
     const wrap = document.createElement('div');
     wrap.className = 'sheet';
+    wrap.id = 'page-' + pg.index;
+    wrap.dataset.page = String(pg.index);
     wrap.style.width = px(sheet.w);
     wrap.style.height = px(sheet.h);
     wrap.style.background = report.background || 'var(--paper)';
-    const ml = geometry.margins.left * 96;
-    const mt = geometry.margins.top * 96;
-    const usableW = (geometry.W_IN - geometry.margins.left - geometry.margins.right) * 96;
-    const usableH = (geometry.H_IN - geometry.margins.top - geometry.margins.bottom) * 96;
-
-    if (page.shot) {
+    const content = boxes.content;
+    const mainW = (pg.snapshot && pg.snapshot.rootWidth) || report.contentMaxWidth || content.w;
+    const scale = Number(pg.scaleApplied) > 0 ? Number(pg.scaleApplied) : 1;
+    const originX = content.x + (content.w - mainW * scale) / 2;
+    const originY = content.y;
+    if (pg.shot) {
       const img = document.createElement('img');
-      img.src = '/sheets/' + page.shot;
+      img.src = '/sheets/' + pg.shot;
       img.loading = 'lazy';
-      // The printer scales the whole section to fit; show the page the way it
-      // will land, anchored at the top of the text area.
-      img.style.top = px(mt);
-      img.style.width = px(report.contentMaxWidth * page.scaleApplied);
-      img.style.transform = 'translateX(-50%)';
+      img.style.left = px(originX);
+      img.style.top = px(originY);
+      img.style.width = px(mainW * scale);
+      img.style.transform = 'none';
       wrap.appendChild(img);
+    } else {
+      const ph = document.createElement('div');
+      ph.className = 'sheet-placeholder';
+      styleBox(ph, content);
+      ph.textContent = 'sheet ' + pg.index + ' · no raster preview';
+      wrap.appendChild(ph);
     }
-
+    const pageBox = document.createElement('div');
+    pageBox.className = 'page-box';
+    styleBox(pageBox, boxes.page);
+    wrap.appendChild(pageBox);
+    for (const key of ['top', 'right', 'bottom', 'left']) {
+      const mb = boxes.marginBoxes && boxes.marginBoxes[key];
+      if (!mb) continue;
+      const node = document.createElement('div');
+      node.className = 'margin-box ' + key;
+      styleBox(node, mb);
+      wrap.appendChild(node);
+    }
     const usable = document.createElement('div');
     usable.className = 'usable';
-    usable.style.left = px(ml);
-    usable.style.top = px(mt);
-    usable.style.width = px(usableW);
-    usable.style.height = px(usableH);
+    styleBox(usable, content);
     wrap.appendChild(usable);
-
-    // Where the content stops: the fill line, so the blank tail is visible.
+    const endY = content.y + Math.min(content.h, Number(pg.contentHeightPx) || 0);
     const end = document.createElement('div');
     end.className = 'break';
-    // The image is shown at contentMaxWidth * scaleApplied, and its own pixels
-    // are heightPx tall, so its rendered height IS the measured content height.
-    // The line therefore lands where the content will stop on the sheet.
-    end.style.top = px(mt + Math.min(usableH, page.contentHeightPx));
+    end.style.top = px(endY);
     wrap.appendChild(end);
-
+    const endNote = document.createElement('span');
+    endNote.className = 'break-note';
+    endNote.style.top = px(endY + 2);
+    let endReason = 'content ends here';
+    for (const b of pg.breaks || []) if (b.type === 'content-end' || b.type === 'page-end' || b.type === 'document-end') endReason = b.reason || endReason;
+    endNote.textContent = endReason;
+    wrap.appendChild(endNote);
     const no = document.createElement('span');
     no.className = 'tag no';
-    no.textContent = 'page ' + page.index + ' · ' + (page.sectionId || 'section');
+    no.textContent = 'page ' + pg.index + ' · ' + (pg.sectionId || 'section');
     const fill = document.createElement('span');
     fill.className = 'tag fill';
-    fill.textContent = 'fill ' + pct(page.fillRatio) + ' · scale ' + pct(page.scaleApplied);
+    fill.textContent = 'fill ' + (pg.fillRatio == null ? '-' : pct(pg.fillRatio)) + ' · scale ' + pct(pg.scaleApplied);
     wrap.append(no, fill);
-    if (page.strandedHeading) {
+    if (pg.strandedHeading) {
       const s = document.createElement('span');
       s.className = 'tag stranded';
       s.textContent = 'ends on a heading';
       wrap.appendChild(s);
     }
+    for (const ov of (pg.overlays && pg.overlays.overflow) || []) {
+      const node = document.createElement('div');
+      node.className = 'overlay overflow';
+      node.dataset.page = String(pg.index);
+      node.dataset.selector = ov.selector || '';
+      styleBox(node, ov.sheetBox);
+      node.title = 'overflow (' + (ov.kinds || []).join(', ') + ') · ' + (ov.selector || '') + (ov.text ? ' · ' + ov.text : '');
+      node.onclick = (ev) => { ev.stopPropagation(); selectNode(pg.index, ov.selector); };
+      wrap.appendChild(node);
+    }
+    for (const cl of (pg.overlays && pg.overlays.clipping) || []) {
+      const node = document.createElement('div');
+      node.className = 'overlay clipping';
+      node.dataset.page = String(pg.index);
+      node.dataset.selector = cl.selector || '';
+      styleBox(node, cl.sheetBox);
+      node.title = 'clipping risk (' + (cl.kinds || []).join(', ') + ') · ' + (cl.selector || '') + (cl.text ? ' · ' + cl.text : '');
+      node.onclick = (ev) => { ev.stopPropagation(); selectNode(pg.index, cl.selector); };
+      wrap.appendChild(node);
+    }
+    for (const entry of pg.elements || []) {
+      const node = document.createElement('div');
+      node.className = 'elbox';
+      node.dataset.page = String(pg.index);
+      node.dataset.selector = entry.selector || '';
+      styleBox(node, entry.sheetBox);
+      node.title = (entry.pdfTag ? entry.pdfTag + ' · ' : '') + entry.tag + ' ' + (entry.selector || '');
+      node.onclick = (ev) => { ev.stopPropagation(); selectNode(pg.index, entry.selector); };
+      wrap.appendChild(node);
+    }
+    const orderItems = (report.inspector && report.inspector.readingOrder) || [];
+    for (const item of orderItems) {
+      if (item.page !== pg.index) continue;
+      const badge = document.createElement('span');
+      badge.className = 'order-badge';
+      badge.dataset.page = String(pg.index);
+      badge.dataset.selector = item.selector || '';
+      badge.textContent = String(item.order);
+      badge.style.left = px(item.sheetBox ? item.sheetBox.x : 0);
+      badge.style.top = px(item.sheetBox ? item.sheetBox.y : 0);
+      badge.title = 'reading order ' + item.order + ' · ' + item.pdfTag + ' · ' + (item.text || item.selector || '');
+      badge.onclick = (ev) => { ev.stopPropagation(); selectNode(pg.index, item.selector); };
+      wrap.appendChild(badge);
+    }
+    wrap.onclick = () => clearSelection();
     return wrap;
   }
-
+  function listRow(parts, onClick, title) {
+    const row = document.createElement('div');
+    row.className = 'list-row';
+    for (const part of parts) {
+      if (!part) continue;
+      const span = document.createElement('span');
+      span.className = part.className || 'row-meta';
+      span.textContent = part.text;
+      row.appendChild(span);
+    }
+    if (title) row.title = title;
+    if (onClick) row.onclick = onClick;
+    return row;
+  }
+  function renderFindings(report) {
+    const host = el('findings');
+    host.innerHTML = '';
+    const list = (report.inspector && report.inspector.findings) || report.findings || [];
+    if (!list.length) {
+      host.innerHTML = '<div class="muted">No findings. Every page is at or above the fill target.</div>';
+      return;
+    }
+    for (let i = 0; i < list.length; i++) {
+      const finding = list[i];
+      const div = document.createElement('div');
+      div.className = 'finding ' + (finding.severity || 'note');
+      div.dataset.index = String(i);
+      const code = document.createElement('code');
+      code.textContent = finding.rule || 'finding';
+      div.appendChild(code);
+      div.appendChild(document.createElement('br'));
+      div.appendChild(document.createTextNode(finding.message || ''));
+      if (finding.node && finding.node.selector) {
+        const link = document.createElement('div');
+        link.className = 'node-link';
+        link.textContent = 'node: ' + finding.node.selector + (finding.node.page != null ? ' · page ' + finding.node.page : '');
+        div.appendChild(link);
+      }
+      div.onclick = () => {
+        for (const row of document.querySelectorAll('.finding.active')) row.classList.remove('active');
+        div.classList.add('active');
+        const node = finding.node;
+        if (node && node.page != null && node.selector) selectNode(node.page, node.selector);
+        else if (finding.page != null) scrollPage(finding.page);
+      };
+      host.appendChild(div);
+    }
+  }
+  function renderReadingOrder(report) {
+    const host = el('readingOrder');
+    host.innerHTML = '';
+    const list = (report.inspector && report.inspector.readingOrder) || [];
+    if (!list.length) {
+      host.innerHTML = '<div class="muted" style="padding:6px">No tagged source elements mapped.</div>';
+      return;
+    }
+    for (const item of list) {
+      const row = listRow(
+        [
+          { className: 'row-badge', text: String(item.order) },
+          { className: 'row-tag', text: item.pdfTag + ' (' + item.sourceTag + ')' },
+          { className: 'row-meta', text: 'p' + item.page + (item.text ? ' · ' + item.text : '') },
+        ],
+        () => selectNode(item.page, item.selector),
+        item.selector
+      );
+      host.appendChild(row);
+    }
+  }
+  function renderSourceMap(report) {
+    const host = el('sourceMap');
+    host.innerHTML = '';
+    const list = (report.inspector && report.inspector.sourceToPage) || [];
+    if (!list.length) {
+      host.innerHTML = '<div class="muted" style="padding:6px">No source elements collected.</div>';
+      return;
+    }
+    const shown = list.slice(0, 500);
+    for (const item of shown) {
+      const row = listRow(
+        [
+          { className: 'row-badge', text: 'p' + item.page },
+          { className: 'row-tag', text: item.selector },
+          { className: 'row-meta', text: item.pdfTag ? '→ ' + item.pdfTag : (item.tag || '') },
+        ],
+        () => selectNode(item.page, item.selector),
+        item.selector
+      );
+      host.appendChild(row);
+    }
+    if (list.length > shown.length) {
+      const note = document.createElement('div');
+      note.className = 'muted';
+      note.style.padding = '6px';
+      note.textContent = '+ ' + (list.length - shown.length) + ' more element(s) in the exported trace';
+      host.appendChild(note);
+    }
+  }
+  function renderBreaks(report) {
+    const host = el('breaks');
+    host.innerHTML = '';
+    const pages = (report.inspector && report.inspector.pages) || [];
+    let count = 0;
+    for (const pg of pages) {
+      for (const b of pg.breaks || []) {
+        count++;
+        const row = listRow(
+          [
+            { className: 'row-badge', text: 'p' + pg.index },
+            { className: 'row-tag', text: b.type || 'break' },
+            { className: 'row-meta', text: b.reason || '' },
+          ],
+          () => scrollPage(pg.index),
+          b.reason || b.type
+        );
+        host.appendChild(row);
+      }
+    }
+    if (!count) host.innerHTML = '<div class="muted" style="padding:6px">No break decisions recorded.</div>';
+  }
   function render(report) {
     el('input').textContent = report.input;
     el('summary').textContent = report.qualityLine;
+    const inspector = report.inspector;
     const f = el('facts');
     f.innerHTML = '';
     const facts = [
@@ -269,6 +576,12 @@ export function previewPage(opts = {}) {
       ['detected via', report.strategy],
       ['sections', String(report.pages.length)],
     ];
+    if (inspector && inspector.summary) {
+      facts.push(['source elements', String(inspector.summary.elements)]);
+      facts.push(['reading order', String(inspector.summary.readingOrder)]);
+      facts.push(['overflow / clipping', String(inspector.summary.overflow) + ' / ' + String(inspector.summary.clipping)]);
+      facts.push(['linked findings', String(inspector.summary.findings)]);
+    }
     for (const [k, v] of facts) {
       const dt = document.createElement('dt');
       dt.textContent = k;
@@ -278,30 +591,22 @@ export function previewPage(opts = {}) {
     }
     const stage = el('stage');
     stage.innerHTML = '';
-    for (const page of report.pages) {
-      const slot = document.createElement('div');
-      slot.className = 'slot';
-      slot.appendChild(sheetFor(page, report));
-      stage.appendChild(slot);
+    if (inspector && Array.isArray(inspector.pages)) {
+      for (const pg of inspector.pages) {
+        const slot = document.createElement('div');
+        slot.className = 'slot';
+        slot.appendChild(sheetFor(pg, report));
+        stage.appendChild(slot);
+      }
+    } else {
+      stage.innerHTML = '<div class="muted">No inspector data in this report.</div>';
     }
     fitSheets(report);
-    const find = el('findings');
-    find.innerHTML = '';
-    if (!report.findings.length) {
-      find.innerHTML = '<div class="muted">No findings. Every page is at or above the fill target.</div>';
-    }
-    for (const finding of report.findings) {
-      const div = document.createElement('div');
-      div.className = 'finding ' + finding.severity;
-      div.innerHTML = '<code>' + finding.rule + '</code><br>';
-      div.appendChild(document.createTextNode(finding.message));
-      find.appendChild(div);
-    }
+    renderFindings(report);
+    renderReadingOrder(report);
+    renderSourceMap(report);
+    renderBreaks(report);
   }
-
-  // Sheets are paper-sized (794x1123 CSS px for A4); a narrow window would
-  // otherwise force horizontal scrolling on the thing you are trying to read.
-  // Scaling is display-only: the overlay math stays in page units.
   function fitSheets(report) {
     const stage = el('stage');
     const avail = Math.max(240, stage.clientWidth - 48);
@@ -313,7 +618,14 @@ export function previewPage(opts = {}) {
     }
   }
   window.addEventListener('resize', () => { if (lastReport) fitSheets(lastReport); });
-
+  document.body.classList.add('layer-boxes', 'layer-overflow');
+  for (const box of document.querySelectorAll('.insp-toggle')) {
+    box.addEventListener('change', () => {
+      const layer = box.dataset.layer;
+      if (!layer) return;
+      document.body.classList.toggle('layer-' + layer, box.checked);
+    });
+  }
   const es = new EventSource('/events');
   es.onmessage = (e) => {
     const msg = JSON.parse(e.data);
@@ -328,7 +640,7 @@ export function previewPage(opts = {}) {
   el('refresh').onclick = () => fetch('/refresh', { method: 'POST' });
   el('toggle').onclick = () => {
     overlay = !overlay;
-    for (const node of document.querySelectorAll('.usable, .break')) node.style.display = overlay ? '' : 'none';
+    document.body.classList.toggle('no-overlay', !overlay);
   };
 </script>
 </body>
@@ -369,7 +681,7 @@ export async function createPreviewServer(options = {}) {
   const input = path.resolve(options.input);
   const shotDir = options.shotDir || fs.mkdtempSync(path.join(os.tmpdir(), 'colophon-preview-'));
   const ownsShotDir = !options.shotDir;
-  const state = { report: null, error: null };
+  const state = { report: null, error: null, traceError: null };
   const clients = new Set();
   let browser = null;
   let lastSig = null;
@@ -394,11 +706,19 @@ export async function createPreviewServer(options = {}) {
         lastSig = stat.mtimeMs + ':' + stat.size;
         state.report = await buildPreviewReport({ ...options, input, browser, shotDir });
         state.error = null;
+        if (options.tracePath && state.report) {
+          try {
+            writeLayoutTrace(state.report, options.tracePath);
+            state.traceError = null;
+          } catch (e) {
+            state.traceError = (e && e.message) || String(e);
+          }
+        }
       } catch (e) {
         state.error = (e && e.message) || String(e);
       } finally {
         busy = null;
-        send({ event: 'report', report: state.report, error: state.error });
+        send({ event: 'report', report: state.report, error: state.error, traceError: state.traceError });
       }
     })();
     return busy;
@@ -417,6 +737,29 @@ export async function createPreviewServer(options = {}) {
       res.end(page);
       return;
     }
+    if (url.pathname === '/trace') {
+      if (!state.report) {
+        res.writeHead(404, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: 'no report measured yet' }));
+        return;
+      }
+      let body;
+      try {
+        body = formatLayoutTrace(buildLayoutTrace(state.report));
+      } catch (e) {
+        res.writeHead(500, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: (e && e.message) || String(e) }));
+        return;
+      }
+      const name = traceFileName(input).replace(/[^A-Za-z0-9._-]/g, '_');
+      res.writeHead(200, {
+        'content-type': 'application/json; charset=utf-8',
+        'content-disposition': `attachment; filename="${name}"`,
+        'cache-control': 'no-store',
+      });
+      res.end(body);
+      return;
+    }
     if (url.pathname === '/events') {
       res.writeHead(200, {
         'content-type': 'text/event-stream',
@@ -424,7 +767,7 @@ export async function createPreviewServer(options = {}) {
         connection: 'keep-alive',
       });
       clients.add(res);
-      res.write(`data: ${JSON.stringify({ event: 'report', report: state.report, error: state.error })}\n\n`);
+      res.write(`data: ${JSON.stringify({ event: 'report', report: state.report, error: state.error, traceError: state.traceError })}\n\n`);
       req.on('close', () => clients.delete(res));
       return;
     }
@@ -500,5 +843,7 @@ export async function createPreviewServer(options = {}) {
     refresh,
     close,
     report: () => state.report,
+    trace: () => (state.report ? buildLayoutTrace(state.report) : null),
+    traceError: () => state.traceError,
   };
 }

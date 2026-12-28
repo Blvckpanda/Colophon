@@ -14,15 +14,103 @@ use the former name and are kept as history. Migration map:
 [docs/MIGRATION.md](docs/MIGRATION.md).
 
 ### Added
+- **Print and e-invoice profiles** (`src/print.js`, `src/einvoice.js`, CLI
+  `--print`, `--pdfx <X-4|X-6>`, `--bleed`, `--crop-marks`/`--no-crop-marks`,
+  `--icc-profile`, repeatable `--spot-color`, `--einvoice`,
+  `--einvoice-xml`, `--einvoice-conformance`, `--facturx-validator`,
+  `--pdfx-validator`; profiles `print`, `einvoice`): the `print` profile writes
+  PDF/X-4 (or PDF/X-6 with a `%PDF-2.0` header) output with a validated ICC
+  profile and `GTS_PDFX` output intent, deterministic PDF/X XMP
+  (`pdfxid:GTS_PDFXVersion`, `pdf:Trapped`, title), expanded MediaBox and
+  TrimBox/BleedBox/CropBox, DeviceCMYK bleed/crop marks, exact-RGB Separation
+  spot-color rewriting, and a structural preflight whose errors fail
+  verification and whose warnings (DeviceRGB content, transparency, unused spot
+  colors, CMYK intent with RGB content) are recorded in the result and receipt.
+  An optional external PDF/X validator (`--pdfx-validator` /
+  `COLOPHON_PDFX_VALIDATOR`) is fail-closed when configured. The `einvoice`
+  profile embeds a CII `CrossIndustryInvoice` XML (max 16 MiB, conformance
+  inferred from the guideline URN or overridden) as `factur-x.xml` with
+  `/AFRelationship /Alternative` and MIME `application/xml` on the PDF/A-3b
+  archival path, writes PDF/A-3b + Factur-X extension-schema XMP and an sRGB
+  `GTS_PDFA1` intent, and is gated fail-closed by **both** veraPDF flavour
+  `3b` and Mustangproject (`--facturx-validator` / `COLOPHON_MUSTANG`, `.jar`
+  via `java -jar`); results are recorded in `result.print`/`result.einvoice`,
+  top-level `preflight`, `standardsValidation` (including
+  `additionalValidators` and `preflightOnly`), receipts, proof sheets, and JSON
+  reports. Bundles allowlist print/einvoice options and XML/ICC/spot data but
+  not validator paths. The Paged Media Acid Test corpus is now `1.1.0` with
+  active `standards-pdfx4` and `standards-facturx` cases (honest skip for
+  einvoice when a required validator is missing) and a pinned Factur-X
+  validator probe. Tests: `test/print-einvoice.test.mjs`; profiles, digest,
+  acid, docs, exports, and types updated.
 - **Contract profiles** (`src/profiles.js`, `--profile`): `web`, `document`
   (`flow` + page numbers), `accessible` (`flow` + `tagged`), and `archive`
   (`flow` + `pdfa`). Profiles compose with presets; explicit flags win;
   conflicts fail loudly. `accessible` and `archive` remain separate because the
-  pinned validator model rejects both identifications in one XMP packet.
+  pinned PDF 1.7 validator model rejects both identifications in one XMP packet.
+  The PDF 2.0 pack adds `archive4` (`flow` + `pdfa4`) and `accessible2`
+  (`flow` + `tagged2`) below.
 - **Page budgets** (`--max-pages` / `maxPages`, `applyPageBudget()`): an
   over-budget render now fails verification with
   `verification.pageBudget = { max, pages, ok }`; the CLI exits non-zero and
   explains the budget. Requires verification (rejected with `--no-verify`).
+  Budgets now run a bounded, explicit fit plan (`src/fit.js`): readable shrink
+  ladder (1 → 0.98 → 0.96 → 0.94 → 0.92 → 0.9 floor), flow reflow for
+  section-layout documents, and an optional alternate template/slot
+  (`fit.alternateTemplate` / `fit.slot`, CLI `--fit-template` /
+  `--fit-slot`). The result/receipt/proof sheet record the chosen strategy and
+  scale; per-section overflow reasons are listed when nothing fits, and the
+  plan never shrinks unboundedly.
+- **PDF 2.0 standards pack** (`src/pdf2.js`, `src/validator.js`, `--pdfa4`,
+  `--pdfa4f`, `--tagged2`, repeatable `--attach`, `--validator`; profiles
+  `archive4`, `accessible2`): adds a `%PDF-2.0` output path, PDF/A-4 and
+  PDF/A-4f (pdfaid part 4/rev 2020, conformance F for 4f, sRGB OutputIntent,
+  embedded-font and embedded-file rules), PDF/UA-2 (pdfuaid part 2/rev 2024,
+  single Document root in the PDF 2.0 namespace, FENote notes, MathML and
+  attachment Associated Files with AFRelationship/F/UF/EF/Params, structure
+  destinations on internal links, OpenAction, and outline items), and the
+  combined PDF/A-4 + PDF/UA-2 claim. The external veraPDF gate (`4`/`4f`/`ua2`)
+  is fail-closed and records validator name/version, compliance counts, and
+  exact failed-rule findings in the result, receipt (`standardsValidation`,
+  checks `pdfa4`/`tagged2`/`standards-validation`), proof sheet, and JSON
+  report; missing, invalid, or non-compliant validation fails verification and
+  exits 1 while still writing the artifact. Bundles store claims and attachment
+  data but deliberately not `validatorPath`; replay re-runs the gate with the
+  replay environment's validator. Tests: `test/pdf2.test.mjs`.
+- **Paged Media Acid Test** (`src/acid-corpus.js`, `src/acid.js`, `colophon
+  acid`, `docs/ACID.md`): a public, versioned 30-case corpus (schema
+  `colophon-paged-media-acid`, deterministic hash, `--list`/`--emit` corpus
+  files + `manifest.json`; bundled OFL variable and Devanagari fonts under
+  `assets/fonts/`) covering modern CSS (Grid/Flex/container queries/shadow
+  DOM/variable fonts/canvas), paged media (margin boxes, named pages,
+  footnotes, cross-references, TOC convergence, columns, widows/orphans),
+  international text (RTL/bidi, CJK, vertical writing, Indic shaping),
+  standards (PDF/UA-1, PDF/A-2b, PDF/UA-2, PDF/A-4 plus planned PDF/X and
+  Factur-X skips), security (SSRF private/metadata blocks, 4.2 MB zip-bomb
+  decompression, hostile fonts), and scale (long documents, big tables).
+  `runAcid()` converts through one warm browser and builds per-engine/profile
+  scorecards with a pinned environment (Colophon/Node/OS/Playwright/Chromium/
+  validator) and exact pass/fail/skip reasons. Known Chromium/Colophon gaps
+  are reported as failures marked `knownGap`, failing the default exit code
+  only for unexpected failures (`--strict` promotes known-gap failures);
+  validator-gated profiles skip honestly without veraPDF; planned
+  `print`/`einvoice` cases skip until milestone 6. CLI flags: `--list`,
+  `--emit`, `--case`, `--category`, `--engine`, `--profile`, `--limit`,
+  `--validator`, `-o/--out`, `--scorecard-dir`, `--markdown`, `--strict`,
+  `--json`, `--quiet`. CI emits the corpus, runs the suite, appends
+  `SCORECARD.md` to the job summary, and uploads the scorecard artifact. Docs:
+  `docs/ACID.md`, CLI/API/TESTING/ARCHITECTURE/STANDARDS/SECURITY/README/etc.;
+  types and library exports included. Tests: `test/acid.test.mjs`.
+- **Page-layout inspector and trace export** (`src/inspector.js`, `colophon
+  preview --trace <file>`, local UI Page inspector tab): upgrades `colophon
+  preview` and `colophon-ui` with an inspector built from the existing
+  clean-template measurement pass (no new layout engine): page and margin boxes,
+  break decisions, source-to-page mapping, overflow and clipping overlays,
+  predicted tag/reading-order view, and lint findings linked to the DOM nodes
+  that cause them. Export the model as a JSON layout trace (`colophon-layout-trace`
+  schema) via `--trace`, `GET /trace` (preview and UI), or library
+  `buildLayoutTrace()` / `writeLayoutTrace()`; `convert({ inspector: true })`
+  collects it on `result.inspector`. Tests: `test/inspector.test.mjs`.
 - **Deterministic render receipts** (`src/receipt.js`, `--receipt <path>`):
   JSON schema 1.0 with product/engine identity, input label/content hash, exact
   output SHA-256/bytes/pages, profile/layout, standards tails, quality rollup,

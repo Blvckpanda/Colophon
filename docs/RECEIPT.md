@@ -39,6 +39,10 @@ By default the receipt is deterministic:
 - `renderedAt` is Colophon's fixed metadata epoch, `2000-01-01T00:00:00.000Z`;
 - engine identity comes from the package pin, not a runtime probe;
 - warnings and checks are ordered deterministically from the result;
+- for PDF 2.0 claims, the validator identity/version and findings come from
+  the run's external validator; the same validator build and artifact produce
+  the same record (changing validator version can change `standardsValidation`
+  without changing the PDF bytes);
 - `receiptId` is derived from the schema version, content hash, output hash,
   page count, layout, and status:
   `rcpt_` + the first 24 hex characters of SHA-256 over that canonical subset.
@@ -60,23 +64,34 @@ Top-level fields:
 | `product` | object | `{ name: "Colophon", product: "colophon", package: "colophon-pdf", version }` |
 | `engine` | object | `{ name: "playwright-chromium", playwright, chromium: "managed by playwright" }` |
 | `status` | `"passed" \| "failed" \| "unverified"` | Verification result status |
-| `profile` | `"web" \| "document" \| "accessible" \| "archive"` | Contract profile used |
+| `profile` | `"web" \| "document" \| "accessible" \| "archive" \| "archive4" \| "accessible2" \| "print" \| "einvoice"` | Contract profile used |
 | `layout` | `"section" \| "flow" \| null` | Layout engine that produced the master |
 | `input` | object | `{ label, contentHash }`; label is what the caller passed, not a stable identity |
 | `output` | object | `{ file, sha256, bytes, pages }`; `file` is the basename only |
-| `standards` | object | `{ tagged, pdfa }`; each is `{ applied: true, ... }` or `null` |
+| `standards` | object | `{ tagged, pdfa, pdfa4, tagged2, print, einvoice }`; each is `{ applied: true, ... }` or `null`. `print` records standard, bleed, crop marks, ICC profile, output intent, spot colors; `einvoice` records Factur-X flavour/part, XML file name/version/conformance/bytes, relationship and output intent |
 | `quality` | object \| null | Page count, fill target, mean/min fill, counts of underfilled/stranded/split/shrunk pages |
 | `pageBudget` | object \| null | `{ max, pages, ok }` when a budget was set |
+| `fitPlan` | object \| null | Bounded page-budget plan when `maxPages` was set: `{ budget, initialLayout, floor, ladder, maxAttempts, stopped, floorReached, chosen, attempts, skipped, overflow }`; `null` otherwise |
+| `standardsValidation` | object \| null | Fail-closed gate when `pdfa4`/`tagged2`/`print`/`einvoice` was requested: `{ gate, ok, validatorOk, validator: { name, version, rawVersion }, claims, findings, error, preflight, structure }`; for einvoice it also has `additionalValidators` (Mustangproject Factur-X result), and for print with no external validator `preflightOnly: true`. `findings` holds the exact failed validator rules (specification, clause, test number, description, object, test, contexts) |
+| `preflight` | object \| null | Built-in print/e-invoice structural preflight when those profiles ran: `{ ok, findings }` with `severity`, `claim`, `code`, `description`, `detail`. Errors fail the gate; warnings are repeated in `warnings` |
 | `bundle` | object \| null | Bundle provenance when the result came from `bundle()` / `replay()`: `{ format, formatVersion, bundleHash, sourceHtmlSha256, expectedPdfSha256, engineMatch, ok, matches }`; `null` for a plain `convert()` |
-| `checks` | array | `{ id, ok, detail }` for verification, page budget, tagged, PDF/A |
-| `warnings` | array | `{ code, count?, message }` for blocked requests, broken assets, TOC instability, a11y findings, quality flags |
+| `checks` | array | `{ id, ok, detail }` for verification, page budget, fit plan (strategy and scale), tagged, PDF/A, `pdfa4`, `tagged2`, `print`, `einvoice`, `preflight`, and `standards-validation` |
+| `warnings` | array | `{ code, count?, message }` for blocked requests, broken assets, TOC instability, a11y findings, quality flags, and print/e-invoice preflight warnings (RGB content, transparency, unused spot colors) |
 | `verification` | object \| null | Verification result from the pipeline; section output `file` paths are normalized to basenames so the receipt is reproducible from another output directory |
 | `deterministic` | object | `{ epoch, contentHash }` |
 | `renderedAt` | string | Fixed epoch, or caller-supplied `meta.renderedAt` |
 
 `checks[].ok` is `true`, `false`, or `null` (for `verification` when the run
-used `--no-verify`). A standards tail check (`tagged`, `pdfa`) means the tail
-was applied, not that a third-party validator passed it.
+used `--no-verify`). A standards tail check (`tagged`, `pdfa`, `pdfa4`,
+`tagged2`, `print`, `einvoice`) means the tail was applied, not that a
+third-party validator passed it. For the PDF 2.0 pack, print, and einvoice the
+separate `standards-validation` check and `standardsValidation` object record
+the actual validator (`name`, `version`), each claim's compliance/counts, and
+the exact failed findings; a failed gate also makes `verification.ok` false and
+the receipt status `failed`. The `preflight` check and top-level `preflight`
+block record Colophon's built-in structural preflight; preflight warnings also
+appear in `warnings` so a receipt shows RGB content, transparency, or unused
+spot colors even when the conversion passed.
 
 Example (abridged):
 
@@ -160,7 +175,9 @@ shows:
 - a status badge: `VERIFIED`, `FAILED`, or `UNVERIFIED`;
 - four facts: pages, layout, output size, profile;
 - the artifact file name, output SHA-256, and input content hash;
-- the checks with pass/fail/unknown marks;
+- the checks with pass/fail/unknown marks (including the page budget, the
+  chosen fit-plan strategy and scale when a budget was set, and the PDF 2.0
+  standards-validation row when requested);
 - warnings (first few, with a count of any remainder);
 - a scope note: the checks are Colophon's own, not a third-party certificate;
 - a footer with generator version and receipt id.

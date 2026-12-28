@@ -9,6 +9,7 @@ plain `node:test` (`.test.mjs` files) with no test framework dependency.
 npm test               # all tests (browser-backed tests skip if Chromium/network is unavailable)
 npm run docs:check     # required docs, internal links, rename boundary, CLI/docs agreement
 npm run smoke          # hostile fixture → PDF → verify (needs Chromium)
+npm run acid -- --scorecard-dir acid-scorecard  # Paged Media Acid Test (needs Chromium; validator cases skip without validators)
 npm run smoke:real     # optional real-deck acceptance (COLOPHON_REAL_DECK)
 ```
 
@@ -16,10 +17,13 @@ npm run smoke:real     # optional real-deck acceptance (COLOPHON_REAL_DECK)
 match, and Chromium discovery before browser-backed tests are meaningful.
 
 CI (`.github/workflows/ci.yml`) runs Node 20 and Node 22: `npm ci` → install
-Chromium → `npm test` → `npm run docs:check` → `npm run smoke`. The release
-workflow runs the same checks in a `verify` job before publishing. `npm test`
-generates the gitignored `test/corpus/` fixtures via `pretest`, so a clean
-checkout does not depend on a hidden local folder.
+Chromium → `npm test` → `npm run docs:check` → `npm run smoke` → emit the Acid
+Test corpus → `colophon acid --scorecard-dir acid-scorecard` → append
+`SCORECARD.md` to the job summary → upload the `acid-scorecard-node<version>`
+artifact (including `scorecard.json`, `SCORECARD.md`, and the emitted corpus).
+The release workflow runs the same checks in a `verify` job before publishing.
+`npm test` generates the gitignored `test/corpus/` fixtures via `pretest`, so a
+clean checkout does not depend on a hidden local folder.
 
 ## What the suite covers
 
@@ -30,16 +34,21 @@ checkout does not depend on a hidden local folder.
 | Flow / auto / TOC | `test/flow.test.mjs`, `test/auto.test.mjs`, `test/w3.test.mjs` | Flow verification, auto choice arithmetic, TOC/outline mapping, fill policy, presets |
 | Profiles / presets | `test/profiles.test.mjs` | Profile tables, composition, explicit-override semantics, conflicts |
 | Receipts / proof / budget | `test/receipt.test.mjs` | Receipt identity, hashes, checks/warnings, failed verification, 2000-01-01 epoch, deterministic proof PDFs, page-budget arithmetic |
+| Page-budget fitting | `test/fit.test.mjs`, `test/cli-contracts.test.mjs`, `test/cache-key.test.mjs` | Bounded ladder/floor, strategy order, slot/template validation, per-section overflow reasons, receipt/proof/report recording, reflow/shrink/alternate-template/email browser paths, mistake-proof CLI validation, fit options in the input digest |
 | Capture bundle / replay | `test/bundle.test.mjs` | Format validation, integrity/tamper detection, engine-mismatch refusal, path helpers (pure); HTTP capture + offline replay with byte-identical PDF and receipt; local sibling-image snapshot surviving source deletion; crafted-bundle option allowlist; flow-mode replay (browser-backed; skip without Chromium) |
-| Standards / tags | `test/tagged.test.mjs`, `test/document-features.test.mjs` | Tagged tail facts, PDF/UA-1 identifier, PDF/A-2b tail, XMP, OutputIntent, refusal to combine claims |
+| Standards / tags (PDF 1.7) | `test/tagged.test.mjs`, `test/document-features.test.mjs` | Tagged tail facts, PDF/UA-1 identifier, PDF/A-2b tail, XMP, OutputIntent, refusal to combine PDF 1.7 claims |
+| PDF 2.0 standards pack | `test/pdf2.test.mjs`, `test/profiles.test.mjs`, `test/cli-contracts.test.mjs`, `test/cache-key.test.mjs` | PDF/A-4/4f and PDF/UA-2 XMP/header/namespace/destination/attachment/FENote/MathML structure, option and conflict validation, fail-closed validator gate (missing/unparseable/non-compliant/timeout), exact XML findings parsing, receipt/proof/report records, opt-in PDF 2.0 digest |
+| Print and e-invoice profiles | `test/print-einvoice.test.mjs`, `test/profiles.test.mjs`, `test/cache-key.test.mjs` | ICC header validation, spot-color parsing and Separation content rewriting, PDF/X XMP and page boxes, PDF/A-3b + Factur-X extension-schema XMP, CII conformance inference, embedded Alternative XML, structural preflight errors/warnings, Mustangproject/PDF-X validator adapters with local fake scripts, receipt/report records, opt-in print/einvoice digest, optional browser-backed end-to-end conversions |
 | Finishing | `test/minify.test.mjs`, `test/stamp.test.mjs`, `test/split.test.mjs`, `test/bytes.test.mjs` | Deterministic rewrite, watermark geometry and failure semantics, per-sheet split, byte audit |
 | Diagnostics / preview / UI | `test/lint.test.mjs`, `test/lint-a11y.test.mjs`, `test/preview.test.mjs`, `test/hardening.test.mjs`, `test/quality.test.mjs`, `test/metrics.test.mjs` | Findings, source a11y rules, preview/sheet agreement, UI token/Host gating, quality rollups |
+| Page inspector / trace | `test/inspector.test.mjs`, `test/preview.test.mjs`, `test/hardening.test.mjs` | Page/margin/content boxes, break decisions, predicted tags and reading order, overflow/clipping overlays, linked findings, trace build/format/write, convert/preview/UI inspector paths, `/trace` and `/inspector` routes behind the UI token |
 | Batch / inputs / CLI | `test/batch.test.mjs`, `test/inputs.test.mjs`, `test/phase1.test.mjs`, `test/unit.test.mjs`, `test/auto.test.mjs` | Glob/argv/stdin/stdout routing, warm-browser batch, exit codes, doctor, JSON report shape |
 | Security | `test/hardening.test.mjs`, `test/phase1.test.mjs`, `test/fidelity.test.mjs`, `test/assets.test.mjs` | File blocking, SSRF/private/metadata blocking (including top-level http(s) URLs), asset-inlining confinement, redirects, isolation, serve boundaries |
 | Types | `test/types.test.mjs` | Every runtime export has a declaration in `types/index.d.ts` and default `convert` is declared |
 | Serve | `test/serve.test.mjs`, `test/serve-state.test.mjs` | Auth, tenant isolation, queue, TTL, durable keys/journal/meter, restart semantics |
 | Golden regression | `test/golden.test.mjs` | Fingerprints, record/compare, stale baselines, geometry changes, diff images, CI adoption guard |
 | Corpus | `test/corpus.test.mjs` | Deterministic 52-document generator hash, committed report identity, markdown caveats |
+| Paged Media Acid Test | `test/acid.test.mjs` | Corpus version/schema/hash, full category/hazard coverage, zip-bomb materialization, every check-type evaluator path, per-engine/profile scorecard grouping and exit policy, pinned environment/reasons in Markdown/JSON, CLI `--list`/`--emit`/filter validation and validator-missing einvoice skip without a browser, optional browser-backed real case |
 | Docs | `test/docs.test.mjs`, `scripts/check-docs.mjs` | Required docs exist, internal links resolve, rename boundary holds, CLI/docs agreement |
 
 Browser-backed tests skip cleanly when Chromium or the network is unavailable;
@@ -111,6 +120,31 @@ new top-level doc that must exist, add it there and list it in
   replay without touching the default conversion path. Capture hooks are
   opt-in; security tests without capture/replay pin the unchanged default gate
   behavior.
+- **Page inspector:** `collectInspectorInPage` is serialized into Chromium and
+  must stay self-contained (no Node scope/imports). The inspector reuses the
+  printer's clean-template measurement pass; tests pin box math, linked
+  findings/overlays and trace serialization in `test/inspector.test.mjs`, and
+  browser-backed tests cover convert, preview, `/trace`, and the UI routes.
+  The trace is a diagnostic artifact, not a render receipt.
+- **PDF 2.0 validator gate:** `test/pdf2.test.mjs` uses fake Node `.mjs`
+  validator scripts through `validatorPath` for the fail-closed contract, so
+  those tests need no real veraPDF binary; real PDF 2.0 claims still require
+  veraPDF installed (`--validator`, `COLOPHON_VERAPDF`, or `verapdf` on PATH).
+  Browser-backed tests skip without Chromium and do not claim a real validator
+  verdict.
+- **Paged Media Acid Test:** `test/acid.test.mjs` is hermetic except the final
+  optional browser-backed case. The corpus is generated in
+  `src/acid-corpus.js` with a version/hash; the two OFL fonts under
+  `assets/fonts/` are embedded as data URIs for the variable-font and Indic
+  cases. Known gaps (shadow DOM, canvas, source `@page` margin boxes/named
+  pages, footnotes, cross-references) are marked `known` on their checks and
+  still report `fail`; only unexpected failures fail the default exit code
+  (`--strict` promotes known gaps). Validator-gated cases (`archive4`,
+  `accessible2`) skip with a reason when no usable veraPDF exists; the
+  `einvoice` case skips when either veraPDF or Mustangproject is unavailable.
+  The `print` case runs the built-in preflight (and an external PDF/X
+  validator only if configured). CI emits the corpus and
+  uploads the scorecard artifact/job summary. See [ACID.md](ACID.md).
 - **Security tests** use local files and sometimes only assert the user-facing
   guarantee (no leak, gate engaged) rather than exact blocked-counts, because
   Chromium may retry aborted image requests.

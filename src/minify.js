@@ -282,8 +282,9 @@ export function minifyPdf(src) {
   const put = (buf) => { parts.push(buf); at += buf.length; };
   const objStart = (num) => { offsets.set(num, at); };
 
+  const outHeader = source.headerLine === '%PDF-2.0' ? '%PDF-2.0' : '%PDF-1.5';
   put(Buffer.from(
-    `${source.headerLine.replace(/^%PDF-[\d.]+/, '%PDF-1.5')}\n${source.marker ?? '%\xe2\xe3\xcf\xd3'}\n`,
+    `${outHeader}\n${source.marker ?? '%\xe2\xe3\xcf\xd3'}\n`,
     'latin1'
   ));
 

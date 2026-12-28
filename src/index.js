@@ -30,6 +30,81 @@ export { auditAccessibilityInPage, a11yFindings, CONTRAST_NORMAL, CONTRAST_LARGE
 export { auditPdfBytes, classifyStream, formatBytesReport, BYTE_KINDS } from './bytes.js';
 export { minifyPdf, OBJSTM_MAX_OBJECTS, OBJSTM_MAX_BYTES, MINIFY_LEVEL } from './minify.js';
 export { inspectTagged, applyStandardsTail, buildTaggedXmp, loadSrgbProfile, PDF_UA_VERSION, PDF_A_PART, PDF_A_CONFORMANCE } from './tagged.js';
+export {
+  PDF2_VERSION,
+  PDF2_HEADER,
+  PDF2_NAMESPACE,
+  PDF_A4_PART,
+  PDF_A4_REV,
+  PDF_A4F_CONFORMANCE,
+  PDF_UA2_VERSION,
+  PDF_UA2_REV,
+  AF_RELATIONSHIPS,
+  collectPdf2SourceInPage,
+  normalizeMathMlText,
+  normalizeAttachments,
+  normalizePdf2Options,
+  readPdfVersion,
+  setPdf2Header,
+  applyPdf2Tail,
+  applyPdf2Destinations,
+  checkPdf2Structure,
+} from './pdf2.js';
+export {
+  PDFX_STANDARDS,
+  PRINT_DEFAULT_PDFX,
+  PRINT_DEFAULT_BLEED_IN,
+  PRINT_MAX_BLEED_IN,
+  PRINT_MARK_MARGIN_PT,
+  PRINT_MAX_SPOT_COLORS,
+  PRINT_OUTPUT_INTENT,
+  PRINT_XMP_NS,
+  SPOT_RGB_TOLERANCE,
+  normalizePdfxVersion,
+  pdfxLabel,
+  validateIccProfileBytes,
+  parseSpotColor,
+  normalizeSpotColors,
+  normalizePrintOptions,
+  buildPrintXmp,
+  rewriteSpotColors,
+  applyPrintTail,
+  checkPrintStructure,
+} from './print.js';
+export {
+  FACTURX_FILENAME,
+  FACTURX_VERSION,
+  FACTURX_NAMESPACE,
+  FACTURX_PREFIX,
+  FACTURX_MAX_XML_BYTES,
+  FACTURX_CONFORMANCE_LEVELS,
+  EINVOICE_PDFA_PART,
+  EINVOICE_PDFA_CONFORMANCE,
+  isCrossIndustryInvoiceXml,
+  inferFacturxConformance,
+  normalizeEinvoiceOptions,
+  buildEinvoiceXmp,
+  applyEinvoiceTail,
+  checkEinvoiceStructure,
+} from './einvoice.js';
+export {
+  VALIDATOR_NAME,
+  FACTURX_VALIDATOR_NAME,
+  PDFX_VALIDATOR_NAME,
+  DEFAULT_VALIDATOR_TIMEOUT_MS,
+  resolveValidatorCommand,
+  resolveFacturxCommand,
+  resolvePdfxCommand,
+  claimsForPdf2,
+  parseVersionOutput,
+  parseVeraPdfXml,
+  parseMustangXml,
+  probeValidator,
+  probeFacturxValidator,
+  validateWithVeraPdf,
+  validateWithFacturx,
+  validateWithPdfx,
+} from './validator.js';
 export { stampPdf, placementFor, fontSizeFor, STAMP_OPACITY } from './stamp.js';
 export { splitPdf } from './split.js';
 export { findChromium, launchOptions } from './browser.js';
@@ -38,6 +113,18 @@ export { verifyOutputs, applyPageBudget, extractPages, probeRegex } from './veri
 export { PRODUCT, PRODUCT_NAME, PACKAGE_NAME, VERSION, PRODUCER, RECEIPT_SCHEMA_VERSION, env } from './brand.js';
 export { PRESETS, PRESET_NAMES, presetDefaults, applyPreset } from './presets.js';
 export { PROFILES, PROFILE_NAMES, profileDefaults, applyProfile } from './profiles.js';
+export {
+  FIT_FLOOR,
+  FIT_LADDER,
+  FIT_STRATEGIES,
+  DEFAULT_FIT_SLOT,
+  MAX_FIT_ATTEMPTS,
+  prepareFit,
+  buildCandidates,
+  pickBestAttempt,
+  overflowReasons,
+  buildFitRecord,
+} from './fit.js';
 export {
   buildReceipt,
   writeReceipt,
@@ -85,6 +172,22 @@ export { isPrivateTarget, armRequestPolicy } from './security.js';
 export { measurePageBackgroundAndWidth, buildCleanTemplate, clampLoadWidth } from './template.js';
 export { measureBlockInPage } from './measure.js';
 export {
+  INSPECTOR_SCHEMA,
+  INSPECTOR_TRACE_SCHEMA,
+  INSPECTOR_VERSION,
+  INSPECTOR_MAX_ELEMENTS,
+  buildPageBoxes,
+  predictedPdfTag,
+  headingLevel,
+  collectInspectorInPage,
+  linkFindings,
+  buildInspectorReport,
+  buildLayoutTrace,
+  formatLayoutTrace,
+  traceFileName,
+  writeLayoutTrace,
+} from './inspector.js';
+export {
   PREVIEW_DEFAULT_PORT,
   sheetSizePx,
   buildPreviewReport,
@@ -115,6 +218,37 @@ export {
   meterJobUpdate,
 } from './serve-state.js';
 export { enginePin, doctorChecks, summarizeDoctor, runDoctor, formatDoctorReport } from './doctor.js';
+export {
+  ACID_SCHEMA,
+  ACID_CORPUS_VERSION,
+  ACID_CATEGORIES,
+  ACID_CATEGORY_NAMES,
+  ACID_ZIP_BOMB_PLACEHOLDER,
+  buildAcidCorpus,
+  acidCorpusHash,
+  materializeAcidHtml,
+  acidCorpusManifest,
+  writeAcidCorpus,
+} from './acid-corpus.js';
+export {
+  ACID_SCORECARD_SCHEMA,
+  ACID_SCORECARD_VERSION,
+  ACID_ENGINES,
+  ACID_PROFILES,
+  ACID_PLANNED_PROFILES,
+  ACID_VALIDATOR_PROFILES,
+  probeAcidValidator,
+  probeAcidFacturxValidator,
+  collectAcidEnvironment,
+  acidEnvironmentPin,
+  evaluateAcidChecks,
+  buildAcidScorecard,
+  formatAcidScorecard,
+  formatAcidReport,
+  writeAcidScorecard,
+  acidExitCode,
+  runAcid,
+} from './acid.js';
 export { buildJsonReport, buildBatchJsonReport } from './report.js';
 export { isGlobPattern, isUrlInput, matchGlob, expandGlob, expandInputs } from './glob.js';
 export { parseArgv } from './argv.js';

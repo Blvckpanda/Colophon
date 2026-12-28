@@ -83,13 +83,27 @@ The server adds a separate boundary on top of conversion:
 - **Snapshot limits.** Canvas bitmaps, JS `blob:` URLs, and dynamic iframe DOM
   are not captured; they are documented limitations, not silent guarantees.
 
+### Paged Media Acid Test security cases
+
+The Paged Media Acid Test ([ACID.md](ACID.md)) exercises three security
+scenarios in CI alongside the rest of the corpus: an SSRF document referencing
+literal loopback, RFC1918 and cloud-metadata targets (the gate must block them
+for the private/metadata reason, not merely offline mode); a zip-bomb document
+whose tiny gzip payload expands to 4.2 MB inside page script under a bounded
+wait; and malformed `@font-face` data URIs that must fall back and still print.
+The scorecards record those cases with exact pass/fail/skip reasons. They do
+not replace the container/resource-limit guidance below: per-job cgroup and
+wall-clock limits remain operator responsibilities.
+
 ### Process and deployment
 
 - Chromium is launched headless via Playwright at the pinned version.
 - The Dockerfile runs as the Playwright image's non-root user.
 - The local preview server binds to `127.0.0.1`; the local UI binds to
   loopback and requires a per-session token (carried in the URL) on every route
-  and validates the Host header.
+  (including `/inspector` and `/trace`) and validates the Host header. The
+  inspector trace contains source element selectors/text snippets and layout
+  boxes for local diagnosis; treat an exported trace like the source document.
 - `colophon serve` is intended to sit behind a reverse proxy for TLS,
   connection limits, request logging, and rate limiting.
 
@@ -109,7 +123,13 @@ Be explicit with security reviews about these gaps:
   attacker with a very short TTL could race the decision. Use `--offline`,
   an allowlist, and container egress controls for the strongest posture.
 - **No in-process PDF/A or PDF/UA validator.** A tail is applied, not
-  certified.
+  certified. Print/e-invoice claims run their structural preflight and, where
+  configured, external validator CLIs (veraPDF, Mustangproject, optional PDF/X)
+  with a timeout; those tools are separate processes and their findings are
+  recorded rather than hidden. Invoice XML is capped at 16 MiB and ICC profiles
+  are header-validated before embedding, but the XML is embedded verbatim (only
+  root/guideline checks, no full XML parser), so treat the e-invoice XML as
+  untrusted data just like any other attachment.
 - **No true redaction / PAdES signing / encryption pipeline** in the CLI yet;
   they are roadmap items.
 - **Durable state has no built-in encryption at rest** beyond API key hashing;

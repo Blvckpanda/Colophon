@@ -30,6 +30,7 @@ COPY src ./src
 COPY bin ./bin
 COPY types ./types
 COPY assets/icc ./assets/icc
+COPY assets/fonts ./assets/fonts
 COPY CHANGELOG.md LICENSE ./
 
 # The Playwright image ships a non-root user; run as it. If your platform cannot

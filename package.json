@@ -31,6 +31,7 @@
     "src/",
     "types/",
     "assets/icc/",
+    "assets/fonts/",
     "CHANGELOG.md",
     "LICENSE"
   ],
@@ -41,6 +42,7 @@
     "pretest": "node scripts/corpus/generate.mjs",
     "test": "node --test",
     "docs:check": "node scripts/check-docs.mjs",
+    "acid": "node bin/colophon.js acid",
     "corpus": "node scripts/corpus.mjs",
     "serve": "node bin/colophon.js serve",
     "smoke": "node scripts/smoke.mjs",

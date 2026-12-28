@@ -19,6 +19,7 @@
 
 import fs from 'node:fs';
 import { PDFDocument, StandardFonts, rgb, degrees } from 'pdf-lib';
+import { readPdfVersion, setPdf2Header } from './pdf2.js';
 
 /** The stamp is dark grey at this alpha: visible on screen, faint on paper. */
 export const STAMP_COLOR = rgb(0.5, 0.5, 0.5);
@@ -102,7 +103,8 @@ export async function stampPdf(file, text) {
       opacity: STAMP_OPACITY,
     });
   }
-  const saved = await pdf.save({ updateMetadata: false, useObjectStreams: false });
+  let saved = await pdf.save({ updateMetadata: false, useObjectStreams: false });
+  if (readPdfVersion(bytes) === '2.0') saved = setPdf2Header(saved);
   fs.writeFileSync(file, saved);
   return { pages: pdf.getPageCount(), text: content };
 }

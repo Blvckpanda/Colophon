@@ -28,13 +28,22 @@ claims in one XMP packet.
    `auto` cannot be combined with a flow-forcing profile.
 6. **Page budgets are assertions, not auto-fit.** `maxPages` / `--max-pages`
    requires verification and fails the render when actual pages exceed N.
-   Bounded fit strategies are a separate roadmap feature.
+   *Amended in the 0.10.0 line:* a budget now runs a bounded, explicit fit plan
+   (readable shrink ladder with a 0.9 floor, flow reflow, optional alternate
+   template/slot) before verification; `result.fitPlan` records the chosen
+   strategy/scale and per-section overflow reasons, and unbounded shrinking is
+   still forbidden. See [PROFILES.md](../PROFILES.md).
+7. **PDF 2.0 standards profiles (amended in the 0.10.0 line).** `archive4`
+   (`flow` + `pdfa4`) and `accessible2` (`flow` + `tagged2`) are
+   validator-gated and fail-closed; the PDF 2.0 pair may combine only when both
+   validator runs pass.
 
 ## Consequences
 
 - Users get a clear vocabulary and a smaller set of meaningful combinations.
 - Profiles are honest: the receipt records tails applied, not external
-  validation; validator-gated next-generation profiles are roadmap work.
+  validation; the PDF 2.0 profiles add a fail-closed external validator gate
+  whose version and exact findings are recorded in the receipt.
 - Presets and profiles can evolve independently without turning presets into
   compliance claims.
 - The CLI and library share the same composition rules; the CLI validates for

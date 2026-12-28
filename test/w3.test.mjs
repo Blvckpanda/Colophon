@@ -118,7 +118,8 @@ test('verifyFlow carries the tight candidate instead of assuming scale 1', () =>
   const a = { pages: [{ index: 1, blank: false, clipped: false, text: 'x' }], pageCount: 1 };
   assert.equal(verifyFlow(a, { scale: 0.98 }).scaleApplied, 0.98);
   assert.equal(verifyFlow(a, {}).scaleApplied, 1);
-  // the floor is by construction: below 0.97 is refused by the printer
+  // the floor is enforced in the printer/verifier: below the readable floor
+  // (or above 1) is refused
   assert.equal(verifyFlow(a, { scale: 0.5 }).scaleApplied, 1);
 });
 

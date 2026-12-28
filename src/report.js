@@ -61,6 +61,12 @@ function jsonReportFor(result, meta = {}) {
     layout: result.layout ?? 'section',
     profile: result.profile ?? 'web',
     contentHash: result.contentHash ?? null,
+    pdfa4: result.pdfa4 ?? null,
+    tagged2: result.tagged2 ?? null,
+    print: result.print ?? null,
+    einvoice: result.einvoice ?? null,
+    preflight: result.preflight ?? null,
+    standardsValidation: result.standardsValidation ?? null,
     bundle: result.bundle
       ? {
           format: result.bundle.format ?? null,
@@ -76,6 +82,9 @@ function jsonReportFor(result, meta = {}) {
     // this field `--json` only said `layout: 'flow'` — the what, never the
     // why — and CI could not gate on the auto choice.
     layoutChoice: result.layoutChoice ?? null,
+    // Page-budget fit plan: chosen strategy/scale, ordered attempts, and the
+    // per-section overflow reasons when the budget could not be met.
+    fitPlan: result.fitPlan ?? null,
     // The remaining flow facts a caller can gate on, each null in section
     // mode or when the switch was off: the resolved running footer, the
     // Contents metadata and sheet numbers, the outline mapping, and the

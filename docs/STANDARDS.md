@@ -11,16 +11,36 @@ current state.
 |---|---|---|---|
 | Tagged output, PDF/UA-1-shaped | `--tagged` / `--profile accessible` | Chromium's structure tag tree at the engine pin + deterministic tail (`/Lang`, title-bar preference, XMP with PDF/UA-1 identifier, link alt descriptions) | Shipped; measured with known residue |
 | PDF/A-2b-shaped archive output | `--pdfa` / `--profile archive` | pdfaid XMP + `GTS_PDFA1` OutputIntent bound to the vendored sRGB profile | Shipped; measured fully compliant on artifacts tried |
-| PDF/UA-2 | — | Not implemented | Planned |
-| PDF/A-4 / 4f / 4e | — | Not implemented | Planned |
-| PDF/X-4 / X-6 | — | Not implemented | Planned |
-| Factur-X / ZUGFeRD | — | Not implemented | Planned |
-| PDF 2.0 base output | — | Current output is whatever Chromium emits at the pin; no PDF 2.0 claim | Not claimed |
+| PDF/UA-2 | `--tagged2` / `--profile accessible2` | PDF 2.0 header, pdfuaid:part 2/rev 2024 XMP, single Document root in the PDF 2.0 namespace, FENote notes, Associated Files (MathML), structure destinations; veraPDF `ua2` gate | Shipped; validator-gated fail-closed |
+| PDF/A-4 and PDF/A-4f | `--pdfa4` / `--pdfa4f` / `--profile archive4` | PDF 2.0 header, pdfaid:part 4/rev 2020 XMP (`conformance F` for 4f), sRGB OutputIntent, embedded-font preflight, embedded-file rules; veraPDF `4`/`4f` gate | Shipped; validator-gated fail-closed |
+| Combined PDF/A-4 + PDF/UA-2 | `--profile archive4 --tagged2` (or both flags) | Both PDF 2.0 tails and XMP claims together; both veraPDF flavours must pass | Shipped; allowed only when both validations pass |
+| PDF/X-4 / PDF/X-6 | `--profile print` / `--print` + `--pdfx X-4\|X-6` | GTS_PDFX OutputIntent with embedded ICC profile, PDF/X XMP (`pdfxid:GTS_PDFXVersion`, `pdf:Trapped`, title), bleed/trim/crop boxes, DeviceCMYK crop marks, optional spot-color Separation rewrite; built-in structural preflight; optional external `--pdfx-validator` (fail-closed when configured). `X-6` uses `%PDF-2.0` | Shipped; preflight always recorded, external validator optional |
+| Factur-X / ZUGFeRD | `--profile einvoice` / `--einvoice` + `--einvoice-xml <file>` | PDF/A-3b archival path: embedded CII XML as `factur-x.xml` with `/AFRelationship /Alternative`, PDF/A-3b + Factur-X extension schema XMP (`fx:DocumentType`, `DocumentFileName`, `Version`, `ConformanceLevel`), sRGB `GTS_PDFA1` intent; structural preflight; **mandatory veraPDF `3b` + Mustangproject gates** | Shipped; validator-gated fail-closed |
+| PDF 2.0 base output | `--pdfa4` / `--tagged2` | Header `%PDF-2.0`; no claim without one of the profiles above | Shipped as the path under the two profiles |
 
-No in-process external validator runs during conversion. **Measure your actual
-artifact** before relying on a standards claim; the receipt records the tails
-Colophon applied, not a third-party verdict. The proof sheet says so on its
-face.
+For the PDF 1.7 profiles (`accessible`, `archive`), no external validator runs
+inside conversion: **measure your actual artifact** before relying on the
+claim; the receipt records the tails Colophon applied, not a third-party
+verdict. The proof sheet says so on its face.
+
+The **PDF 2.0 pack is different and fail-closed.** When `pdfa4`/`tagged2` is
+requested, Colophon runs the validator named by `--validator`,
+`COLOPHON_VERAPDF`, or `verapdf` on PATH after the finishing passes:
+
+- `archive4` → veraPDF flavour `4` (or `4f` when attachments are supplied or
+  `--pdfa4f` is explicit);
+- `accessible2` → veraPDF flavour `ua2`;
+- combined → both runs; the conversion passes only when **both** are
+  compliant.
+
+The gate fails closed: a missing validator binary, a timeout, an unparseable
+report, an unexpected exit code, non-compliance, or a structural preflight
+error sets `verification.ok = false` and the CLI exits 1. The artifact is still
+written for diagnosis. The receipt records the validator name and version,
+each claim's flavour/compliance/counts, and every failed rule's specification,
+clause, test number, description, object, test, and contexts. No pre-measured
+"fully compliant" assertion is made for arbitrary documents: the recorded
+validator result for that artifact is the evidence.
 
 ## Tagged output: measured result and residue
 
@@ -82,26 +102,67 @@ the tail. Exotic color spaces, JPEG 2000, unembedded fonts, or transparency
 the engine cannot express can produce validator findings. Validate the actual
 artifact.
 
+## Print and e-invoice gates
+
+- **Print (`print` profile)** always runs the built-in preflight: missing or
+  wrong `pdfxid:GTS_PDFXVersion`/`pdf:Trapped`/title, missing `GTS_PDFX` output
+  intent or `DestOutputProfile`, unembedded fonts, encryption, and
+  missing/invalid page boxes are errors (fail verification). DeviceRGB content
+  left in the page streams, transparency, configured-but-unused spot colors,
+  and RGB content with a CMYK intent are recorded as warnings in the result and
+  receipt. When `--pdfx-validator` (or `COLOPHON_PDFX_VALIDATOR`) is set,
+  Colophon invokes `<cmd> --validate <file> --standard PDF/X-4|PDF/X-6` and
+  fails closed on a missing command, timeout, or non-zero exit. No external
+  PDF/X validator binary is bundled; the built-in preflight is always the
+  gate.
+- **E-invoice (`einvoice` profile)** is gated fail-closed by two mandatory
+  external checks after the finishing passes: veraPDF flavour `3b` (PDF/A-3b;
+  `--validator` / `COLOPHON_VERAPDF` / `verapdf`) and Mustangproject
+  (`--no-notices --action validate --source <pdf>`; `--facturx-validator` /
+  `COLOPHON_MUSTANG` / `mustang`; `.jar` runs with `java -jar`, `.mjs`/`.js`
+  with `node`). Both validator identities/versions and findings are recorded
+  in `standardsValidation` (`claims` for veraPDF, `additionalValidators[0]` for
+  Factur-X). A missing binary, timeout, unparseable XML report, non-zero exit,
+  or invalid verdict fails verification and the CLI exits 1 while keeping the
+  artifact for diagnosis.
+- **Truth note:** the code path for both profiles and their preflight/validator
+  plumbing is covered by hermetic tests with fake validator scripts and by
+  browser-backed conversions; running the real external validators on your own
+  artifacts is still required for a third-party claim.
+
 ## Flow-only rules
 
 - `--tagged`: flow only (profile `accessible` sets flow).
 - `--pdfa`: flow only (profile `archive` sets flow).
-- `--tagged` + `--pdfa`: refused.
-- `--profile accessible` + `--profile archive`: not expressible as one
-  profile; passing flags for both produces the same refusal.
+- `--pdfa4`: flow only (profile `archive4` sets flow).
+- `--tagged2`: flow only (profile `accessible2` sets flow).
+- `--tagged` + `--pdfa`: refused (PDF 1.7 one-claim XMP constraint).
+- `--tagged` + `--tagged2` / `--pdfa` + `--pdfa4` / `--pdfa4` + `--tagged` /
+  `--pdfa` + `--tagged2`: refused as mixed-generation or duplicate claims.
+- `--pdfa4` + `--tagged2`: allowed as the PDF 2.0 combined claim, and the
+  conversion passes only when **both** validator runs pass.
+- `--print` / `--profile print` (including `--pdfx`, `--bleed`,
+  `--icc-profile`, `--spot-color`, crop-mark flags) and `--einvoice` /
+  `--profile einvoice` are flow-only; `print` refuses `pdfa`/`pdfa4`/`tagged`/
+  `tagged2`/`attachments`/`einvoice`, and `einvoice` refuses `print`/`pdfx`,
+  `pdfa`/`pdfa4`, `tagged`/`tagged2`, `attachments`.
 
-The refusal is deliberate and fail-closed: Colophon would rather exit 2 than
-emit a file claiming two identifications that the measured model rejects.
+The refusals are deliberate and fail-closed: Colophon would rather exit 2 than
+emit a file claiming identifications the measured model rejects.
 
-## Planned next-generation profiles
+## Acid Test standards cases
+
+The Paged Media Acid Test includes active standards cases for every shipped
+profile: `standards-pdfua1`, `standards-pdfa2b`, `standards-pdfua2`,
+`standards-pdfa4`, `standards-pdfx4` (`print`), and `standards-facturx`
+(`einvoice`). Validator-gated cases skip with an exact reason when the
+required validator is unavailable (veraPDF for `archive4`/`accessible2`/
+`einvoice`, Mustangproject as well for `einvoice`). See [ACID.md](ACID.md).
 
 | Item | What it must deliver | Notes |
 |---|---|---|
-| PDF/UA-2 | PDF 2.0 tagged structure, 2024 requirements including notes/MathML/structure destinations/Associated Files, automated validation, reading-order review | The PDF Association publishes PDF/UA-2 (ISO 14289-2:2024); veraPDF lists a UA-2 profile. Requires a PDF 2.0-capable writer/engine path. |
-| PDF/A-4 / 4f / 4e | PDF 2.0 archival output; 4f for embedded files, 4e for engineering | Needs PDF 2.0 output and XMP conformance changes. |
-| PDF/X-4 / X-6 | Print-ready output with output intent, CMYK/spot colors, bleed/marks, preflight | Needs color management and print-production pipeline. |
-| Factur-X / ZUGFeRD | Hybrid invoice: archival PDF with embedded XML and the required relationship/metadata | Starts from the archival path; attachment rules differ by profile version. |
-| Combined claims | An artifact that truthfully satisfies both accessibility and archival profiles, with validator evidence | Revisit the one-claim XMP constraint when the PDF 2.0 path lands. |
+| PDF/A-4e | Engineering-flavoured PDF/A-4 conformance | Base 4 and 4f are shipped; 4e is not claimed |
+| ZUGFeRD 1.0 / alternate Factur-X versions | Legacy ZUGFeRD schema or future Factur-X versions | The shipped e-invoice path writes Factur-X 1.0 XMP; library options override file name/version/conformance |
 
 See [ROADMAP.md](ROADMAP.md) for acceptance criteria.
 
@@ -114,25 +175,53 @@ Run a named validator on the actual output, for example veraPDF:
 colophon report.html --flow --tagged -o out/report.pdf
 verapdf -f ua1 out/report.pdf
 
-# Archive artifact
+# Archive artifact (PDF/A-2b)
 colophon report.html --flow --pdfa -o out/report-a.pdf
 verapdf -f 2b out/report-a.pdf
+
+# PDF 2.0 profiles — Colophon runs the validator gate itself
+colophon report.html --profile archive4 --attach data.xml -o out/report-a4f.pdf
+colophon report.html --profile accessible2 -o out/report-ua2.pdf
+colophon report.html --profile archive4 --tagged2 -o out/report-a4ua2.pdf
+
+# Print (PDF/X) and e-invoice (Factur-X on PDF/A-3b)
+colophon brochure.html --profile print --pdfx X-4 -o out/brochure.pdf
+colophon invoice.html --profile einvoice --einvoice-xml invoice.xml -o out/invoice.pdf
+verapdf -f 3b out/invoice.pdf
+mustang --no-notices --action validate --source out/invoice.pdf
 ```
 
-Colophon does not ship veraPDF or run it inside `convert()`. If you need
-validator-gated CI, run the validator yourself on the artifact and fail the
-build on its exit code; attach its report next to the Colophon receipt.
+For the PDF 2.0 profiles, install a veraPDF CLI and point `--validator` or
+`COLOPHON_VERAPDF` at it (default: `verapdf` on PATH). The conversion invokes
+`verapdf -f 4|4f|ua2 --format xml <artifact>`; a pass is required to satisfy
+verification. You can also run the validator yourself on the artifact; the
+receipt already records its version and exact findings.
 
 ## Truth table for receipts
 
 When a receipt says:
 
-- `checks[id=tagged].ok === true`: the tagged tail was applied. It does **not**
-  mean veraPDF passed.
+- `checks[id=tagged].ok === true`: the PDF/UA-1-shaped tail was applied. It
+  does **not** mean veraPDF passed.
 - `checks[id=pdfa].ok === true`: the PDF/A-2b-shaped tail was applied. It does
   **not** mean veraPDF passed.
+- `checks[id=pdfa4].ok === true` / `checks[id=tagged2].ok === true`: the PDF
+  2.0 tail was applied. The gate result is the separate
+  `checks[id=standards-validation]` row and the top-level `standardsValidation`
+  object: `{ ok, validator: { name, version }, claims, findings, error,
+  preflight, structure }`. `findings` holds the exact failed rules reported by
+  the validator (clause, test number, description, contexts).
+- `checks[id=print].ok === true` / `checks[id=einvoice].ok === true`: the
+  print/e-invoice tail was applied. `checks[id=preflight].ok` and the
+  top-level `preflight` block record Colophon's built-in preflight findings and
+  warnings; for `print` with no external validator configured,
+  `standardsValidation.preflightOnly === true` states that only the built-in
+  preflight ran. For `einvoice`, `standardsValidation.claims` holds the
+  veraPDF `PDF/A-3b` (`3b`) result and `standardsValidation.additionalValidators`
+  holds the Mustangproject Factur-X result.
 - `status === "passed"`: Colophon's self-verification passed (page count,
-  blank/clipped/overflow checks, probe, page budget when set).
+  blank/clipped/overflow checks, probe, page budget when set, and any requested
+  PDF 2.0 validator gate).
 - `status === "failed"`: a Colophon check failed; the receipt still records the
   artifact hash and checks so the failure can be diagnosed.
 

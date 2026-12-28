@@ -1,5 +1,10 @@
 # Glossary
 
+**Associated File / AF** — a file attached to a PDF catalog or structure element
+with an `AFRelationship` and an embedded-file stream; PDF/A-4f and PDF/UA-2
+constrain these. The PDF 2.0 pack embeds `--attach` files and source `<math>`
+MathML as Associated Files.
+
 **Artifact** — the final PDF (or a derived file such as a proof sheet). The
 master PDF is the primary artifact; email variants, split parts, receipts, and
 proof sheets are side artifacts.
@@ -48,11 +53,31 @@ checked.
 **Layout engine** — section or flow; the strategy that turns the clean
 document into pages. `--layout auto` measures first and picks one.
 
+**Layout trace** — the exported JSON record of the page-layout inspector
+(`schema: colophon-layout-trace`): geometry, boxes, pages with break decisions
+and overlays, source-to-page mapping, reading order, and linked findings. A
+diagnostic artifact, not a render receipt; see `colophon preview --trace` and
+`GET /trace`.
+
 **Master** — the primary output PDF.
 
-**Page budget** — `--max-pages N` / `maxPages`: a verification contract that
-fails when the finished PDF exceeds N pages. Assertion only in 0.10.0; fit
-plans are planned.
+**Page inspector** — the visual page model in `colophon preview` and the local
+UI: page and margin boxes, break decisions, source-to-page mapping, overflow
+and clipping overlays, a predicted tag / reading-order view, and findings
+linked to source DOM nodes.
+
+**FENote** — a PDF 2.0 note-related structure element type used for
+notes/asides/footnotes in the PDF 2.0 namespace; the PDF/UA-2 tail normalises
+Chromium note tags to `/FENote` with deterministic IDs.
+
+**Fit plan** — the bounded page-budget strategy recorded in `result.fitPlan`
+(and the receipt): ordered attempts across a readable shrink ladder (floor
+0.9), reflow into flow layout, and an optional alternate template/slot; plus
+the chosen strategy/scale and per-section overflow reasons.
+
+**Page budget** — `--max-pages N` / `maxPages`: a page-count contract. Colophon
+tries the bounded fit plan first and fails verification only when the finished
+PDF still exceeds N pages; see **Fit plan**.
 
 **Prelude / hero** — content before the first detected section, printed as a
 cover/prelude page.
@@ -66,8 +91,9 @@ attest, with a declared target profile.
 **Producer** — PDF Info/XMP field naming the generating software:
 `colophon <version>`.
 
-**Profile** — a contract bundle (`web`, `document`, `accessible`, `archive`)
-that selects layout/standards flags. Composes with presets.
+**Profile** — a contract bundle (`web`, `document`, `accessible`, `archive`,
+`archive4`, `accessible2`) that selects layout/standards flags. Composes with
+presets.
 
 **Proof sheet** — a separate one-page PDF generated from a render receipt. It
 never alters the master.
@@ -89,12 +115,24 @@ loopback, link-local, and metadata address ranges by default.
 **Shrink-to-fit** — the closed loop in section layout: print, count pages, and
 reduce scale only as much as needed until a section fits on one sheet.
 
-**Standards tail** — the flow-only passes that add tagged metadata or PDF/A-2b
-identification to a finished print.
+**Standards tail** — the flow-only passes that add tagged metadata, PDF/A-2b
+identification, or the PDF 2.0 pack (PDF/A-4/4f, PDF/UA-2) to a finished print.
+The PDF 2.0 tail also writes the PDF 2.0 header, structure namespace, notes,
+Associated Files, and structure destinations, and invokes the validator gate.
+
+**Structure destination / SD** — a `/SD` entry pointing a link, outline item, or
+OpenAction at a target structure element; required for accessible internal
+navigation in PDF/UA-2.
 
 **Tagged PDF** — PDF with a logical structure tree and marked content for
-accessibility and reuse. Colophon's tagged tail is PDF/UA-1-shaped and measured
-with known engine residue.
+accessibility and reuse. Colophon's tagged tail is PDF/UA-1-shaped; the PDF/UA-2
+path adds the PDF 2.0 structure namespace, notes, Associated Files, structure
+destinations, and requires a passing validator gate.
+
+**Validator gate** — the fail-closed PDF 2.0 check that runs an external
+veraPDF-compatible CLI per requested claim (`4`, `4f`, `ua2`) and records the
+validator name, version, counts, and exact findings in the receipt; a missing,
+malformed, or non-compliant result fails verification.
 
 **Template (in code)** — `src/template.js` builds the clean printing document.
 This is unrelated to a planned "document template" product feature.
@@ -108,13 +146,32 @@ legacy command alias and in `TYMPAN_*` environment fallbacks.
 **XMP** — Extensible Metadata Platform, the RDF/XML metadata packet in a PDF.
 Standards tails write deterministic XMP with fixed dates and producer.
 
-**PDF/A** — ISO archival PDF family. Shipped shape: PDF/A-2b (flow-only).
-PDF/A-4/4f/4e are planned.
+**PDF/A** — ISO archival PDF family. Shipped shapes: PDF/A-2b (flow-only,
+measured), PDF/A-4/4f (flow-only, PDF 2.0, validator-gated fail-closed), and
+PDF/A-3b as the archival path of the Factur-X `einvoice` profile. PDF/A-4e is
+planned.
 
-**PDF/UA** — ISO accessible PDF standard. Shipped shape: tagged output with
-the PDF/UA-1 identifier and measured residue. PDF/UA-2 is planned.
+**PDF/UA** — ISO accessible PDF standard. Shipped shapes: tagged output with the
+PDF/UA-1 identifier and measured residue, and PDF/UA-2 (flow-only, PDF 2.0,
+validator-gated fail-closed).
 
-**PDF/X** — ISO print-exchange family. Planned (PDF/X-4/X-6).
+**PDF/X** — ISO print-exchange family. Shipped for PDF/X-4 and PDF/X-6
+through the `print` profile, with built-in structural preflight, bleed/trim/crop
+boxes, GTS_PDFX output intent, and optional external validator gate.
 
 **Factur-X / ZUGFeRD** — hybrid e-invoice combining a PDF with embedded XML.
-Planned.
+Shipped through the `einvoice` profile on the PDF/A-3b archival path, gated by
+veraPDF `3b` and Mustangproject.
+
+**Paged Media Acid Test** — Colophon's public, versioned test corpus and
+`colophon acid` runner covering modern CSS, paged media, international text,
+standards, security, and scale. It publishes per-engine/profile scorecards with
+a pinned environment and exact pass/fail/skip reasons. See [ACID.md](ACID.md).
+
+**Acid scorecard** — the JSON/Markdown result of an Acid Test run
+(`schema: colophon-acid-scorecard`), including the pinned environment, corpus
+version/hash, engine/profile summaries, and every run's status and reason.
+
+**Known gap (Acid Test)** — a corpus check marked as a documented
+Chromium/Colophon limitation. It still reports `fail` on the scorecard; the
+default exit code ignores known-gap failures while `--strict` promotes them.

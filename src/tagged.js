@@ -42,6 +42,14 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { PDFArray, PDFDict, PDFHexString, PDFName, PDFRawStream, PDFRef, PDFString } from 'pdf-lib';
 import { PRODUCER } from './brand.js';
+import {
+  PDF_A4_PART,
+  PDF_A4_REV,
+  PDF_A4F_CONFORMANCE,
+  PDF_UA2_VERSION,
+  PDF_UA2_REV,
+  applyPdf2Tail,
+} from './pdf2.js';
 
 /** The mirrored fixed epoch: same semantics as finalize.js's FIXED_DATE. */
 export const TAGGED_XMP_DATE = '2000-01-01T00:00:00Z';
@@ -102,6 +110,7 @@ function xmlEscape(s) {
  */
 export function buildTaggedXmp(opts = {}) {
   const producer = opts.producer ?? PRODUCER;
+  if (opts.pdfa4 || opts.tagged2) return buildPdf2Xmp({ ...opts, producer });
   const lines = [
     '<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>',
     '<x:xmpmeta xmlns:x="adobe:ns:meta/">',
@@ -154,6 +163,100 @@ export function buildTaggedXmp(opts = {}) {
 }
 
 /**
+ * PDF 2.0 XMP packet for PDF/A-4/4f and/or PDF/UA-2 (and their combination).
+ * Keeps the predefined-schema-only rule for archive packets; a combined
+ * archive + accessibility packet declares the pdfuaid schema explicitly so a
+ * PDF/A-4 validator sees it as an extension schema. The validator gate is the
+ * final judge, not this writer.
+ */
+function buildPdf2Xmp(opts = {}) {
+  const producer = opts.producer ?? PRODUCER;
+  const is4f = opts.pdfa4Conformance === '4f';
+  const ns = [
+    'xmlns:dc="http://purl.org/dc/elements/1.1/"',
+    'xmlns:pdf="http://ns.adobe.com/pdf/1.3/"',
+    'xmlns:xmp="http://ns.adobe.com/xap/1.0/"',
+  ];
+  if (opts.pdfa4) ns.push('xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/"');
+  if (opts.tagged2) ns.push('xmlns:pdfuaid="http://www.aiim.org/pdfua/ns/id/"');
+  const lines = [
+    '<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>',
+    '<x:xmpmeta xmlns:x="adobe:ns:meta/">',
+    ' <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">',
+  ];
+  if (opts.pdfa4 && opts.tagged2) {
+    lines.push(
+      '  <rdf:Description rdf:about="" xmlns:pdfaExtension="http://www.aiim.org/pdfa/ns/extension/" xmlns:pdfaSchema="http://www.aiim.org/pdfa/ns/schema#" xmlns:pdfaProperty="http://www.aiim.org/pdfa/ns/property#">',
+      '   <pdfaExtension:schemas>',
+      '    <rdf:Bag>',
+      '     <rdf:li rdf:parseType="Resource">',
+      '      <pdfaSchema:schema>PDF/UA Universal Accessibility Schema</pdfaSchema:schema>',
+      '      <pdfaSchema:namespaceURI>http://www.aiim.org/pdfua/ns/id/</pdfaSchema:namespaceURI>',
+      '      <pdfaSchema:prefix>pdfuaid</pdfaSchema:prefix>',
+      '      <pdfaSchema:property>',
+      '       <rdf:Seq>',
+      '        <rdf:li rdf:parseType="Resource">',
+      '         <pdfaProperty:name>part</pdfaProperty:name>',
+      '         <pdfaProperty:valueType>Integer</pdfaProperty:valueType>',
+      '         <pdfaProperty:category>external</pdfaProperty:category>',
+      '         <pdfaProperty:description>PDF/UA part</pdfaProperty:description>',
+      '        </rdf:li>',
+      '        <rdf:li rdf:parseType="Resource">',
+      '         <pdfaProperty:name>rev</pdfaProperty:name>',
+      '         <pdfaProperty:valueType>Integer</pdfaProperty:valueType>',
+      '         <pdfaProperty:category>external</pdfaProperty:category>',
+      '         <pdfaProperty:description>PDF/UA revision</pdfaProperty:description>',
+      '        </rdf:li>',
+      '       </rdf:Seq>',
+      '      </pdfaSchema:property>',
+      '     </rdf:li>',
+      '    </rdf:Bag>',
+      '   </pdfaExtension:schemas>',
+      '  </rdf:Description>'
+    );
+  }
+  lines.push(
+    `  <rdf:Description rdf:about="" ${ns.join(' ')}>`,
+    '   <dc:format>application/pdf</dc:format>'
+  );
+  if (opts.title) {
+    lines.push(`   <dc:title><rdf:Alt><rdf:li xml:lang="x-default">${xmlEscape(opts.title)}</rdf:li></rdf:Alt></dc:title>`);
+  }
+  if (opts.author) {
+    lines.push(`   <dc:creator><rdf:Bag><rdf:li>${xmlEscape(opts.author)}</rdf:li></rdf:Bag></dc:creator>`);
+  }
+  if (opts.subject) {
+    lines.push(`   <dc:description><rdf:Alt><rdf:li xml:lang="x-default">${xmlEscape(opts.subject)}</rdf:li></rdf:Alt></dc:description>`);
+  }
+  if (opts.creator) {
+    lines.push(`   <xmp:CreatorTool>${xmlEscape(opts.creator)}</xmp:CreatorTool>`);
+  }
+  lines.push(`   <pdf:Producer>${xmlEscape(producer)}</pdf:Producer>`);
+  lines.push(`   <xmp:CreateDate>${TAGGED_XMP_DATE}</xmp:CreateDate>`);
+  lines.push(`   <xmp:ModifyDate>${TAGGED_XMP_DATE}</xmp:ModifyDate>`);
+  if (opts.pdfa4) {
+    lines.push(
+      `   <pdfaid:part>${PDF_A4_PART}</pdfaid:part>`,
+      `   <pdfaid:rev>${PDF_A4_REV}</pdfaid:rev>`
+    );
+    if (is4f) lines.push(`   <pdfaid:conformance>${PDF_A4F_CONFORMANCE}</pdfaid:conformance>`);
+  }
+  if (opts.tagged2) {
+    lines.push(
+      `   <pdfuaid:part>${PDF_UA2_VERSION}</pdfuaid:part>`,
+      `   <pdfuaid:rev>${PDF_UA2_REV}</pdfuaid:rev>`
+    );
+  }
+  lines.push(
+    '  </rdf:Description>',
+    ' </rdf:RDF>',
+    '</x:xmpmeta>',
+    '<?xpacket end="w"?>'
+  );
+  return lines.join('\n') + '\n';
+}
+
+/**
  * Apply the tagged tail to a loaded print, in place. Deterministic by
  * construction: dictionary keys are set in one fixed order, the XMP is
  * generated from the supplied fields only.
@@ -196,7 +299,7 @@ export function applyStandardsTail(doc, opts = {}) {
   // pretended: without `--pdfa` no OutputIntent lands and no claim is
   // written. N=3: the profile is RGB; the bytes are the measured sRGB
   // characterization (see assets/icc/README.md), never synthesized.
-  if (opts.pdfa) {
+  if (opts.pdfa || opts.pdfa4) {
     const profileRef = ctx.nextRef();
     ctx.assign(profileRef, PDFRawStream.of(ctx.obj({ N: 3 }), loadSrgbProfile()));
     const intentRef = ctx.nextRef();
@@ -241,6 +344,16 @@ export function applyStandardsTail(doc, opts = {}) {
       dict.set(PDFName.of('Contents'), PDFString.of(uriText));
     }
   }
+
+  // PDF 2.0 pack: attachments/embedded-file rules, structure namespace +
+  // Document root, notes, MathML Associated Files. The caller (finalize.js)
+  // applies structure destinations after the outline is written, then runs
+  // the structural preflight and the external validator gate.
+  let pdf2Info = null;
+  if (opts.pdfa4 || opts.tagged2) {
+    pdf2Info = applyPdf2Tail(doc, opts);
+  }
+  return pdf2Info ? { pdf2: pdf2Info } : null;
 }
 
 /**
@@ -271,6 +384,10 @@ export function inspectTagged(bytes) {
   const outputIntent = /\/GTS_PDFA1\b/.test(text);
   const pdfaidMatch = text.match(/<pdfaid:part>\s*([^<\s]+)/);
   const conformanceMatch = text.match(/<pdfaid:conformance>\s*([^<\s]+)/);
+  const versionMatch = /^%PDF-(\d+\.\d+)/.exec(text);
+  const uaRevMatch = text.match(/<pdfuaid:rev>\s*([^<\s]+)/);
+  const pdfaRevMatch = text.match(/<pdfaid:rev>\s*([^<\s]+)/);
+  const countOf = (re) => (text.match(re) || []).length;
   return {
     structTreeRoot,
     markInfo,
@@ -282,5 +399,16 @@ export function inspectTagged(bytes) {
     pdfaid: pdfaidMatch ? pdfaidMatch[1] : null,
     pdfaConformance: conformanceMatch ? conformanceMatch[1] : null,
     tagged: structTreeRoot && markInfo && !!uaId,
+    version: versionMatch ? versionMatch[1] : null,
+    pdf2Header: versionMatch ? versionMatch[1] === '2.0' : false,
+    pdfaRev: pdfaRevMatch ? pdfaRevMatch[1] : null,
+    uaRev: uaRevMatch ? uaRevMatch[1] : null,
+    pdf2Namespace: text.includes('http://iso.org/pdf2/ssn'),
+    embeddedFileCount: countOf(/\/Type\s*\/EmbeddedFile\b/g),
+    afRelationshipCount: countOf(/\/AFRelationship\b/g),
+    associatedFileCount: countOf(/\/AF\s*\[/g),
+    structureDestinationCount: countOf(/\/SD\s*\[/g),
+    noteCount: countOf(/\/S\s*\/FENote\b/g),
+    formulaCount: countOf(/\/S\s*\/Formula\b/g),
   };
 }

@@ -53,7 +53,7 @@ and detailed notes are in [COMPETITORS.md](COMPETITORS.md).
 | PDFreactor | Own document engine, deep paged layout, print/CMYK/bleed/marks, signatures, forms, Inspector, cloud/on-prem | Own engine, not Chromium; public feature list highlights PDF/A up to 3u and PDF/UA-1 (newer material lists UA-2 / PDF/A-4 combos — verify manual); commercial |
 | WeasyPrint 70 | Open-source paged media, broad CSS Paged Media/GCPM, CLI lists PDF/A-4 variants, PDF/UA-2, PDF/X variants | Docs say generated PDF/A and PDF/UA are **not guaranteed valid**; not a browser engine (no JS execution; flex/grid partial; `writing-mode` unsupported) |
 | Wrapper APIs (Gotenberg, hosted services) | Convenience, scale, operations | Inherit engine ceilings; rarely return a proof/receipt contract or source-linked findings |
-| **Colophon 0.10.0** | Browser-grade engine + two layout engines + profiles + verification + deterministic receipts + separate proof sheets + capture bundle/replay + debug tools | Paged-media typesetting is thinner than the document engines; PDF/UA-2, PDF/A-4, PDF/X, Factur-X, forms, signatures, encryption are roadmap/not shipped |
+| **Colophon 0.10.0** | Browser-grade engine + two layout engines + profiles + verification + deterministic receipts + separate proof sheets + capture bundle/replay + validator-gated PDF 2.0 profiles (PDF/A-4/4f, PDF/UA-2) + print (PDF/X-4/X-6) and e-invoice (Factur-X on PDF/A-3b) profiles + page-layout inspector/trace + debug tools | Paged-media typesetting is thinner than the document engines; fine-grained CMYK conversion beyond exact spot-color mapping, forms, signatures, and encryption are roadmap/not shipped; PDF 2.0, print, and e-invoice claims rely on their preflight/validator gates |
 
 ## The concept: a print compiler
 
@@ -70,7 +70,8 @@ URL / HTML / template + data
   Verify + measure              page counts, probes, fill, overflow, output bytes
         │
         ▼
-  Standards tail + finishing    deterministic metadata, tagged output, PDF/A-2b,
+  Standards tail + finishing    deterministic metadata, PDF/UA-1, PDF/A-2b,
+        │                       PDF/A-4/4f, PDF/UA-2 (validator-gated),
         │                       watermark, minify, split
         ▼
   PDF + receipt + proof sheet   the artifact and the record of how it was made
@@ -109,10 +110,10 @@ where possible.
   pixel-golden regression, `colophon lint` explains layout findings, and
   `--receipt` gives CI a stable contract.
 
-**Users the roadmap serves next:**
+**The roadmap serves next:**
 
-- Regulated teams needing PDF/UA-2, PDF/A-4, PDF/X-4/X-6, or Factur-X/ZUGFeRD
-  output with validator-backed receipts. See [ROADMAP.md](ROADMAP.md).
+- Regulated teams needing PDF/A-4/4f or PDF/UA-2 output (validator-gated) now,
+  print (PDF/X-4/X-6) and e-invoice (Factur-X/ZUGFeRD) profiles next. See [ROADMAP.md](ROADMAP.md).
 - Publishers needing richer paged-media typesetting (footnotes, running
   strings, indexes) beyond what Chromium's print pipeline offers.
 - Mail operations needing page-budget fitting strategies and variable-data
@@ -125,9 +126,13 @@ is:
 
 > **Give high-stakes HTML documents a verified PDF outcome, with a receipt.**
 
-The shipped profile paths (`--profile accessible`, `--profile archive`) and the
-receipt/proof pair are the first concrete expression of that wedge. The next
-step is validator-backed next-generation profiles and page-budget fitting.
+The shipped profile paths (`accessible`, `archive`, and the validator-gated
+`archive4` and `accessible2`), the bounded page-budget fit plan, the page-layout
+inspector with trace export, and the receipt/proof pair are the first concrete
+expressions of that wedge. The Paged Media Acid Test (implemented in the 0.10.0
+line; verification pending in [PROGRESS.md](PROGRESS.md)) turns those claims
+into a public, repeatable scorecard with honest gaps. The next milestone is
+print and e-invoice profiles.
 
 ## Relationship to Tympan
 
@@ -165,8 +170,8 @@ window.
 
 ## How we know we are succeeding
 
-- The **Paged Media Acid Test** corpus (planned) becomes the public benchmark
-  buyers cite.
+- The **Paged Media Acid Test**'s public, pinned-environment scorecards — with
+  honest known gaps and skip reasons — become the benchmark buyers cite.
 - A receipt is trusted in CI and audit because every claim in it maps to a
   measured check, a named validator, or an explicitly marked unverified item.
 - Teams stop manually checking every PDF page and start reviewing diffs.

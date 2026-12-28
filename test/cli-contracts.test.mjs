@@ -97,6 +97,54 @@ test('CLI: bad page budget value is a usage error', () => {
   });
 });
 
+test('CLI: fit flags validate before any browser launch', () => {
+  withInput((dir, file) => {
+    const missingBudget = run([file, '--fit-template', path.join(dir, 'template.html')], dir);
+    assert.equal(missingBudget.status, 2);
+    assert.match(missingBudget.stderr, /--fit-template requires --max-pages/);
+
+    const missingTemplate = run([file, '--max-pages', '2', '--fit-slot', 'x'], dir);
+    assert.equal(missingTemplate.status, 2);
+    assert.match(missingTemplate.stderr, /--fit-slot requires --fit-template/);
+
+    const noFile = run([file, '--max-pages', '2', '--fit-template', path.join(dir, 'missing.html')], dir);
+    assert.equal(noFile.status, 2);
+    assert.match(noFile.stderr, /--fit-template not found/);
+  });
+});
+
+test('CLI: PDF 2.0 flags validate before any browser launch', () => {
+  withInput((dir, file) => {
+    const pdfa4Deck = run([file, '--pdfa4'], dir);
+    assert.equal(pdfa4Deck.status, 2);
+    assert.match(pdfa4Deck.stderr, /--pdfa4 applies to --flow only/);
+
+    const tagged2Deck = run([file, '--tagged2'], dir);
+    assert.equal(tagged2Deck.status, 2);
+    assert.match(tagged2Deck.stderr, /--tagged2 applies to --flow only/);
+
+    const bothArchive = run([file, '--flow', '--pdfa', '--pdfa4'], dir);
+    assert.equal(bothArchive.status, 2);
+    assert.match(bothArchive.stderr, /--pdfa and --pdfa4 cannot combine/);
+
+    const bothAccess = run([file, '--flow', '--tagged', '--tagged2'], dir);
+    assert.equal(bothAccess.status, 2);
+    assert.match(bothAccess.stderr, /--tagged and --tagged2 cannot combine/);
+
+    const mixed = run([file, '--flow', '--pdfa4', '--tagged'], dir);
+    assert.equal(mixed.status, 2);
+    assert.match(mixed.stderr, /--pdfa4 cannot combine with --tagged/);
+
+    const attachNoClaim = run([file, '--flow', '--attach', path.join(dir, 'missing.txt')], dir);
+    assert.equal(attachNoClaim.status, 2);
+    assert.match(attachNoClaim.stderr, /--attach requires --pdfa4 or --tagged2/);
+
+    const attachMissing = run([file, '--profile', 'archive4', '--attach', path.join(dir, 'missing.txt')], dir);
+    assert.equal(attachMissing.status, 2);
+    assert.match(attachMissing.stderr, /--attach not found/);
+  });
+});
+
 test('CLI: replay requires an existing bundle before any browser launch', () => {
   withInput((dir) => {
     const missing = run(['replay', path.join(dir, 'missing.colophon.json')], dir);

@@ -34,8 +34,11 @@ This page is the exact map. Entries before 0.10.0 in
 
 - **`--profile` / `profile`** — `web`, `document`, `accessible`, `archive`.
   Profiles compose with presets; explicit flags win. See [PROFILES.md](PROFILES.md).
-- **`--max-pages` / `maxPages`** — verification fails when the finished PDF
-  exceeds N pages; `verification.pageBudget` and the receipt record it.
+- **`--max-pages` / `maxPages`** — runs a bounded fit plan (readable shrink
+  ladder floor 0.9, flow reflow, optional alternate template/slot) and fails
+  verification when the finished PDF still exceeds N pages;
+  `verification.pageBudget`, `result.fitPlan`, the receipt, and the proof sheet
+  record the outcome.
 - **`--receipt <path>` / library receipt helpers** — deterministic JSON render
   receipts with hashes, checks, warnings, and engine identity. See
   [RECEIPT.md](RECEIPT.md).

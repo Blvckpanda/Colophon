@@ -107,8 +107,10 @@ These are different layers and must not be confused.
 standard.
 
 **Profile** — a contract about the PDF:
-`web`, `document`, `accessible`, `archive`. Profiles set only the flags that
-define the contract and compose with presets. Explicit flags always win.
+`web`, `document`, `accessible`, `archive`, `archive4`, `accessible2`, `print`,
+`einvoice`.
+Profiles set only the flags that define the contract and compose with presets.
+Explicit flags always win.
 
 | Profile | Defaults | Current promise |
 |---|---|---|
@@ -116,11 +118,16 @@ define the contract and compose with presets. Explicit flags always win.
 | `document` | `flow`, `pageNumbers` | Flowing document with page numbers |
 | `accessible` | `flow`, `tagged` | Tagged output with deterministic `/Lang`, title-bar preference, XMP, PDF/UA-1 identifier |
 | `archive` | `flow`, `pdfa` | PDF/A-2b-shaped output with sRGB OutputIntent and pdfaid XMP |
+| `archive4` | `flow`, `pdfa4` | PDF 2.0 PDF/A-4 / 4f output, validated by veraPDF (fail-closed) |
+| `accessible2` | `flow`, `tagged2` | PDF 2.0 PDF/UA-2 output (Document namespace, notes, Associated Files, structure destinations, MathML), validated by veraPDF (fail-closed) |
+| `print` | `flow`, `print`, `pdfx: 'X-4'`, `bleed: 0.125`, `cropMarks: true` | PDF/X-4/X-6 print output: GTS_PDFX output intent with validated ICC, bleed/trim/crop boxes, DeviceCMYK crop marks, spot-color Separation rewrite, structural preflight, optional external PDF/X validator |
+| `einvoice` | `flow`, `einvoice` | Factur-X/ZUGFeRD on the PDF/A-3b archival path: embedded CII XML with `/AFRelationship /Alternative`, Factur-X extension-schema XMP, preflight, and mandatory veraPDF `3b` + Mustangproject gates |
 
-`accessible` and `archive` are separate profiles because the pinned validator
-model rejects a single XMP packet carrying both the PDF/A-2 identification and
-the PDF/UA-1 identifier (measured; see [STANDARDS.md](STANDARDS.md)). They
-cannot be combined by flags today; combining them is a roadmap item.
+`accessible` and `archive` are separate profiles because the pinned PDF 1.7
+validator model rejects a single XMP packet carrying both the PDF/A-2
+identification and the PDF/UA-1 identifier (measured; see
+[STANDARDS.md](STANDARDS.md)). The PDF 2.0 pair (`archive4` + `tagged2`) may
+combine, and passes only when both validator runs pass.
 
 > Shipped (0.10.0): `src/profiles.js`, `--profile`.
 
@@ -135,10 +142,13 @@ depends on the layout engine.
 - **Flow mode:** at least one page; no blank pages; no clipped pages; content
   is not wider than the column; optional probe; stranded headings and
   keep-together measurements are reported with their limits.
-- **Page budget:** when `maxPages` / `--max-pages N` is set, the finished PDF
-  must not exceed N pages. The budget is an assertion, not an auto-fit. An
-  over-budget render fails, and the receipt records both actual pages and the
-  limit.
+- **Page budget:** when `maxPages` / `--max-pages N` is set, Colophon runs a
+  bounded fit plan after the first render: a readable shrink ladder (floor
+  0.9), reflow into flow layout, and an optional alternate template/slot. It
+  records the chosen strategy, scale, attempts, and per-section overflow
+  reasons in `result.fitPlan`, the receipt, and the proof sheet. If nothing
+  fits, verification fails and the result still names why the budget could not
+  be met. The budget is never met by unbounded shrinking.
 - **Quality:** fill ratio, shrink factor, underfilled pages, stranded headings,
   split keep-together blocks. Quality is reported, not silently corrected.
 
@@ -146,8 +156,8 @@ A conversion that fails verification exits non-zero from the CLI and is marked
 failed in a batch report. A receipt is still written when requested: failed
 receipts are the ones a developer needs most.
 
-> Shipped (0.10.0): `applyPageBudget()` in `src/verify.js`, `maxPages` /
-> `--max-pages`.
+> Shipped (0.10.0): `src/fit.js` (bounded plans), `applyPageBudget()` in
+> `src/verify.js`, `maxPages` / `--max-pages`.
 
 ## 6. Findings, audit, and size
 
@@ -166,6 +176,32 @@ Three instruments exist so decisions are made from evidence:
   side-by-side review image.
 
 > Shipped (0.10.0). See [CLI.md](CLI.md) and [TESTING.md](TESTING.md).
+
+### 6.1 Paged Media Acid Test
+
+The **Paged Media Acid Test** is the public, versioned corpus and scorecard
+runner (`colophon acid`). Its 30 deterministic case definitions cover modern
+CSS (Grid/Flex/container queries/shadow DOM/variable fonts/canvas), paged media
+(margin boxes, named pages, footnotes, cross-references, TOC convergence,
+columns, widows/orphans), international text (RTL/bidi, CJK, vertical writing,
+Indic shaping), standards (PDF/UA, PDF/A, PDF/X, Factur-X), security (SSRF, zip
+bombs, hostile fonts), and scale (long documents, big tables). Runs are grouped
+into per-engine/profile scorecards with a pinned environment snapshot and exact
+pass/fail/skip reasons.
+
+A **known gap** is a check marked as a documented Chromium/Colophon limitation:
+it still reports `fail` on the scorecard, but does not make the default exit
+code non-zero; `--strict` promotes it. Validator-gated profiles (`archive4`,
+`accessible2`, `einvoice`) skip with a reason when no usable validator is
+configured (einvoice needs both veraPDF and Mustangproject); `print` runs its
+built-in preflight and an external PDF/X validator only when configured.
+The corpus can be inspected or published with `colophon acid --emit <dir>`;
+CI emits it, runs the suite, appends the Markdown scorecard to the job summary,
+and uploads the scorecard as an artifact.
+
+> Implemented in the 0.10.0 line (verification status in
+> [PROGRESS.md](PROGRESS.md)): `src/acid-corpus.js`, `src/acid.js`,
+> `assets/fonts/`, `docs/ACID.md`. See [ACID.md](ACID.md).
 
 ## 7. Determinism and the deterministic tail
 
@@ -194,10 +230,34 @@ means one structure tree and one finished document:
 - **PDF/A-2b** (`--pdfa`): adds a `GTS_PDFA1` OutputIntent bound to the
   vendored 456-byte sRGB profile and a deterministic XMP packet with
   `pdfaid:part 2`, `conformance B`.
+- **PDF 2.0 pack** (`--pdfa4` / `--tagged2`, profiles `archive4` /
+  `accessible2`): writes `%PDF-2.0`; PDF/A-4/4f XMP (`part 4`, `rev 2020`,
+  `conformance F` for 4f), OutputIntent, embedded-font preflight and
+  embedded-file rules; or PDF/UA-2 XMP (`pdfuaid:part 2`, `rev 2024`), a single
+  Document root in the PDF 2.0 namespace, `FENote` notes, Associated Files
+  (MathML where the source provides it), and structure destinations (`/SD`).
+  An external veraPDF gate is **fail-closed** and its name, version, and exact
+  findings land in the receipt; combined PDF/A-4 + PDF/UA-2 claims pass only
+  when both validator runs pass.
+- **Print (PDF/X)** (`--profile print` / `--print`, `--pdfx X-4|X-6`): writes
+  PDF/X XMP (`pdfxid:GTS_PDFXVersion`, `pdf:Trapped`, title), a `GTS_PDFX`
+  output intent bound to a validated ICC profile (vendored sRGB or
+  `--icc-profile`), expanded MediaBox with TrimBox/BleedBox/CropBox, DeviceCMYK
+  crop marks and bleed fill, and optional Separation spot-color resources with
+  exact-RGB content rewriting. Built-in preflight errors fail verification;
+  warnings (DeviceRGB content, transparency, unused spot colors, CMYK intent
+  with RGB content) are recorded. An optional external PDF/X validator is
+  fail-closed when configured.
+- **E-invoice (Factur-X)** (`--profile einvoice --einvoice-xml <file>`): on the
+  PDF/A-3b archival path, embeds the CII XML as `factur-x.xml` with
+  `/AFRelationship /Alternative`, writes PDF/A-3b + Factur-X extension-schema
+  XMP and an sRGB `GTS_PDFA1` intent, and runs both veraPDF `3b` and
+  Mustangproject Factur-X validation fail-closed.
 
 The measured validator results and the honest limits are in
-[STANDARDS.md](STANDARDS.md). PDF/UA-2, PDF/A-4, PDF/X-4/X-6, and
-Factur-X/ZUGFeRD are roadmap work, not shipped claims.
+[STANDARDS.md](STANDARDS.md). Print preflight and both e-invoice validator
+results are recorded in results, receipts, and proof sheets; PDF/A-4e remains
+roadmap work.
 
 ## 9. Render receipt and proof sheet
 
@@ -208,7 +268,8 @@ contains:
 - input label and content hash;
 - output file basename, exact SHA-256, byte size, and page count;
 - profile, layout, quality rollup, and standards tails applied;
-- checks (verification, page budget, standards tails);
+- checks (verification, page budget, fit plan when set, standards tails,
+  validator gate for the PDF 2.0 pack);
 - warnings (blocked requests, broken images, accessibility findings, quality
   flags);
 - the raw verification object;
@@ -239,6 +300,30 @@ the result records the mismatch.
 > `--allow-engine-mismatch`, `colophon bundle`, `colophon replay`. See
 > [BUNDLE.md](BUNDLE.md).
 
+### 9.2 Page-layout inspector and trace
+
+`colophon preview` and the local UI both carry a **page-layout inspector** built
+on the same clean-template measurement pass as printing: it does not re-lay out
+the document. It shows page and margin boxes, break decisions (section start,
+shrink/scale reason, content end, next-section break), source-to-page mapping,
+overflow and clipping overlays, a predicted tag / reading-order view, and lint
+findings linked to the DOM nodes that cause them. The preview page overlays the
+boxes on its sheets and offers an "Export trace" link; the local UI exposes the
+same model on its Page inspector tab.
+
+A **layout trace** (`schema: colophon-layout-trace`) is the exportable JSON
+record of that model: geometry, boxes, pages with breaks/elements/overlays,
+reading order, source-to-page mapping, linked findings, and summary counts.
+Export it with `colophon preview <input> --trace <file>` or `GET /trace` from
+either local server. It is a diagnostic artifact, not a render receipt or a
+certificate; its tag view is the predicted source mapping, while the finished
+PDF's structure tree is Chromium's at print time. The inspector currently
+models the section-layout sheet previews.
+
+> Shipped in the 0.10.0 line: `src/inspector.js`, `colophon preview --trace`,
+> preview/UI inspector views, `/trace` and `/inspector` local routes. See
+> [CLI.md](CLI.md) and [API.md](API.md).
+
 ## 10. Security and trust boundaries
 
 The working rule is: **an HTML document is untrusted input, even when a human
@@ -260,7 +345,7 @@ See [SECURITY.md](SECURITY.md) for the full model and its current limits.
 | TOC, running footer, outline | Shipped | `src/toc.js`, `src/flow.js`, `src/finalize.js` |
 | Presets | Shipped | `src/presets.js` |
 | Contract profiles | Shipped (0.10.0) | `src/profiles.js` |
-| Page budget assertion | Shipped (0.10.0) | `src/verify.js`, `src/pipeline.js` |
+| Page-budget fitting (bounded shrink/reflow/alternate-template) | Shipped (0.10.0 line) | `src/fit.js`, `src/pipeline.js`, `src/verify.js` |
 | Tagged output (PDF/UA-1-shaped) | Shipped, measured | `src/tagged.js` |
 | PDF/A-2b output | Shipped, measured | `src/tagged.js`, `assets/icc/` |
 | Verification / quality metrics | Shipped | `src/verify.js`, `src/metrics.js` |
@@ -268,15 +353,17 @@ See [SECURITY.md](SECURITY.md) for the full model and its current limits.
 | Lint and accessibility audit | Shipped | `src/lint.js`, `src/a11y.js` |
 | Size audit, minify, stamp, split | Shipped | `src/bytes.js`, `src/minify.js`, `src/stamp.js`, `src/split.js` |
 | Visual golden regression | Shipped | `src/golden.js` |
-| Preview and local UI | Shipped | `src/preview.js`, `src/ui/server.js` |
+| Preview and local UI | Shipped | `src/preview.js`, `src/inspector.js`, `src/ui/server.js` |
+| Page-layout inspector + trace | Shipped (0.10.0 line) | `src/inspector.js`, `src/preview.js`, `src/ui/server.js` |
 | HTTP service + durable single-machine state | Shipped (spike with seams) | `src/serve.js`, `src/serve-state.js` |
 | Render receipt + proof sheet | Shipped (0.10.0) | `src/receipt.js` |
 | Deterministic metadata | Shipped | `src/finalize.js` |
 | Security request gate | Shipped | `src/security.js`, `src/assets.js` |
-| PDF/UA-2, PDF/A-4, PDF/X, Factur-X | Planned | [ROADMAP.md](ROADMAP.md) |
+| PDF/A-4/4f and PDF/UA-2 (validator-gated) | Shipped (0.10.0 line) | `src/pdf2.js`, `src/validator.js`, `src/tagged.js` |
+| Print (PDF/X-4/X-6) and e-invoice (Factur-X/PDF/A-3b) profiles | Implemented (0.10.0 line; verification pending) | `src/print.js`, `src/einvoice.js`, `src/validator.js` |
+| PDF/A-4e | Planned | [ROADMAP.md](ROADMAP.md) |
 | Capture bundle and replay | Shipped (0.10.0 line) | [BUNDLE.md](BUNDLE.md) |
-| Page-budget fitting strategies | Planned | [ROADMAP.md](ROADMAP.md) |
-| Paged Media Acid Test | Planned | [ROADMAP.md](ROADMAP.md) |
+| Paged Media Acid Test | Implemented (0.10.0 line; verification pending) | `src/acid-corpus.js`, `src/acid.js`, [ACID.md](ACID.md) |
 
 ## 12. Boundaries to keep stating
 
@@ -289,7 +376,10 @@ See [SECURITY.md](SECURITY.md) for the full model and its current limits.
 - `--tagged` and `--pdfa` cannot be combined at the pinned validator build; the
   refusal is deliberate and measured, not a missing switch.
 - A content-only-in-print-CSS design will lose that content: Colophon prints
-  the screen composition with print CSS stripped by design.
+  the screen composition with print CSS stripped by design. The Acid Test
+  reports this (and other pinned-Chromium limits such as shadow DOM, canvas
+  bitmaps, footnotes and cross-references) as honest known-gap failures; see
+  [ACID.md](ACID.md).
 - Determinism is scoped to a pinned runtime; a live URL is a moving input.
 - PDF/A and PDF/UA claims depend on the source's content and fonts too; exotic
   color spaces, JPEG 2000, or unembedded fonts can produce validator findings

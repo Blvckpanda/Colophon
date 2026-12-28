@@ -45,9 +45,11 @@ reason:
 - **probe text not found on the last page** — `--probe` did not match the
   extracted last-page text. Probes are case-insensitive and whitespace-flexible;
   make sure the text is genuinely on the last page.
-- **page budget exceeded** — the finished PDF is longer than `--max-pages N`.
-  Shorten content, use `--fill tight` with flow, or raise the budget. This is
-  an assertion, not auto-fit.
+- **page budget exceeded** — the finished PDF is longer than `--max-pages N`
+  even after the bounded fit plan. The result/receipt records the chosen
+  strategy, scale, attempts, and per-section overflow reasons; shorten content,
+  supply a compact `--fit-template`, or raise the budget. The plan never
+  shrinks below the readable floor (scale 0.9).
 - **page count mismatch** — section mode expected one page per section/TOC; a
   spill page escaped the shrink loop. Inspect the output and run `colophon lint`.
 
@@ -65,15 +67,39 @@ A page budget needs a page count. Remove `--no-verify` / set `verify: true`.
 
 **`--tagged and --pdfa cannot combine...` / `--profile archive --tagged` / `--profile accessible --pdfa`**
 
-The pinned validator build rejects one XMP packet carrying both identifications.
-Choose one claim per artifact: `--profile accessible` or `--profile archive`,
-or run two conversions. Combined-claim output is planned.
+The pinned PDF 1.7 validator model rejects one XMP packet carrying both
+identifications. Choose one PDF 1.7 claim per artifact: `--profile accessible`
+or `--profile archive`, or run two conversions. For the PDF 2.0 combined claim,
+use `--profile archive4 --tagged2`; both validator runs must pass.
 
-**`--tagged applies to --flow only...` / `--pdfa applies to --flow only...`**
+**`--pdfa4`, `--tagged2`, and mixed-generation claim errors**
+
+The PDF 2.0 claims mix only with each other: `--pdfa4` + `--tagged2` is
+allowed; `--pdfa` + `--pdfa4`, `--tagged` + `--tagged2`, `--pdfa4` + `--tagged`,
+and `--pdfa` + `--tagged2` are refused. Attachments (`--attach`) require
+`--pdfa4` or `--tagged2`; under `--pdfa4` they select PDF/A-4f automatically
+(explicit `--pdfa4f` is compatible; explicit `4` conformance with attachments is
+rejected).
+
+**PDF 2.0 validator gate failed / validator not found**
+
+PDF/A-4/4f and PDF/UA-2 claims are fail-closed. Colophon runs `verapdf -f
+4|4f|ua2 --format xml <artifact>` (or the binary named by `--validator` /
+`COLOPHON_VERAPDF` / `TYMPAN_VERAPDF`) and fails verification (CLI exit 1) when
+the binary is missing, times out, returns an unexpected exit code, produces an
+unparseable report, reports non-compliance, or when the structural preflight
+fails. The artifact is still written for diagnosis. Read
+`standardsValidation.error` and `standardsValidation.findings` (or `--json` and
+the receipt): each finding names the specification, clause, test number, and
+context. Install veraPDF 1.30+, fix the reported rule or source, and re-run.
+`--no-verify` does not skip this gate when a PDF 2.0 claim is requested. For a
+combined claim both flavours must pass.
+
+**`--tagged applies to --flow only...` / `--pdfa applies to --flow only...` / PDF 2.0 flow-only errors**
 
 Tagged and PDF/A tails are applied to a single finished flow print. Use
-`--flow` (profiles `accessible` and `archive` set flow for you). Do not combine
-them with `--layout deck`.
+`--flow` (profiles `accessible`, `archive`, `archive4`, and `accessible2` set
+flow for you). Do not combine them with `--layout deck`.
 
 **`--email is section-mode only: pass --flow without --email`**
 
@@ -82,9 +108,10 @@ profile, or use the default section layout.
 
 **`--flow and --layout auto contradict each other; pass just one` / `--profile ... requires flow layout; it cannot combine with --layout auto`**
 
-Flow-forcing profiles (`document`, `accessible`, `archive`) and the flow presets
-(`report`, `book`, `contract`) cannot be paired with `--layout auto`. Use
-`--flow` (or no layout flag) or drop the profile/preset.
+Flow-forcing profiles (`document`, `accessible`, `archive`, `archive4`,
+`accessible2`) and the flow presets (`report`, `book`, `contract`) cannot be
+paired with `--layout auto`. Use `--flow` (or no layout flag) or drop the
+profile/preset.
 
 **`--fill tight applies to --flow only` / `--page-numbers applies to --flow only`**
 
@@ -94,9 +121,10 @@ These flags are flow-only. Add `--flow` / `--layout flow`, or remove them.
 
 Check the spelling. Presets are `deck`, `report`, `book`, `invoice`, `contract`.
 
-**`--profile must be one of web|document|accessible|archive` / `unknown profile`**
+**`--profile must be one of web|document|accessible|archive|archive4|accessible2` / `unknown profile`**
 
-Check the spelling. Profiles are `web`, `document`, `accessible`, `archive`.
+Check the spelling. Profiles are `web`, `document`, `accessible`, `archive`,
+`archive4`, and `accessible2`.
 
 **`watermark: text is required (non-empty)`**
 
@@ -105,6 +133,17 @@ Check the spelling. Profiles are `web`, `document`, `accessible`, `archive`.
 **`--max-pages expects a positive integer`**
 
 Use an integer >= 1.
+
+**`--fit-template requires --max-pages` / `--fit-slot requires --fit-template` / `--fit-template not found`**
+
+Fit options only act as part of a page budget. Pass `--max-pages N`, and check
+the template path. The template must contain the slot marker exactly once
+(default `<!-- colophon-slot -->`).
+
+**`fit options require maxPages` / `fit.alternateTemplate must contain the slot marker exactly once` (library)**
+
+`fit` is a page-budget strategy object. Pass `maxPages`, and include the slot
+marker exactly once in `alternateTemplate` (or set `fit.slot` to your marker).
 
 **`malformed / unknown option` / `missing value for --flag`**
 
@@ -192,9 +231,12 @@ structure, link names, or table headers. Use `--strict` to make them fail CI.
 
 **Tagged output still has validator findings**
 
-See [STANDARDS.md](STANDARDS.md): the engine's structure tree has known residue
-(rule 7.1 page fill/clip), and source authoring affects semantics. Colophon does
-not synthesize tags; run the validator on the final artifact and review.
+See [STANDARDS.md](STANDARDS.md): the PDF/UA-1 path has known engine residue
+(rule 7.1 page fill/clip), and source authoring affects semantics. The PDF 2.0
+claims (`pdfa4`/`tagged2`) run the external validator gate during conversion and
+record the exact findings in `standardsValidation` and the receipt. Colophon
+does not synthesize tags or hide validator findings; run the validator on the
+final artifact and review.
 
 ## Serve
 
@@ -228,6 +270,15 @@ per-session token and a valid Host header. It binds to loopback only.
 **Preview port in use**
 
 Pass `--port 0` to pick a free port.
+
+**Preview `--trace` did not write / trace JSON is empty**
+
+`--trace <file>` expects a file path (not a directory) and writes after the
+initial measurement; the preview server also prints `trace not written: ...`
+if the path cannot be written. The page's "Export trace" link and `GET /trace`
+serve the current trace; `GET /trace` answers 404 until the first measurement
+completes. The inspector models section-layout sheet previews, so a report with
+no inspector data means no measurement was produced yet.
 
 ## Docs and contribution
 

@@ -41,9 +41,10 @@ import {
 import { detectSectionsInPage, capturePreludeInPage, withPrelude } from './detect.js';
 import { verifyOutputs, applyPageBudget } from './verify.js';
 import { judgePage, summarizeQuality } from './metrics.js';
-import { auditSourceInPage } from './lint.js';
+import { auditSourceInPage, lintDocument } from './lint.js';
 import { auditAccessibilityInPage } from './a11y.js';
 import { measureBlockInPage } from './measure.js';
+import { collectInspectorInPage, INSPECTOR_MAX_ELEMENTS, buildInspectorReport } from './inspector.js';
 import { chooseLayout } from './auto.js';
 import { downscaleImagesInPage, mergeFooter } from './email.js';
 import { armRequestPolicy } from './security.js';
@@ -55,6 +56,24 @@ import { inlineLocalAssets } from './assets.js';
 import { estimateTocPages, buildTocHtml } from './toc.js';
 import { applyPreset, PRESET_NAMES } from './presets.js';
 import { applyProfile } from './profiles.js';
+import {
+  PDF_A4_PART,
+  PDF_A4_REV,
+  PDF_A4F_CONFORMANCE,
+  collectPdf2SourceInPage,
+  normalizePdf2Options,
+} from './pdf2.js';
+import { normalizePrintOptions } from './print.js';
+import { normalizeEinvoiceOptions } from './einvoice.js';
+import { validateWithVeraPdf, validateWithFacturx, validateWithPdfx, claimsForPdf2 } from './validator.js';
+import {
+  FIT_FLOOR,
+  prepareFit,
+  buildCandidates,
+  pickBestAttempt,
+  overflowReasons,
+  buildFitRecord,
+} from './fit.js';
 
 /** Final page geometry in pt (PDF points, 72/inch) — landscape values. */
 export const PAGE_GEOMETRY = {
@@ -152,6 +171,7 @@ export async function loadAndExtract(browser, inputPath, selector, opts = {}) {
   // body walk with per-element computed styles, so it runs only when lint
   // asks for it: `colophon lint --a11y`. Nothing here changes output either.
   const a11y = opts.auditA11y ? await page.evaluate(auditAccessibilityInPage) : null;
+  const pdf2Source = opts.collectPdf2 ? await page.evaluate(collectPdf2SourceInPage) : null;
   const footerHtml = await page.evaluate(() => {
     // Trailing band that becomes part of the last page. Ordered: deck-style
     // centered block, semantic <footer>, landing-style trailing .footer div
@@ -191,6 +211,7 @@ export async function loadAndExtract(browser, inputPath, selector, opts = {}) {
     docTitle,
     audit,
     a11y,
+    pdf2Source,
     inlinedAssets,
     sourceLang,
     blocked: gate.blocked(),
@@ -243,6 +264,14 @@ export async function printSection(browser, templateHtml, sectionHtml, outPath, 
     const usableH = geo.H_IN - geo.margins.top - geo.margins.bottom;
     const vhClamped = await page.evaluate(clampViewportSizedBlocksInPage, { targetPx: Math.round(usableH * 96) });
     const { h, w, lastBlockKind, brokenImages } = await page.evaluate(measureBlockInPage, 'main');
+    let inspector = null;
+    if (opts.collectInspector) {
+      inspector = await page.evaluate(collectInspectorInPage, {
+        rootSelector: 'main',
+        maxElements: INSPECTOR_MAX_ELEMENTS,
+      });
+      inspector.vhClamped = vhClamped.clamped;
+    }
     const usableW = geo.W_IN - geo.margins.left - geo.margins.right;
     // Open-loop measurement cannot be fully trusted: late font swaps make the
     // real print layout taller than measured, and Chromium's print rounding
@@ -300,6 +329,7 @@ export async function printSection(browser, templateHtml, sectionHtml, outPath, 
       vhClamped: vhClamped.clamped,
       lastBlockKind,
       brokenImages,
+      ...(inspector ? { inspector } : {}),
     };
   } finally {
     await page.close();
@@ -347,6 +377,16 @@ export async function measureSections(browser, templateHtml, sections, geo, opts
         targetPx: Math.round(usableH * 96),
       });
       const m = await page.evaluate(measureBlockInPage, 'main');
+      let inspector = null;
+      if (opts.collectInspector) {
+        inspector = await page.evaluate(collectInspectorInPage, {
+          rootSelector: 'main',
+          maxElements: INSPECTOR_MAX_ELEMENTS,
+        });
+        inspector.sectionId = sections[i].id;
+        inspector.title = sections[i].title ?? null;
+        inspector.vhClamped = vhClamped.clamped;
+      }
       const hIn = m.h / 96;
       const wIn = m.w / 96;
       const heightBound = hIn > usableH;
@@ -374,6 +414,7 @@ export async function measureSections(browser, templateHtml, sections, geo, opts
         brokenImages: m.brokenImages,
         vhClamped: vhClamped.clamped,
         shot,
+        ...(inspector ? { inspector } : {}),
       });
       if (opts.onProgress) opts.onProgress('measured', { index: i + 1, total: sections.length, id: sections[i].id });
     } finally {
@@ -394,7 +435,11 @@ export async function runPass(browser, templateHtml, sections, geo, workdir, onP
     const measure = await printSection(browser, templateHtml, sections[i].html, f, geo, opts);
     const doc = await PDFDocument.load(fs.readFileSync(f));
     const pages = doc.getPageCount();
-    perSection.push({ id: sections[i].id, pages, ...measure });
+    if (measure.inspector) {
+      measure.inspector.sectionId = sections[i].id;
+      measure.inspector.title = sections[i].title ?? null;
+    }
+    perSection.push({ id: sections[i].id, title: sections[i].title ?? null, pages, ...measure });
     files.push(f);
     if (onProgress) onProgress('section', { index: i + 1, total: sections.length, id: sections[i].id, pages });
   }
@@ -616,6 +661,76 @@ export function hashInput(inputPath, options) {
         })
     );
   }
+  // PDF 2.0 pack: claims and embedded attachments change the output bytes.
+  // Opt-in so every existing 1.7-mode digest stays where it was.
+  if (options.pdfa4 || options.tagged2 || (Array.isArray(options.attachments) && options.attachments.length)) {
+    const attachments = Array.isArray(options.attachments) ? options.attachments : [];
+    h.update(
+      'pdf2\0' +
+        JSON.stringify({
+          pdfa4: !!options.pdfa4,
+          pdfa4Conformance: options.pdfa4Conformance ?? null,
+          tagged2: !!options.tagged2,
+          attachments: attachments.map((a) => ({
+            name: a.name ?? null,
+            data: a.data ?? null,
+            encoding: a.encoding ?? null,
+            mimeType: a.mimeType ?? null,
+            description: a.description ?? null,
+            afRelationship: a.afRelationship ?? null,
+          })),
+        })
+    );
+  }
+  // Page-budget fitting changes output bytes (scale, layout, template), so the
+  // budget and fit options join the digest when present. Opt-in: a default
+  // section-mode run with no budget keeps the digest it had before.
+  if (options.maxPages != null || options.fit != null) {
+    const fit = options.fit || {};
+    h.update(
+      'fit\0' +
+        JSON.stringify({
+          maxPages: options.maxPages ?? null,
+          slot: fit.slot ?? null,
+          alternateTemplate: fit.alternateTemplate ?? null,
+        })
+    );
+  }
+  // Print and e-invoice profiles change the output tail, page boxes, content
+  // streams and embedded XML. Opt-in so every existing digest stays stable.
+  if (
+    options.print ||
+    options.pdfx != null ||
+    options.bleed != null ||
+    options.cropMarks != null ||
+    options.iccProfile != null ||
+    options.iccProfileName != null ||
+    (Array.isArray(options.spotColors) && options.spotColors.length) ||
+    options.einvoice ||
+    options.einvoiceXml != null ||
+    options.einvoiceFileName != null ||
+    options.einvoiceConformance != null ||
+    options.einvoiceVersion != null
+  ) {
+    const spots = Array.isArray(options.spotColors) ? options.spotColors : options.spotColors != null ? [options.spotColors] : [];
+    h.update(
+      'print-einvoice\0' +
+        JSON.stringify({
+          print: !!options.print,
+          pdfx: options.pdfx ?? null,
+          bleed: options.bleed ?? null,
+          cropMarks: options.cropMarks ?? null,
+          iccProfile: options.iccProfile ?? null,
+          iccProfileName: options.iccProfileName ?? null,
+          spotColors: spots,
+          einvoice: !!options.einvoice,
+          einvoiceXml: options.einvoiceXml ?? null,
+          einvoiceFileName: options.einvoiceFileName ?? null,
+          einvoiceConformance: options.einvoiceConformance ?? null,
+          einvoiceVersion: options.einvoiceVersion ?? null,
+        })
+    );
+  }
   return h.digest('hex').slice(0, 16);
 }
 
@@ -697,6 +812,28 @@ export async function convert(inputPath, raw = {}) {
   // furniture (book/contract/invoice) without either silently winning.
   let options = raw.preset ? applyPreset(raw.preset, raw) : raw;
   options = applyProfile(options.profile, options);
+  // Print (PDF/X) and e-invoice (Factur-X PDF/A-3b) contracts are validated
+  // before any render work: bad options, bad ICC/XML, and conflicting claims
+  // must fail as usage errors, not after a browser run.
+  const printSpec = normalizePrintOptions(options);
+  const einvoiceSpec = normalizeEinvoiceOptions(options);
+  if ((printSpec.print || einvoiceSpec.einvoice) && options.flow !== true) {
+    const which = printSpec.print ? 'print (PDF/X)' : 'einvoice (Factur-X)';
+    throw new Error(
+      `${which} applies to --flow only: the standards tail and page boxes land on the finished single print. Pass --flow (or --layout flow).`
+    );
+  }
+  // Validate PDF 2.0 claim/attachment options before any render work.
+  const pdf2 = normalizePdf2Options(options);
+  if (pdf2.pdfa4 || pdf2.tagged2 || pdf2.attachments.length) {
+    options = {
+      ...options,
+      pdfa4: pdf2.pdfa4,
+      pdfa4Conformance: pdf2.pdfa4Conformance,
+      tagged2: pdf2.tagged2,
+      attachments: pdf2.attachments,
+    };
+  }
   // A page budget requires a page count to check against; the verification
   // pass is what produces it. Fail before doing any render work rather than
   // pretending a budget was enforced.
@@ -708,6 +845,10 @@ export async function convert(inputPath, raw = {}) {
     if (!Number.isInteger(n) || n < 1) throw new Error('maxPages must be a positive integer');
     options = { ...options, maxPages: n };
   }
+  // Validate fit options before any render: an alternate template without a
+  // slot marker (or a fit object without a budget) is a usage error, not a
+  // silent no-op.
+  const fitSpec = prepareFit(options.fit, options.maxPages);
   if (raw.preset && !PRESET_NAMES.includes(raw.preset)) {
     throw new Error(`unknown preset "${raw.preset}" (known presets: ${PRESET_NAMES.join(', ')})`);
   }
@@ -819,6 +960,7 @@ export async function convert(inputPath, raw = {}) {
         a11y,
         inlinedAssets,
         sourceLang,
+        pdf2Source,
       } = await loadAndExtract(browser, inputPath, options.selector, {
           loadW: geo.loadW,
           columnW: geo.columnW,
@@ -830,6 +972,7 @@ export async function convert(inputPath, raw = {}) {
           waitFor: options.waitFor,
           waitTimeout: options.waitTimeout,
           auditA11y: !!options.auditA11y,
+          collectPdf2: !!(pdf2.pdfa4 || pdf2.tagged2),
           localAssetRoot,
           ...secOpts,
         });
@@ -858,6 +1001,15 @@ export async function convert(inputPath, raw = {}) {
         if (onProgress) onProgress('layout-chosen', layoutChoice);
         useFlow = layoutChoice.picked === 'flow';
       }
+      const sectionPlannedPages =
+        (options.toc ? estimateTocPages(limited.length) : 0) + limited.length;
+      const reflowForBudget =
+        !useFlow &&
+        options.maxPages != null &&
+        sectionPlannedPages > options.maxPages &&
+        !options.email;
+      if (reflowForBudget) useFlow = true;
+      const fitInitialLayout = reflowForBudget || !useFlow ? 'section' : 'flow';
       // The digest must reflect the layout the run actually used, or two
       // runs of the same input with the same auto options could share a /ID
       // while producing a different number of pages.
@@ -887,97 +1039,215 @@ export async function convert(inputPath, raw = {}) {
       // merged, so the deterministic tail runs on the printed file, and every
       // page record is measured from that file rather than from the DOM (the
       // DOM has no idea where Chromium broke the pages).
-      if (useFlow) {
-        if (options.email) {
-          throw new Error('--email is section-mode only: flow mode prints one document, not a downscaled variant');
-        }
-        const runningFooter = options.pageFooter || (options.footerFromTitle && docTitle ? docTitle : null);
-        // `--fill tight` (plan section 3.4): a bounded candidate ladder, NOT an
-        // open shrink loop. Each candidate is one deterministic scale over the
-        // WHOLE body (uniform within the document), the floor is 0.97 by
-        // construction, and the winner is reported with its arithmetic.
-        const candidates = options.fill === 'tight' ? [1, 0.98, 0.97] : [1];
-        const attempts = [];
-        for (const candidate of candidates) {
-          if (onProgress) onProgress('print-flow', { sections: limited.length, scale: candidate });
-          const flowHtml = buildFlowDocument(templateHtml, limited.map((s) => s.html).join('\n'), {
+      const runningFooter = options.pageFooter || (options.footerFromTitle && docTitle ? docTitle : null);
+      let flowCandidateSeq = 0;
+
+      /** Print one complete flow candidate and analyze its pages. */
+      const printFlowCandidate = async ({ scale, template, tag }) => {
+        const seq = ++flowCandidateSeq;
+        const key = `${tag}-${seq}-${String(scale).replace('.', '_')}`;
+        const docFor = (bodyHtml) =>
+          buildFlowDocument(template, bodyHtml, {
             pageNumbers: !!options.pageNumbers,
             pageFooter: runningFooter,
             fill: options.fill,
             lang: sourceLang,
           });
-          const rawPath = path.join(workdir, `flow-raw-${candidate}.pdf`);
-          const thisDom = await printFlow(browser, flowHtml, rawPath, geo, {
-            ...secOpts,
-            waitFor: options.waitFor,
-            waitTimeout: options.waitTimeout,
-            scale: candidate,
-            tagged: !!options.tagged,
+        if (onProgress) onProgress('print-flow', { sections: limited.length, scale });
+        const bodyHtml = limited.map((s) => s.html).join('\n');
+        const rawPath = path.join(workdir, `flow-${key}.pdf`);
+        const dom = await printFlow(browser, docFor(bodyHtml), rawPath, geo, {
+          ...secOpts,
+          waitFor: options.waitFor,
+          waitTimeout: options.waitTimeout,
+          scale,
+          // PDF/UA-2 needs Chromium's structure tree too; `tagged2` without
+          // `tagged` still asks the engine for tagged output (the tail then
+          // upgrades it to PDF 2.0).
+          tagged: !!(options.tagged || options.tagged2),
+        });
+        const analysis = await analyzeFlowPdf(rawPath, geo);
+        return { scale, template, analysis, dom, rawPath };
+      };
+
+      /** TOC convergence (bounded at 3 passes) for one printed candidate. */
+      const settleFlowToc = async ({ scale, template, analysis, dom, rawPath, key }) => {
+        if (!options.toc) return { analysis, dom, rawPath, tocInfo: null };
+        const tocSheets = estimateTocPages(limited.length);
+        // In flow mode the TOC is a BLOCK, not a guaranteed sheet — it can
+        // share sheet 1 with the first sections. So there is no fixed
+        // offset: the mapping runs over every sheet with lead anchors
+        // (titles never appear in rows), and printing real sheet numbers
+        // is what the convergence loop works toward.
+        const docFor = (bodyHtml) =>
+          buildFlowDocument(template, bodyHtml, {
+            pageNumbers: !!options.pageNumbers,
+            pageFooter: runningFooter,
+            fill: options.fill,
+            lang: sourceLang,
           });
-          const thisAnalysis = await analyzeFlowPdf(rawPath, geo);
-          attempts.push({ scale: candidate, pages: thisAnalysis.pageCount, analysis: thisAnalysis, dom: thisDom, rawPath });
-        }
-        // Fewest pages wins; ties go to the larger scale (a real near-fit is
-        // the only thing that justifies shrinking, and shrinking never buys a
-        // tie). Deterministic by construction — the ladder is fixed.
-        attempts.sort((a, b) => a.pages - b.pages || b.scale - a.scale);
-        const analysis = attempts[0].analysis;
-        const dom = attempts[0].dom;
-        const chosenScale = attempts[0].scale;
-        const fillPolicy = candidates.length > 1
-          ? { policy: options.fill, scaleApplied: chosenScale, candidates: candidates.map((c) => c), attempts: attempts.map((a) => ({ scale: a.scale, pages: a.pages })) }
-          : null;
-        if (onProgress) onProgress('flow-chosen', { scale: chosenScale, pages: analysis.pageCount });
-        // TOC (plan W3): one entry per section, sheet numbers measured from
-        // a pass WITHOUT the TOC, then corrected when the TOC's own sheets
-        // shift the numbering. Bounded at 3 convergence passes; the result
-        // reports whether it converged. The ladder above already picked the
-        // tight candidate, so TOC prints reuse it — determinism is per
-        // option set, and the TOC never re-opens the fill decision.
+        const sheetFallback = (numbers, i) =>
+          numbers[i] ?? (i > 0 ? numbers[i - 1] + 1 : 1);
         let finalAnalysis = analysis;
         let printedDom = dom;
-        let rawUsed = attempts[0].rawPath;
+        let rawUsed = rawPath;
         let tocInfo = null;
-        if (options.toc) {
-          const tocSheets = estimateTocPages(limited.length);
-          // In flow mode the TOC is a BLOCK, not a guaranteed sheet — it can
-          // share sheet 1 with the first sections. So there is no fixed
-          // offset: the mapping runs over every sheet with lead anchors
-          // (titles never appear in rows), and printing real sheet numbers
-          // is what the convergence loop works toward.
-          const sheetFallback = (numbers, i) =>
-            numbers[i] ?? (i > 0 ? numbers[i - 1] + 1 : 1);
-          let numbers = mapSectionsToPages(analysis, limited, { preferLead: true });
-          for (let iter = 0; iter < 3; iter++) {
-            const entries = limited.map((s, i) => ({
-              title: s.title ?? null,
-              id: s.id,
-              page: sheetFallback(numbers, i),
-            }));
-            const bodyHtml = buildTocHtml(entries) + '\n' + limited.map((s) => s.html).join('\n');
-            rawUsed = path.join(workdir, `flow-toc-${iter}.pdf`);
-            printedDom = await printFlow(
-              browser,
-              buildFlowDocument(templateHtml, bodyHtml, {
-                pageNumbers: !!options.pageNumbers,
-                pageFooter: runningFooter,
-                fill: options.fill,
-                lang: sourceLang,
-              }),
-              rawUsed,
-              geo,
-              { ...secOpts, waitFor: options.waitFor, waitTimeout: options.waitTimeout, scale: chosenScale, tagged: !!options.tagged }
-            );
-            finalAnalysis = await analyzeFlowPdf(rawUsed, geo);
-            const mapped = mapSectionsToPages(finalAnalysis, limited, { preferLead: true });
-            const matched = mapped.every((p, i) => (numbers[i] ?? -1) === p);
-            tocInfo = { pages: tocSheets, entries: entries.length, stable: matched, iterations: iter + 1, numbers: mapped.map((p, i) => p ?? sheetFallback(numbers, i)) };
-            if (matched) break;
-            numbers = mapped.map((p, i) => p ?? numbers[i]);
-          }
+        let numbers = mapSectionsToPages(analysis, limited, { preferLead: true });
+        for (let iter = 0; iter < 3; iter++) {
+          const entries = limited.map((s, i) => ({
+            title: s.title ?? null,
+            id: s.id,
+            page: sheetFallback(numbers, i),
+          }));
+          const bodyHtml = buildTocHtml(entries) + '\n' + limited.map((s) => s.html).join('\n');
+          rawUsed = path.join(workdir, `flow-toc-${key}-${iter}.pdf`);
+          printedDom = await printFlow(
+            browser,
+            docFor(bodyHtml),
+            rawUsed,
+            geo,
+            { ...secOpts, waitFor: options.waitFor, waitTimeout: options.waitTimeout, scale, tagged: !!(options.tagged || options.tagged2) }
+          );
+          finalAnalysis = await analyzeFlowPdf(rawUsed, geo);
+          const mapped = mapSectionsToPages(finalAnalysis, limited, { preferLead: true });
+          const matched = mapped.every((p, i) => (numbers[i] ?? -1) === p);
+          tocInfo = {
+            pages: tocSheets,
+            entries: entries.length,
+            stable: matched,
+            iterations: iter + 1,
+            numbers: mapped.map((p, i) => p ?? sheetFallback(numbers, i)),
+          };
+          if (matched) break;
+          numbers = mapped.map((p, i) => p ?? numbers[i]);
         }
-        if (onProgress && finalAnalysis !== analysis && options.toc) {
-          onProgress('toc-settled', { pages: finalAnalysis.pageCount, stable: tocInfo && tocInfo.stable });
+        return { analysis: finalAnalysis, dom: printedDom, rawPath: rawUsed, tocInfo };
+      };
+
+      if (useFlow) {
+        if (options.email) {
+          throw new Error('--email is section-mode only: flow mode prints one document, not a downscaled variant');
+        }
+        let analysis = null;
+        let dom = null;
+        let chosenScale = 1;
+        let fillPolicy = null;
+        let finalAnalysis = null;
+        let printedDom = null;
+        let rawUsed = null;
+        let tocInfo = null;
+        let fitPlan = null;
+        if (options.maxPages != null) {
+          // Bounded fit plan: baseline → readable shrink ladder → alternate
+          // template. The first candidate that meets the budget wins; when
+          // none does, the fewest-pages candidate is kept and the per-section
+          // overflow reasons say what missed.
+          const maxPages = options.maxPages;
+          const steps = buildCandidates({ initialLayout: fitInitialLayout, hasAlternate: !!fitSpec.template });
+          const attempts = [];
+          const rendered = [];
+          let chosenIndex = -1;
+          for (const step of steps) {
+            const template = step.template === 'alternate' ? fitSpec.template : templateHtml;
+            const key = `fit-${step.template}-${step.strategy}`;
+            const cand = await printFlowCandidate({ scale: step.scale, template, tag: key });
+            const settled = await settleFlowToc({ ...cand, key });
+            const pages = settled.analysis.pageCount;
+            const fits = pages <= maxPages;
+            attempts.push({
+              strategy: step.strategy,
+              scale: step.scale,
+              layout: 'flow',
+              pages,
+              fits,
+            });
+            rendered.push({ ...cand, ...settled, pages });
+            if (onProgress && (step.strategy !== 'none' || !fits)) {
+              onProgress('fit-attempt', { strategy: step.strategy, scale: step.scale, pages, budget: maxPages, fits });
+            }
+            if (fits) {
+              chosenIndex = attempts.length - 1;
+              break;
+            }
+          }
+          if (chosenIndex === -1) chosenIndex = pickBestAttempt(attempts);
+          const chosenAttempt = attempts[chosenIndex];
+          const chosenCand = rendered[chosenIndex];
+          const overflow = chosenAttempt.fits
+            ? []
+            : overflowReasons({
+                layout: 'flow',
+                sections: limited,
+                maxPages,
+                floorReached: attempts.some((a) => a.scale <= FIT_FLOOR + 1e-9),
+                analysis: chosenCand.analysis,
+                mapped: mapSectionsToPages(chosenCand.analysis, limited, { preferLead: !!options.toc }),
+              });
+          fitPlan = buildFitRecord({
+            budget: maxPages,
+            initialLayout: fitInitialLayout,
+            attempts,
+            chosen: chosenAttempt,
+            skipped: [],
+            overflow,
+          });
+          if (onProgress) {
+            onProgress('fit-chosen', {
+              strategy: chosenAttempt.strategy,
+              scale: chosenAttempt.scale,
+              pages: chosenAttempt.pages,
+              fits: chosenAttempt.fits,
+            });
+          }
+          analysis = chosenCand.analysis;
+          dom = chosenCand.dom;
+          chosenScale = chosenAttempt.scale;
+          finalAnalysis = chosenCand.analysis;
+          printedDom = chosenCand.dom;
+          rawUsed = chosenCand.rawPath;
+          tocInfo = chosenCand.tocInfo;
+        } else {
+          // `--fill tight` (plan section 3.4): a bounded candidate ladder, NOT an
+          // open shrink loop. Each candidate is one deterministic scale over the
+          // WHOLE body (uniform within the document), the floor is 0.97 by
+          // construction, and the winner is reported with its arithmetic.
+          const candidates = options.fill === 'tight' ? [1, 0.98, 0.97] : [1];
+          const attempts = [];
+          for (const candidate of candidates) {
+            const printed = await printFlowCandidate({ scale: candidate, template: templateHtml, tag: 'raw' });
+            attempts.push({
+              scale: candidate,
+              pages: printed.analysis.pageCount,
+              analysis: printed.analysis,
+              dom: printed.dom,
+              rawPath: printed.rawPath,
+            });
+          }
+          // Fewest pages wins; ties go to the larger scale (a real near-fit is
+          // the only thing that justifies shrinking, and shrinking never buys a
+          // tie). Deterministic by construction — the ladder is fixed.
+          attempts.sort((a, b) => a.pages - b.pages || b.scale - a.scale);
+          analysis = attempts[0].analysis;
+          dom = attempts[0].dom;
+          chosenScale = attempts[0].scale;
+          fillPolicy = candidates.length > 1
+            ? { policy: options.fill, scaleApplied: chosenScale, candidates: candidates.map((c) => c), attempts: attempts.map((a) => ({ scale: a.scale, pages: a.pages })) }
+            : null;
+          if (onProgress) onProgress('flow-chosen', { scale: chosenScale, pages: analysis.pageCount });
+          // TOC (plan W3): one entry per section, sheet numbers measured from
+          // a pass WITHOUT the TOC, then corrected when the TOC's own sheets
+          // shift the numbering. Bounded at 3 convergence passes; the result
+          // reports whether it converged. The ladder above already picked the
+          // tight candidate, so TOC prints reuse it — determinism is per
+          // option set, and the TOC never re-opens the fill decision.
+          const settled = await settleFlowToc({ scale: chosenScale, template: templateHtml, analysis, dom, rawPath: attempts[0].rawPath, key: 'raw' });
+          finalAnalysis = settled.analysis;
+          printedDom = settled.dom;
+          rawUsed = settled.rawPath;
+          tocInfo = settled.tocInfo;
+          if (onProgress && finalAnalysis !== analysis && options.toc) {
+            onProgress('toc-settled', { pages: finalAnalysis.pageCount, stable: tocInfo && tocInfo.stable });
+          }
         }
         const medianText = finalAnalysis.medianTextHeight || 0;
         const pages = finalAnalysis.pages.map((p) =>
@@ -1015,13 +1285,28 @@ export async function convert(inputPath, raw = {}) {
           outlineEntries = flowOutlineEntries(titles, mapped);
         }
         const finalPath = path.join(workdir, 'flow-final.pdf');
-        await finalizePdf(rawUsed, finalPath, {
+        const finalized = await finalizePdf(rawUsed, finalPath, {
           ...docOpts,
           outline: outlineEntries,
           tagged: options.tagged === true,
           pdfa: options.pdfa === true,
+          pdfa4: pdf2.pdfa4,
+          pdfa4Conformance: pdf2.pdfa4Conformance,
+          tagged2: pdf2.tagged2,
+          attachments: pdf2.attachments,
+          sourceFeatures: pdf2Source,
           lang: printedDom.lang || dom.lang || null,
+          printSpec,
+          einvoiceSpec,
         });
+        const printFinal = finalized.print || null;
+        const einvoiceFinal = finalized.einvoice || null;
+        const preflightFinal =
+          printFinal && printFinal.preflight
+            ? printFinal.preflight
+            : einvoiceFinal && einvoiceFinal.preflight
+              ? einvoiceFinal.preflight
+              : null;
         fs.copyFileSync(finalPath, outputs.master);
         // SPEC §4 Phase 2 size pass: rewrite the file (objstm + xref stream),
         // never the document. Runs before the size is measured, so the
@@ -1041,7 +1326,7 @@ export async function convert(inputPath, raw = {}) {
           brokenImages: [], // per-page image failures need the DOM; flow measures the PDF
           blockedRequests: blockedDetails,
         };
-        const verification = applyPageBudget(verifyFlow(finalAnalysis, {
+        let verification = applyPageBudget(verifyFlow(finalAnalysis, {
           probe: options.probe,
           overflowPx: printedDom.overflowPx,
           strandedHeadingPages,
@@ -1050,6 +1335,119 @@ export async function convert(inputPath, raw = {}) {
           fillPolicy,
           sizeBytes: fs.statSync(outputs.master).size,
         }), options.maxPages);
+        let standardsValidation = null;
+        const standardsClaims = claimsForPdf2(pdf2);
+        if (standardsClaims.length) {
+          const validator = validateWithVeraPdf(outputs.master, standardsClaims, options);
+          const preflight = finalized && finalized.standards ? finalized.standards : null;
+          const preflightOk = !preflight || preflight.ok !== false;
+          const ok = validator.ok === true && preflightOk;
+          const preflightError = preflight
+            ? (preflight.findings || []).find((f) => f.severity === 'error')
+            : null;
+          const error = ok
+            ? null
+            : validator.error ||
+              (preflightError && preflightError.description) ||
+              'standards validation failed';
+          standardsValidation = {
+            gate: 'fail-closed',
+            ok,
+            validatorOk: validator.ok === true,
+            validator: validator.validator,
+            claims: validator.claims,
+            findings: validator.findings,
+            error,
+            preflight: {
+              ok: preflightOk,
+              findings: preflight ? preflight.findings : [],
+            },
+            structure: preflight ? preflight.structure : null,
+          };
+          if (!ok) verification = { ...verification, ok: false };
+        } else if (printSpec.print) {
+          const preflight = preflightFinal || { ok: true, findings: [], structure: null };
+          const preflightOk = preflight.ok !== false;
+          const external = validateWithPdfx(outputs.master, printSpec.standard, options);
+          const ok = preflightOk && external.ok !== false;
+          const preflightError = (preflight.findings || []).find((f) => f.severity === 'error');
+          const error = ok
+            ? null
+            : (preflightError && preflightError.description) ||
+              external.error ||
+              'PDF/X preflight failed';
+          const claim = {
+            claim: printSpec.standard,
+            flavour: printSpec.pdfx,
+            ok,
+            compliant: external.configured ? external.ok === true : null,
+            profileName: printSpec.standard,
+            statement: external.configured
+              ? external.ok
+                ? `${printSpec.standard} external validator passed`
+                : external.error || `${printSpec.standard} external validator failed`
+              : `${printSpec.standard} built-in preflight ${preflightOk ? 'passed' : 'failed'}`,
+            counts: null,
+            findings: external.configured ? external.findings : [],
+            exitCode: external.configured ? external.exitCode : null,
+            error: external.configured
+              ? external.error || null
+              : preflightOk
+                ? null
+                : preflightError
+                  ? preflightError.description
+                  : 'preflight failed',
+          };
+          standardsValidation = {
+            gate: 'fail-closed',
+            ok,
+            validatorOk: external.configured ? external.ok === true : preflightOk,
+            validator: external.configured
+              ? external.validator
+              : { name: 'PDF/X preflight', version: null, rawVersion: null },
+            claims: [claim],
+            findings: external.configured ? external.findings : [],
+            error,
+            preflight: {
+              ok: preflightOk,
+              findings: preflight.findings || [],
+            },
+            structure: preflight.structure || null,
+            preflightOnly: !external.configured,
+          };
+          if (!ok) verification = { ...verification, ok: false };
+        } else if (einvoiceSpec.einvoice) {
+          const preflight = preflightFinal || { ok: true, findings: [], structure: null };
+          const preflightOk = preflight.ok !== false;
+          const vera = validateWithVeraPdf(outputs.master, [{ claim: 'PDF/A-3b', flavour: '3b' }], options);
+          const facturx = validateWithFacturx(outputs.master, options);
+          const ok = preflightOk && vera.ok === true && facturx.ok === true;
+          const preflightError = (preflight.findings || []).find((f) => f.severity === 'error');
+          const errors = [];
+          if (!preflightOk) {
+            errors.push(
+              (preflightError && preflightError.description) || 'e-invoice preflight failed'
+            );
+          }
+          if (!vera.ok) errors.push(vera.error || 'PDF/A-3b validation failed');
+          if (!facturx.ok) errors.push(facturx.error || 'Factur-X validation failed');
+          standardsValidation = {
+            gate: 'fail-closed',
+            ok,
+            validatorOk: vera.ok === true,
+            validator: vera.validator,
+            claims: vera.claims,
+            findings: vera.findings,
+            error: ok ? null : errors.join('; ') || 'standards validation failed',
+            preflight: {
+              ok: preflightOk,
+              findings: preflight.findings || [],
+            },
+            structure: preflight.structure || null,
+            additionalValidators: [facturx],
+          };
+          if (!ok) verification = { ...verification, ok: false };
+        }
         if (onProgress) onProgress('pass-done', { sections: limited.length, outPath: outputs.master });
         return {
           master: outputs.master,
@@ -1071,6 +1469,7 @@ export async function convert(inputPath, raw = {}) {
           pageFooter: runningFooter || null,
           toc: tocInfo,
           fillPolicy: fillPolicy,
+          ...(fitPlan ? { fitPlan } : {}),
           outline: outlineEntries ? { entries: outlineEntries.length, mappedBy: 'text-layer' } : null,
           pages,
           quality,
@@ -1086,6 +1485,25 @@ export async function convert(inputPath, raw = {}) {
           split: splitResult,
           tagged: options.tagged === true ? { applied: true, lang: printedDom.lang || null } : null,
           pdfa: options.pdfa === true ? { applied: true, profile: 'sRGB', part: PDF_A_PART, conformance: PDF_A_CONFORMANCE } : null,
+          ...(pdf2.pdfa4
+            ? {
+                pdfa4: {
+                  applied: true,
+                  profile: 'sRGB',
+                  part: PDF_A4_PART,
+                  rev: PDF_A4_REV,
+                  conformance: pdf2.pdfa4Conformance === '4f' ? PDF_A4F_CONFORMANCE : null,
+                  flavour: pdf2.pdfa4Conformance,
+                },
+              }
+            : {}),
+          ...(pdf2.tagged2 ? { tagged2: { applied: true, lang: printedDom.lang || null } } : {}),
+          ...(printFinal ? { print: printFinal } : {}),
+          ...(einvoiceFinal ? { einvoice: einvoiceFinal } : {}),
+          ...(preflightFinal
+            ? { preflight: { ok: preflightFinal.ok === true, findings: preflightFinal.findings || [] } }
+            : {}),
+          ...(standardsValidation ? { standardsValidation } : {}),
         };
       }
 
@@ -1098,6 +1516,16 @@ export async function convert(inputPath, raw = {}) {
       if (options.tagged || options.pdfa) {
         throw new Error(
           '--tagged and --pdfa apply to --flow only: deck mode merges one print per section, so the merged document cannot carry one structure tree (tagged) or the finished-print tail (pdfa). Pass --flow (or --layout flow).'
+        );
+      }
+      if (options.pdfa4 || options.tagged2) {
+        throw new Error(
+          '--pdfa4 and --tagged2 apply to --flow only: the PDF 2.0 structure and standards tail land on the finished single print. Pass --flow (or --layout flow).'
+        );
+      }
+      if (printSpec.print || einvoiceSpec.einvoice) {
+        throw new Error(
+          `${printSpec.print ? 'print (PDF/X)' : 'einvoice (Factur-X)'} applies to --flow only: the standards tail and page boxes land on the finished single print. Pass --flow (or --layout flow).`
         );
       }
       if (onProgress) onProgress('print-master', { sections: limited.length });
@@ -1118,7 +1546,39 @@ export async function convert(inputPath, raw = {}) {
             ...limited,
           ]
         : limited;
-      const masterPass = await runPassFull(browser, templateHtml, printedSections, geo, workdir, onProgress, { ...docOpts, passName: 'master' });
+      let fitPlan = null;
+      if (options.maxPages != null) {
+        const fits = sectionPlannedPages <= options.maxPages;
+        const attempts = [
+          { strategy: 'none', scale: 1, layout: 'section', pages: sectionPlannedPages, fits },
+        ];
+        const skipped = [];
+        if (!fits) {
+          skipped.push({ strategy: 'reflow', reason: 'email variant requires section layout' });
+        }
+        const overflow = fits
+          ? []
+          : overflowReasons({
+              layout: 'section',
+              sections: limited,
+              maxPages: options.maxPages,
+              floorReached: false,
+              tocPages: tocSheets,
+            });
+        fitPlan = buildFitRecord({
+          budget: options.maxPages,
+          initialLayout: 'section',
+          attempts,
+          chosen: attempts[0],
+          skipped,
+          overflow,
+        });
+      }
+      const masterPass = await runPassFull(browser, templateHtml, printedSections, geo, workdir, onProgress, {
+        ...docOpts,
+        collectInspector: options.inspector === true,
+        passName: 'master',
+      });
       const master = masterPass.outPath;
       let email = null;
       let emailImgStats = null;
@@ -1205,6 +1665,7 @@ export async function convert(inputPath, raw = {}) {
         stamp: stampResult,
         split: splitResult,
       };
+      if (fitPlan) result.fitPlan = fitPlan;
       result.quality = summarizeQuality(result.pages, { targetFill: options.targetFill });
       // Everything the document asked for and did not get, carried with the
       // result so `colophon lint` can name one lost image instead of only
@@ -1225,6 +1686,36 @@ export async function convert(inputPath, raw = {}) {
           ...options,
           expectedPages: options.toc ? limited.length + tocSheets : limited.length,
         }), options.maxPages);
+      }
+      if (options.inspector) {
+        const label = isUrl ? inputPath : path.basename(inputPath);
+        const inspectorFindings = lintDocument({
+          input: label,
+          pages: result.pages,
+          quality: result.quality,
+          geometry: geo,
+          layoutWidthPx: contentMaxWidth,
+          requestedLayoutWidthPx: contentWidthRequested,
+          audit: result.audit,
+          a11y: result.a11y || undefined,
+          targetFill: options.targetFill,
+          layout: 'section',
+        }).findings;
+        const snapshots = masterPass.perSection.map((p) => (p.inspector ? {
+          ...p.inspector,
+          sectionId: p.id,
+          title: p.title ?? null,
+          vhClamped: p.vhClamped ?? 0,
+        } : null));
+        result.inspector = buildInspectorReport({
+          input: label,
+          layout: 'section',
+          geometry: geo,
+          pages: result.pages,
+          snapshots,
+          findings: inspectorFindings,
+          quality: result.quality,
+        });
       }
       return result;
     } finally {

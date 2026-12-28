@@ -46,6 +46,45 @@ test('hashInput: fill presets reach the digest', () => {
   assert.notEqual(hashInput(file, { fill: 'balanced' }), hashInput(file, { fill: 'tight' }));
 });
 
+test('hashInput: page budget and fit options reach the digest deterministically', () => {
+  const file = tmp();
+  assert.notEqual(hashInput(file, {}), hashInput(file, { maxPages: 2 }));
+  assert.notEqual(
+    hashInput(file, { maxPages: 2 }),
+    hashInput(file, { maxPages: 2, fit: { alternateTemplate: '<main><!-- colophon-slot --></main>' } })
+  );
+  assert.equal(
+    hashInput(file, { maxPages: 2, fit: { slot: 'x', alternateTemplate: 'y' } }),
+    hashInput(file, { maxPages: 2, fit: { alternateTemplate: 'y', slot: 'x' } })
+  );
+});
+
+test('hashInput: PDF 2.0 claims and attachments reach the digest', () => {
+  const file = tmp();
+  assert.notEqual(hashInput(file, {}), hashInput(file, { pdfa4: true }));
+  assert.notEqual(hashInput(file, { tagged2: true }), hashInput(file, { pdfa4: true, tagged2: true }));
+  assert.notEqual(
+    hashInput(file, { pdfa4: true }),
+    hashInput(file, { pdfa4: true, pdfa4Conformance: '4f', attachments: [{ name: 'a.txt', data: 'x' }] })
+  );
+});
+
+test('hashInput: print and e-invoice options reach the digest', () => {
+  const file = tmp();
+  assert.notEqual(hashInput(file, {}), hashInput(file, { print: true }));
+  assert.notEqual(hashInput(file, { print: true }), hashInput(file, { print: true, pdfx: 'X-6' }));
+  assert.notEqual(hashInput(file, { print: true }), hashInput(file, { print: true, bleed: 0 }));
+  assert.notEqual(
+    hashInput(file, { print: true }),
+    hashInput(file, { print: true, spotColors: ['Brand:0,1,0,0:#ff0000'] })
+  );
+  assert.notEqual(hashInput(file, {}), hashInput(file, { einvoice: true, einvoiceXml: '<rsm:CrossIndustryInvoice/>' }));
+  assert.notEqual(
+    hashInput(file, { einvoice: true, einvoiceXml: '<a/>' }),
+    hashInput(file, { einvoice: true, einvoiceXml: '<b/>' })
+  );
+});
+
 test('hashInput: same input content, different files, same digest', () => {
   const a = tmp();
   const b = tmp();

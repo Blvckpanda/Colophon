@@ -30,9 +30,9 @@ the code is the source of truth — fix the prose and add a test or a docs check
 | Document | What it answers |
 |---|---|
 | [SETUP.md](SETUP.md) | How do I install, run from source, and verify my environment? |
-| [CLI.md](CLI.md) | Every command, flag, exit code, and environment variable. |
+| [CLI.md](CLI.md) | Every command, flag (including preview `--trace`), exit code, and environment variable. |
 | [API.md](API.md) | How do I call Colophon from JavaScript, TypeScript, or HTTP? |
-| [PROFILES.md](PROFILES.md) | What does `--profile accessible` or `--profile archive` promise? |
+| [PROFILES.md](PROFILES.md) | What do the profiles (`web`, `document`, `accessible`, `archive`, `archive4`, `accessible2`, `print`, `einvoice`) promise? |
 | [RECEIPT.md](RECEIPT.md) | What is in a render receipt, and what does the proof sheet prove? |
 | [BUNDLE.md](BUNDLE.md) | What is in a capture bundle, how does replay work, and what does it guarantee? |
 
@@ -46,7 +46,7 @@ the code is the source of truth — fix the prose and add a test or a docs check
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Which module owns what, and what invariants must never break? |
 | [DETERMINISM.md](DETERMINISM.md) | Exactly what does "same input, same bytes" mean, and where does it stop? |
 | [STANDARDS.md](STANDARDS.md) | Which PDF claims are made today, how were they measured, and what is planned? |
-| [ACCESSIBILITY.md](ACCESSIBILITY.md) | What do `lint --a11y` and `--tagged` check, and what still needs a human? |
+| [ACCESSIBILITY.md](ACCESSIBILITY.md) | What do `lint --a11y`, tagged PDF/UA-1 output, and PDF/UA-2 check, and what still needs a human? |
 | [SECURITY.md](SECURITY.md) | What is the threat model for untrusted HTML, URLs, and hosted jobs? |
 
 ### Build, test, operate
@@ -57,6 +57,7 @@ the code is the source of truth — fix the prose and add a test or a docs check
 | [DEPLOYMENT.md](DEPLOYMENT.md) | How do I run Colophon locally, in Docker, or as an HTTP service? |
 | [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | What does this error mean and how do I fix it? |
 | [BENCHMARKS.md](BENCHMARKS.md) | What do the corpus measurements say, and what can't they say? |
+| [ACID.md](ACID.md) | What does the Paged Media Acid Test corpus cover, how do I read a scorecard, and which gaps are known? |
 | [SERVE.md](SERVE.md) | What is real in the HTTP service, and what is still a spike? |
 
 ### Maintain and evolve

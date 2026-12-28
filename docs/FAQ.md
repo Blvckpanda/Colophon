@@ -4,9 +4,9 @@
 
 Yes and no. Tympan's two layout engines and instruments are the foundation.
 Colophon reframes the product as a print compiler and adds contract profiles,
-page-budget assertion, deterministic render receipts, proof sheets, a brand
-module, a docs system with drift checks, and a roadmap for next-generation
-standards. The migration map is in [MIGRATION.md](MIGRATION.md).
+bounded page-budget fitting, deterministic render receipts, proof sheets, a
+brand module, a docs system with drift checks, and a roadmap for
+next-generation standards. The migration map is in [MIGRATION.md](MIGRATION.md).
 
 ### Is it open source?
 
@@ -50,23 +50,43 @@ exact promise and limits.
 
 A **preset** is document furniture (`deck`, `report`, `book`, `invoice`,
 `contract`). A **profile** is a contract about the PDF (`web`, `document`,
-`accessible`, `archive`). They compose; explicit flags win. See
-[PROFILES.md](PROFILES.md).
+`accessible`, `archive`, `archive4`, `accessible2`, `print`, `einvoice`). They
+compose; explicit flags win. See [PROFILES.md](PROFILES.md).
 
 ### Does it produce PDF/A and PDF/UA?
 
-It produces **PDF/A-2b-shaped** output (`--pdfa` / `--profile archive`) and
-**tagged PDF/UA-1-shaped** output (`--tagged` / `--profile accessible`), with
-measured validator results and known residue documented in
-[STANDARDS.md](STANDARDS.md). It does not run a validator during conversion and
-does not yet ship PDF/UA-2, PDF/A-4, PDF/X, or Factur-X. Those are on the
-roadmap.
+It produces **PDF/A-2b-shaped** output (`--pdfa` / `--profile archive`),
+**tagged PDF/UA-1-shaped** output (`--tagged` / `--profile accessible`), and
+the **PDF 2.0 pack**: `--pdfa4` / `--pdfa4f` / `--profile archive4` (PDF/A-4/4f)
+and `--tagged2` / `--profile accessible2` (PDF/UA-2), with a **fail-closed
+veraPDF gate** for the PDF 2.0 claims. Measured PDF 1.7 residue and known limits
+are documented in [STANDARDS.md](STANDARDS.md). PDF/A-4/4f and PDF/UA-2 require
+a veraPDF CLI (`--validator`, `COLOPHON_VERAPDF`, or `verapdf` on PATH) and fail
+verification when it is missing or reports non-compliance. **Print** output uses
+`--profile print` (PDF/X-4/X-6 with preflight, bleed/marks, output intent, and
+optional `--pdfx-validator`), and **e-invoice** output uses `--profile einvoice
+--einvoice-xml invoice.xml` (Factur-X on PDF/A-3b, gated by veraPDF `3b` and
+Mustangproject via `--facturx-validator` / `COLOPHON_MUSTANG`).
 
 ### Can I combine accessible and archive in one PDF?
 
-Not in 0.10.0. At the pinned validator build, one XMP packet cannot carry both
-identifications; passing `--tagged` with `--pdfa` is refused. Combining them is
-part of the PDF 2.0 standards pack milestone.
+Not the PDF 1.7 pair: at the pinned PDF 1.7 validator model, one XMP packet
+cannot carry both identifications, so passing `--tagged` with `--pdfa` is
+refused. The PDF 2.0 pair (`--pdfa4` + `--tagged2`, for example `--profile
+archive4 --tagged2`) is allowed as a combined claim, and the conversion passes
+only when both validator runs (`4`/`4f` and `ua2`) pass.
+
+### What is the page-layout inspector?
+
+`colophon preview` and the local UI (`colophon-ui`) show a page inspector built
+from the same measurement pass as printing: page and margin boxes, break
+decisions, source-to-page mapping, overflow and clipping overlays, a predicted
+tag/reading-order view, and findings linked to the DOM nodes that cause them.
+Each surface can export a JSON layout trace (`colophon preview <input> --trace
+<file>`, `GET /trace`, or `GET /inspector` in the local UI) to diagnose a
+failing render. It reuses the existing section measurement pipeline (no new
+layout engine); the tag view is the predicted source reading order, not the
+finished PDF's tag tree.
 
 ### What is a render receipt, and is it a certificate?
 
@@ -96,10 +116,14 @@ See [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
 
 ### Can I choose the number of pages?
 
-You can set a **page budget** with `--max-pages N` and fail when the finished
-PDF exceeds it. Automatic fit plans (shrink/reflow/alternate template) are a
-roadmap milestone. In flow mode, `--fill tight` tries a bounded 1 / 0.98 / 0.97
-micro-scale candidate ladder before verification.
+Set a **page budget** with `--max-pages N` (library `maxPages`). Colophon first
+renders normally; if the result exceeds N pages it runs a bounded fit plan: a
+readable shrink ladder down to 90%, a reflow into flow layout, and an optional
+alternate template/slot (`fit.alternateTemplate` / `--fit-template`). The
+result, receipt, and proof sheet record the chosen strategy and scale; if the
+budget still cannot be met, verification fails and lists per-section overflow
+reasons. The plan never shrinks unboundedly. In flow mode without a budget,
+`--fill tight` still tries its 1 / 0.98 / 0.97 micro-scale ladder.
 
 ### Does it support footnotes, running strings, or indexes?
 
@@ -107,7 +131,20 @@ Chromium's print pipeline has limited CSS Paged Media support. Today Colophon
 offers a static running footer in flow mode, a generated Contents page,
 outlines, page numbers, and TOC/outline mapping. Paged-media typesetting beyond
 that is future work. Colophon does not pretend Chromium supports what it does
-not.
+not; the Paged Media Acid Test reports these limits as honest known-gap
+failures. See [ACID.md](ACID.md).
+
+### What is the Paged Media Acid Test?
+
+It is a public, versioned 30-case corpus and a `colophon acid` runner that
+converts deterministic documents through one warm browser and publishes
+per-engine/profile scorecards with a pinned environment and exact pass/fail/
+skip reasons. It covers modern CSS, paged media, international text, standards,
+security, and scale; documented Chromium/Colophon gaps fail visibly as known
+gaps, validator-gated profiles skip when no veraPDF is available (and einvoice
+also when Mustangproject is missing), and print/e-invoice cases run their
+preflight/gates. Run `colophon acid --scorecard-dir acid-scorecard` and read
+[ACID.md](ACID.md).
 
 ### Can it sign, encrypt, or redact PDFs?
 
@@ -152,13 +189,14 @@ iframe DOM are not captured.
 
 Not across the board, and the docs do not claim that. Colophon's edge is
 browser-grade fidelity plus proof: deterministic receipts, separate proof
-sheets, capture bundle/replay, default security, and debugging instruments in
-one pipeline. Incumbents are ahead on paged-media typesetting (footnotes,
-running strings, cross-references), print production, forms/signatures, and
-newer standards coverage (WeasyPrint already lists PDF/A-4 and PDF/UA-2
-variants with a validity caveat; PDFreactor documents PDF/UA-2/PDF/A-4 modes in
-recent material; Prince marked PDF/A-4/4f and PDF 2.0 profile done in December
-2026). See the dated, sourced comparison in [COMPETITORS.md](COMPETITORS.md)
+sheets, capture bundle/replay, default security, validator-gated PDF 2.0 claims
+with recorded validator findings, and debugging instruments in one pipeline.
+Incumbents are ahead on paged-media typesetting (footnotes, running strings,
+cross-references), print production, forms/signatures, and the full standards
+matrix (PDF/A-4e, PDF/X, Factur-X); WeasyPrint lists PDF/A-4 and PDF/UA-2
+variants with a validity caveat, PDFreactor documents PDF/UA-2/PDF/A-4 modes in
+recent material, and Prince marked PDF/A-4/4f and PDF 2.0 profile done in
+December 2026. See the dated, sourced comparison in [COMPETITORS.md](COMPETITORS.md)
 and the plan to compete on validator-backed proof in [ROADMAP.md](ROADMAP.md).
 
 ### Do the docs include a progress tracker?

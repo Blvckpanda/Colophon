@@ -68,7 +68,7 @@ function pageCountOf(result) {
   return 0;
 }
 
-function describeVerification(v) {
+function describeVerification(v, standardsValidation) {
   if (!v) return 'verification skipped';
   if (v.mode === 'flow') {
     const issues = [];
@@ -78,6 +78,9 @@ function describeVerification(v) {
     if (v.probeOk === false) issues.push('probe missing');
     if (v.pageBudget && v.pageBudget.ok === false) {
       issues.push(`page budget exceeded (${v.pageBudget.pages} > ${v.pageBudget.max})`);
+    }
+    if (standardsValidation && standardsValidation.ok === false) {
+      issues.push(`standards validation failed${standardsValidation.error ? `: ${standardsValidation.error}` : ''}`);
     }
     return `${v.pages} page(s), ${v.ok ? 'all checks passed' : issues.length ? issues.join('; ') : 'failed'}`;
   }
@@ -90,7 +93,49 @@ function describeVerification(v) {
   if (v.pageBudget && v.pageBudget.ok === false) {
     issues.push(`page budget exceeded (${v.pageBudget.pages} > ${v.pageBudget.max})`);
   }
+  if (standardsValidation && standardsValidation.ok === false) {
+    issues.push(`standards validation failed${standardsValidation.error ? `: ${standardsValidation.error}` : ''}`);
+  }
   return `${pages} page(s), ${v.ok ? 'all checks passed' : issues.length ? issues.join('; ') : 'failed'}`;
+}
+
+function describeStandardsValidation(sv) {
+  const validator = sv.validator || {};
+  const who = validator.version
+    ? `${validator.name || 'validator'} ${validator.version}`
+    : validator.name || 'validator';
+  const claims = Array.isArray(sv.claims) ? sv.claims : [];
+  const additional = Array.isArray(sv.additionalValidators) ? sv.additionalValidators : [];
+  const describeAdditional = () =>
+    additional
+      .map((av) => {
+        const v = (av && av.validator) || {};
+        const name = `${v.name || 'validator'} ${v.version || '?'}`;
+        const claim = (av && av.claim) || 'additional claim';
+        return `${name}: ${claim} ${av && av.ok === true ? 'valid' : av && av.error ? `failed (${av.error})` : 'failed'}`;
+      })
+      .join('; ');
+  if (sv.ok === true) {
+    const passed = claims
+      .map((c) => `${c.claim} ${sv.preflightOnly === true ? 'preflight passed' : 'compliant'}`)
+      .join(', ') || 'compliant';
+    const extra = describeAdditional();
+    return `${who}: ${passed}${extra ? `; ${extra}` : ''}`;
+  }
+  const errors = [];
+  if (sv.error) errors.push(sv.error);
+  if (sv.preflight && sv.preflight.ok === false) {
+    const first = (sv.preflight.findings || []).find((f) => f.severity === 'error');
+    if (first) errors.push(first.description);
+  }
+  const failedRules = claims
+    .filter((c) => c.ok !== true)
+    .map((c) => `${c.claim}: ${c.error || 'failed'}`)
+    .join('; ');
+  if (failedRules) errors.push(failedRules);
+  const extra = describeAdditional();
+  if (extra) errors.push(extra);
+  return `${who}: ${errors.length ? errors.join('; ') : 'failed'}`;
 }
 
 function countBrokenImages(audit) {
@@ -163,7 +208,7 @@ export function buildReceipt(result, meta = {}) {
   checks.push({
     id: 'verification',
     ok: verification ? verification.ok === true : null,
-    detail: describeVerification(verification),
+    detail: describeVerification(verification, result.standardsValidation || null),
   });
   const budget = (verification && verification.pageBudget) || result.pageBudget || null;
   if (budget) {
@@ -171,6 +216,15 @@ export function buildReceipt(result, meta = {}) {
       id: 'page-budget',
       ok: budget.ok === true,
       detail: `${budget.pages} page(s), budget ${budget.max}`,
+    });
+  }
+  const fitPlan = result.fitPlan ?? null;
+  if (fitPlan && fitPlan.chosen) {
+    const chosen = fitPlan.chosen;
+    checks.push({
+      id: 'fit-plan',
+      ok: chosen.fits === true,
+      detail: `strategy ${chosen.strategy}, scale ${chosen.scale}, ${chosen.pages} page(s), budget ${fitPlan.budget}`,
     });
   }
   if (result.tagged && result.tagged.applied) {
@@ -185,6 +239,73 @@ export function buildReceipt(result, meta = {}) {
       id: 'pdfa',
       ok: true,
       detail: `PDF/A-${result.pdfa.part || '2'}${result.pdfa.conformance || 'B'} identified, ${result.pdfa.profile || 'sRGB'} intent`,
+    });
+  }
+  if (result.pdfa4 && result.pdfa4.applied) {
+    const label = result.pdfa4.conformance === 'F' ? '4f' : (result.pdfa4.part || '4');
+    checks.push({
+      id: 'pdfa4',
+      ok: true,
+      detail: `PDF/A-${label} identified, ${result.pdfa4.profile || 'sRGB'} intent, rev ${result.pdfa4.rev || '2020'}`,
+    });
+  }
+  if (result.tagged2 && result.tagged2.applied) {
+    checks.push({
+      id: 'tagged2',
+      ok: true,
+      detail: `PDF/UA-2 tagged output${result.tagged2.lang ? `, lang ${result.tagged2.lang}` : ', no lang'}`,
+    });
+  }
+  if (result.print && result.print.applied) {
+    const pf = result.print.preflight || null;
+    checks.push({
+      id: 'print',
+      ok: pf ? pf.ok !== false : true,
+      detail: `${result.print.standard || `PDF/X-${result.print.pdfx || '4'}`}, ${result.print.bleedIn ?? 0}in bleed, ${
+        result.print.cropMarks ? 'crop marks' : 'no crop marks'
+      }, ${result.print.iccProfile?.name || 'sRGB'} intent${
+        result.print.spotColors?.length ? `, ${result.print.spotColors.length} spot color(s)` : ''
+      }`,
+    });
+  }
+  if (result.einvoice && result.einvoice.applied) {
+    const pf = result.einvoice.preflight || null;
+    checks.push({
+      id: 'einvoice',
+      ok: pf ? pf.ok !== false : true,
+      detail: `Factur-X ${result.einvoice.xmlConformance || ''} (${result.einvoice.flavour || 'PDF/A-3b'}), embedded ${
+        result.einvoice.xmlFileName || 'factur-x.xml'
+      }, ${result.einvoice.afRelationship || 'Alternative'} relationship`.replace(/\s+/g, ' '),
+    });
+  }
+  const preflightSummary = result.preflight
+    ? result.preflight
+    : result.print && result.print.preflight
+      ? result.print.preflight
+      : result.einvoice && result.einvoice.preflight
+        ? result.einvoice.preflight
+        : null;
+  if (preflightSummary) {
+    const findings = Array.isArray(preflightSummary.findings) ? preflightSummary.findings : [];
+    const errors = findings.filter((f) => f.severity === 'error');
+    const warns = findings.filter((f) => f.severity === 'warning');
+    checks.push({
+      id: 'preflight',
+      ok: preflightSummary.ok === true,
+      detail:
+        preflightSummary.ok === true
+          ? `preflight passed${warns.length ? ` (${warns.length} warning(s))` : ''}`
+          : `${errors.length} error(s)${warns.length ? `, ${warns.length} warning(s)` : ''}${
+              errors[0] ? `: ${errors[0].description}` : ''
+            }`,
+    });
+  }
+  const standardsValidation = result.standardsValidation ?? null;
+  if (standardsValidation) {
+    checks.push({
+      id: 'standards-validation',
+      ok: standardsValidation.ok === true,
+      detail: describeStandardsValidation(standardsValidation),
     });
   }
 
@@ -245,6 +366,19 @@ export function buildReceipt(result, meta = {}) {
       });
     }
   }
+  // Preflight warnings are part of the receipt's warnings list: RGB content
+  // left in a print PDF, transparency, unused spot colors and similar.
+  if (preflightSummary && Array.isArray(preflightSummary.findings)) {
+    for (const f of preflightSummary.findings) {
+      if (f && f.severity === 'warning') {
+        warnings.push({
+          code: f.code || 'preflight-warning',
+          count: 1,
+          message: f.description || 'preflight warning',
+        });
+      }
+    }
+  }
 
   const status = verification ? (verification.ok === true ? 'passed' : 'failed') : 'unverified';
   const body = {
@@ -285,6 +419,53 @@ export function buildReceipt(result, meta = {}) {
             profile: result.pdfa.profile || null,
           }
         : null,
+      pdfa4: result.pdfa4 && result.pdfa4.applied
+        ? {
+            applied: true,
+            part: result.pdfa4.part || null,
+            rev: result.pdfa4.rev || null,
+            conformance: result.pdfa4.conformance || null,
+            profile: result.pdfa4.profile || null,
+            flavour: result.pdfa4.flavour || null,
+          }
+        : null,
+      tagged2: result.tagged2 && result.tagged2.applied
+        ? { applied: true, lang: result.tagged2.lang ?? null }
+        : null,
+      print: result.print && result.print.applied
+        ? {
+            applied: true,
+            standard: result.print.standard ?? null,
+            pdfx: result.print.pdfx ?? null,
+            bleedIn: result.print.bleedIn ?? null,
+            cropMarks: result.print.cropMarks === true,
+            iccProfile: result.print.iccProfile
+              ? {
+                  name: result.print.iccProfile.name ?? null,
+                  channels: result.print.iccProfile.channels ?? null,
+                  colorSpace: result.print.iccProfile.colorSpace ?? null,
+                }
+              : null,
+            outputIntent: result.print.outputIntent ?? null,
+            spotColors: Array.isArray(result.print.spotColors) ? result.print.spotColors : [],
+            pages: result.print.pages ?? null,
+          }
+        : null,
+      einvoice: result.einvoice && result.einvoice.applied
+        ? {
+            applied: true,
+            profile: result.einvoice.profile ?? null,
+            flavour: result.einvoice.flavour ?? null,
+            part: result.einvoice.part ?? null,
+            conformance: result.einvoice.conformance ?? null,
+            xmlFileName: result.einvoice.xmlFileName ?? null,
+            xmlVersion: result.einvoice.xmlVersion ?? null,
+            xmlConformance: result.einvoice.xmlConformance ?? null,
+            xmlBytes: result.einvoice.xmlBytes ?? null,
+            afRelationship: result.einvoice.afRelationship ?? null,
+            outputIntent: result.einvoice.outputIntent ?? null,
+          }
+        : null,
     },
     quality: q
       ? {
@@ -299,6 +480,9 @@ export function buildReceipt(result, meta = {}) {
         }
       : null,
     pageBudget: budget,
+    fitPlan,
+    standardsValidation,
+    preflight: preflightSummary,
     bundle: receiptBundleInfo(result.bundle),
     checks,
     warnings,
@@ -517,11 +701,18 @@ export async function buildProofSheetPdf(receipt) {
   const labelFor = {
     verification: 'Self-verification',
     'page-budget': 'Page budget',
+    'fit-plan': 'Fit plan',
     tagged: 'Tagged output',
     pdfa: 'Archive output',
+    pdfa4: 'PDF/A-4 output',
+    tagged2: 'PDF/UA-2 output',
+    print: 'Print output (PDF/X)',
+    einvoice: 'E-invoice (Factur-X)',
+    preflight: 'Preflight',
+    'standards-validation': 'Standards validation',
   };
   const checks = Array.isArray(receipt.checks) ? receipt.checks : [];
-  for (const check of checks.slice(0, 6)) {
+  for (const check of checks.slice(0, 8)) {
     const ok = check.ok === true;
     const unknown = check.ok == null;
     const color = unknown ? NEUTRAL : ok ? SIGNAL : ALERT;
@@ -538,8 +729,8 @@ export async function buildProofSheetPdf(receipt) {
     }
     y -= 14.5;
   }
-  if (checks.length > 6) {
-    page.drawText(`+ ${checks.length - 6} more check(s) in the receipt`, {
+  if (checks.length > 8) {
+    page.drawText(`+ ${checks.length - 8} more check(s) in the receipt`, {
       x: M + 12, y, size: 7.8, font: helv, color: MUTED,
     });
     y -= 13;

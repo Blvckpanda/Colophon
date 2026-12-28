@@ -25,8 +25,9 @@ typesetting.
 
 **The wedge:** give high-stakes HTML documents a verified PDF outcome, with a
 receipt. The first expression of the wedge is profile-based standards tails +
-page-budget assertion + deterministic render receipts + separate proof sheets.
-The next expression is validator-gated PDF 2.0 profiles and fit strategies.
+bounded page-budget fitting + deterministic render receipts + separate proof
+sheets. The PDF 2.0 pack extends it with validator-gated PDF/A-4 and PDF/UA-2
+profiles.
 
 **Non-goals (current):**
 
@@ -47,9 +48,10 @@ The next expression is validator-gated PDF 2.0 profiles and fit strategies.
   receipt; never let a receipt claim more than was checked.
 - **Truthful labels.** Shipped, Experimental, Planned, Non-goal. Docs and
   roadmap distinguish them.
-- **A contract is only as strong as its checks.** Page budgets fail
-  verification; standards claims have named validator evidence or are marked
-  applied, not certified.
+- **A contract is only as strong as its checks.** Page budgets run a bounded,
+  reported fit plan and fail verification only when the budget still cannot be
+  met; standards claims have named validator evidence or are marked applied,
+  not certified.
 - **Build on Chromium; own the pipeline around it.**
 - **Ship in slices. Each slice must be useful on its own.**
 
@@ -72,8 +74,11 @@ instruments are the Tympan 0.9 line retained under Colophon:
 `src/golden.js`, `src/preview.js`, `src/serve.js`.
 
 New in 0.10.0: `src/brand.js`, `src/profiles.js`, `src/receipt.js`,
-`src/bundle.js`, page-budget assertion in `src/verify.js`, documentation system
-in `docs/`, CLI aliases and env compatibility.
+`src/bundle.js`, `src/pdf2.js`, `src/standard.js`, `src/validator.js`,
+`src/inspector.js`, `src/acid-corpus.js`, `src/acid.js`, `src/print.js`,
+`src/einvoice.js`, bounded page-budget fitting in
+`src/verify.js` / `src/fit.js`, documentation system in `docs/`, CLI aliases and
+env compatibility.
 
 ## 4. Scope shipped in 0.10.0
 
@@ -81,26 +86,54 @@ in `docs/`, CLI aliases and env compatibility.
   prelude/cover capture; footer merge; background; source-width clamping.
 - **Document features:** page numbers, static running footer, TOC, outlines,
   fill policies, presets.
-- **Profiles:** `web`, `document`, `accessible`, `archive`; composition with
-  presets; explicit flags win; conflict refusal.
+- **Profiles:** `web`, `document`, `accessible`, `archive`, `archive4`,
+  `accessible2`, `print`, `einvoice`; composition with presets; explicit flags
+  win; conflict refusal. The PDF 2.0, print-preflight, and e-invoice gates fail
+  closed.
+- **Print and e-invoice profiles:** PDF/X-4/X-6 output with GTS_PDFX output
+  intent, ICC validation, bleed/trim/crop boxes, DeviceCMYK crop marks,
+  spot-color Separation rewriting, built-in structural preflight (recorded
+  warnings), and optional external PDF/X validator; Factur-X/ZUGFeRD on the
+  PDF/A-3b archival path with embedded `/AFRelationship /Alternative` CII XML,
+  Factur-X extension-schema XMP, preflight, and mandatory fail-closed veraPDF
+  `3b` + Mustangproject gates. Tails, preflight, and validator results are
+  recorded in results, receipts, and proof sheets; the Acid Test runs active
+  `standards-pdfx4` and `standards-facturx` cases.
+- **PDF 2.0 standards pack:** PDF/A-4/4f and PDF/UA-2 tails (PDF 2.0 header,
+  XMP, output intent, embedded-file rules, Document namespace, FENote,
+  Associated Files, structure destinations, MathML where the source provides
+  it), validated with a named external validator whose version and exact
+  findings are recorded in the receipt; combined PDF/A-4 + PDF/UA-2 claims
+  pass only when both validator runs pass.
 - **Verification:** page invariants, probes, blank/clipped/overflow checks,
-  page-budget assertion.
+  bounded page-budget fitting (shrink/reflow/alternate template).
+- **Page-layout inspector:** `colophon preview` and `colophon-ui` expose page
+  and margin boxes, break decisions, source-to-page mapping, overflow and
+  clipping overlays, a predicted tag/reading-order view, findings linked to the
+  DOM nodes that cause them, and an exportable JSON trace. It reuses the
+  printer's measurement pass; no separate layout engine.
 - **Proof:** deterministic render receipt (schema 1.0), separate proof sheet,
   and capture bundles with deterministic offline replay (`colophon bundle` /
   `colophon replay`, tamper-evident integrity hash, engine-pin check, verified
   PDF bytes + receipt id).
+- **Paged Media Acid Test:** public versioned 30-case corpus and `colophon
+  acid` runner across modern CSS, paged media, international text, standards,
+  security and scale, with per-engine/profile scorecards, pinned environment,
+  and honest known-gap/skip reasons.
 - **Standards tails (measured, flow-only):** tagged output with PDF/UA-1
   identifier; PDF/A-2b-shaped output with sRGB OutputIntent. One claim per XMP
   packet at the pinned validator model.
 - **Instruments:** lint, source a11y audit, bytes audit, golden regression with
-  diffs, preview, local UI, minify, watermark, split, email variant.
+  diffs, page-layout inspector, Paged Media Acid Test, preview, local UI,
+  minify, watermark, split, email variant.
 - **Inputs/batch:** files, URLs, stdin, globs, stdout; one warm browser.
 - **Security:** default request gate, offline/allow-net, SSRF/file blocks,
   counted blocks; HTTP server policy ownership.
 - **HTTP service:** per-tenant keys, queue, TTL, optional durable
   single-machine state, metering, Dockerfile.
-- **Engineering:** 52-document corpus, test suite, docs check, compatibility
-  aliases, migration guide.
+- **Engineering:** 52-document corpus, versioned Paged Media Acid Test corpus
+  and scorecards, test suite, docs check, compatibility aliases, migration
+  guide.
 
 Details and caveats: [CONCEPTS.md](docs/CONCEPTS.md),
 [PROFILES.md](docs/PROFILES.md), [RECEIPT.md](docs/RECEIPT.md),
@@ -108,14 +141,11 @@ Details and caveats: [CONCEPTS.md](docs/CONCEPTS.md),
 
 ## 5. Planned scope
 
-Milestone 1 (capture bundle and replay) shipped in the 0.10.0 line. Five
-remaining milestones, each specified in [ROADMAP.md](docs/ROADMAP.md):
-
-2. Page-budget fitting strategies.
-3. PDF 2.0 standards pack: PDF/A-4 and PDF/UA-2.
-4. Visual page-layout inspector.
-5. Paged Media Acid Test.
-6. Print and e-invoice profiles (PDF/X, Factur-X/ZUGFeRD).
+Milestones 1–6 (capture bundle/replay, page-budget fitting, PDF 2.0 standards
+pack, page-layout inspector, Paged Media Acid Test, print and e-invoice
+profiles) are implemented in the 0.10.0 line; verification status is tracked
+in [PROGRESS.md](docs/PROGRESS.md). The next milestones are tracked in
+[ROADMAP.md](docs/ROADMAP.md).
 
 Later candidates and explicit non-goals are listed in the roadmap.
 
@@ -143,8 +173,8 @@ Later candidates and explicit non-goals are listed in the roadmap.
 | Risk | Mitigation |
 |---|---|
 | Chromium engine drift changes output | Exact-pinned Playwright; doctor check; deliberate engine bumps with full gates; receipts record version |
-| Chromium paged-media limits | Two explicit layout engines; honest limits; roadmap for deeper typesetting/Acid Test |
-| Claiming more standards compliance than measured | Tails measured with named validator; receipts say "applied"; proof sheet states scope; validator-gated profiles on roadmap |
+| Chromium paged-media limits | Two explicit layout engines; honest limits; the Paged Media Acid Test publishes known-gap failures; roadmap for deeper typesetting |
+| Claiming more standards compliance than measured | Tails measured with named validator; receipts say "applied"; proof sheet states scope; validator-gated profiles fail closed and record validator identity/findings |
 | Rename breaks scripts or deployments | Legacy bin shims and `TYMPAN_*` env fallbacks; migration guide; additive JSON changes |
 | Docs drift after rapid work | Single canonical home per fact; docs check; truth labels |
 | Untrusted HTML/resource exhaustion | Request gate, offline mode, server policy ownership, container guidance; per-job limits remain an operator concern |
@@ -164,8 +194,11 @@ Later candidates and explicit non-goals are listed in the roadmap.
 4. **Profiles vs presets vs flags.** Profiles are contracts; presets are
    furniture; explicit flags win; conflicts fail. See ADR-0004 and
    [PROFILES.md](docs/PROFILES.md).
-5. **Page budgets.** `--max-pages` is an assertion in 0.10.0, not auto-fit. Fit
-   strategies are a future milestone.
+5. **Page budgets.** `--max-pages` runs a bounded, explicit fit plan (readable
+   shrink ladder with a 0.9 floor, flow reflow, optional alternate
+   template/slot) and reports the chosen strategy and per-section overflow
+   reasons. It fails verification only when the budget still cannot be met;
+   it never shrinks unboundedly. See [PROFILES.md](docs/PROFILES.md).
 6. **Receipts/proofs.** Separate deterministic artifacts, never appended to
    the master; schema 1.0; not a third-party certificate; unsigned in 1.0. See
    ADR-0005 and [RECEIPT.md](docs/RECEIPT.md).
@@ -175,8 +208,14 @@ Later candidates and explicit non-goals are listed in the roadmap.
 8. **Language.** ESM JavaScript plus hand-written `types/index.d.ts`; no build
    step. Revisit after 1.0.
 9. **Standards.** Only measured claims are shipped; `--tagged` and `--pdfa`
-   cannot combine at the pinned validator model; PDF 2.0-era profiles are
-   planned. See [STANDARDS.md](docs/STANDARDS.md).
+   cannot combine at the pinned validator model. The PDF 2.0 pack
+   (`archive4`, `accessible2`) is validator-backed and fail-closed: the
+   external validator's name, version, and exact findings are recorded in the
+   receipt, and combined PDF/A-4 + PDF/UA-2 claims are allowed only when both
+   validations pass. `print` (PDF/X-4/X-6) runs a fail-closed built-in preflight
+   with optional external validator, and `einvoice` (Factur-X on PDF/A-3b)
+   requires both veraPDF `3b` and Mustangproject Factur-X validation. See
+   [STANDARDS.md](docs/STANDARDS.md).
 
 ## 9. Naming
 

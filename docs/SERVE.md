@@ -23,7 +23,7 @@ Legacy `TYMPAN_KEYS` is still read as a fallback; `COLOPHON_KEYS` wins.
 | **Quota/billing** | Per-tenant job ceiling plus a meter (submitted/succeeded/failed, pages, bytes, convert ms), persisted with `--state-dir`, reported on `/v1/me` | Plans, invoices, rate limits, fair-share |
 | **Observability** | `/healthz`, startup line, job progress | Request logs, metrics, traces |
 | **Receipts/proofs** | Not exposed through the HTTP job API; use the CLI/library | Job receipts/proofs as downloadable artifacts |
-| **Standards flags** | Not exposed as job options (jobs do not accept `tagged`, `pdfa`, or contract `profile`); `maxPages` is accepted | Validator-gated profiles |
+| **Standards flags** | Not exposed as job options (jobs do not accept `tagged`, `pdfa`, `pdfa4`, `tagged2`, attachments, or contract `profile`; the PDF 2.0 validator gate is CLI/library-only); `maxPages` is accepted and jobs get the bounded shrink/reflow fit plan | Expose validator-gated profiles and attachment/validator options over HTTP |
 
 It is a spike with production-shaped seams; those seams show where a paid
 tier's hard questions live.
@@ -98,8 +98,13 @@ the project does not already ship.
 `probe`, `outline`, `title`, `author`, `subject`, `teaser`, `waitFor`,
 `waitTimeout`, `targetFill`, `flow`, `pageNumbers`, `layout`, `fill`, `toc`,
 `pageFooter`, `preset`, and `maxPages`. Anything else is dropped
-(`allowNet` and `offline` are dropped because the server owns policy; `profile`
-is dropped so standards tails are not reachable over HTTP).
+(`allowNet` and `offline` are dropped because the server owns policy; `profile`,
+`pdfa`, `pdfa4`, `pdfa4Conformance`, `tagged`, `tagged2`, `print`, `pdfx`,
+`bleed`, `cropMarks`, `spotColors`, `iccProfile`, `einvoice`, `einvoiceXml`,
+`attachments`, and `validatorPath`/`facturxValidatorPath`/`pdfxValidatorPath`
+are dropped so standards tails and validator gates are not reachable over HTTP;
+`fit` is dropped so alternate templates are not accepted
+over HTTP). A `maxPages` job gets the bounded shrink/reflow fit plan.
 `contentWidth` can narrow the layout but is capped at the printable column, so a
 tenant cannot ask for a page Chromium would have to scale down.
 
@@ -159,7 +164,7 @@ Legacy `TYMPAN_*` names are still read as fallbacks.
    tenant submitting hostile HTML or URLs.
 6. Per-job resource limits / process isolation beyond the current single Node
    process, and reverse-proxy timeouts.
-7. Receipts and proof sheets for hosted jobs, and optional validator-gated
-   profiles.
+7. Receipts and proof sheets for hosted jobs, and exposing the validator-gated
+   PDF 2.0 standards profiles over HTTP.
 8. A pricing question answered with the corpus numbers ([BENCHMARKS.md](BENCHMARKS.md)):
    what a page costs in CPU time and bytes, measured, not guessed.

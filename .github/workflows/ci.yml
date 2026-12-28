@@ -28,3 +28,20 @@ jobs:
         run: npm run docs:check
       - name: Smoke convert (fixture → PDF → verify)
         run: npm run smoke
+      - name: Emit public Paged Media Acid Test corpus
+        run: node bin/colophon.js acid --emit acid-scorecard/corpus --quiet
+      - name: Paged Media Acid Test
+        run: node bin/colophon.js acid --scorecard-dir acid-scorecard
+      - name: Publish acid scorecard summary
+        if: always()
+        run: |
+          if [ -f acid-scorecard/SCORECARD.md ]; then
+            cat acid-scorecard/SCORECARD.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload acid scorecard
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: acid-scorecard-node${{ matrix.node-version }}
+          path: acid-scorecard/
+          if-no-files-found: ignore
