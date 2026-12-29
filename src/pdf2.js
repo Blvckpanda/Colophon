@@ -1,14 +1,18 @@
 /**
  * pdf2.js — the PDF 2.0 standards pack: structure/attachment rules, XMP/tail
- * support, and structural preflight for PDF/A-4 and PDF/UA-2.
+ * support, and structural preflight for PDF/A-4 (4/4f/4e) and PDF/UA-2.
  *
  * What this module owns (in addition to `tagged.js`, which writes the XMP and
  * applies the metadata tail):
  *
- *   - PDF/A-4 / 4f embedded-file rules: FileSpec with F + UF + AFRelationship,
- *     an EmbeddedFile stream carrying MIME subtype + deterministic Params
- *     dates, a name-tree entry, and catalog /AF association. Attachments are
- *     sufficient data for 4f; without them the profile claims base PDF/A-4.
+ *   - PDF/A-4 / 4f / 4e embedded-file rules: FileSpec with F + UF +
+ *     AFRelationship, an EmbeddedFile stream carrying MIME subtype +
+ *     deterministic Params dates, a name-tree entry, and catalog /AF
+ *     association. Attachments are sufficient data for 4f; without them the
+ *     profile claims base PDF/A-4.
+ *   - PDF/A-4e engineering rules: 3D streams use U3D or PRC, annotation types
+ *     are restricted to the Annex B set (3D/RichMedia/Projection allowed),
+ *     and engineering-file Associated Files carry a valid AFRelationship.
  *   - PDF/UA-2 structure rules the engine cannot provide: a single Document
  *     root element in the PDF 2.0 namespace (`http://iso.org/pdf2/ssn`), a
  *     root /Namespaces list, notes normalised to `/FENote` with stable IDs,
@@ -38,10 +42,11 @@ export const PDF2_HEADER = '%PDF-2.0';
 /** PDF 2.0 standard structure namespace URI. */
 export const PDF2_NAMESPACE = 'http://iso.org/pdf2/ssn';
 
-/** PDF/A-4 identification (base 4 has no conformance; 4f uses F). */
+/** PDF/A-4 identification (base 4 has no conformance; 4f uses F, 4e uses E). */
 export const PDF_A4_PART = '4';
 export const PDF_A4_REV = '2020';
 export const PDF_A4F_CONFORMANCE = 'F';
+export const PDF_A4E_CONFORMANCE = 'E';
 
 /** PDF/UA-2 identification. */
 export const PDF_UA2_VERSION = '2';
@@ -180,7 +185,7 @@ export function normalizeAttachments(list) {
  * Validate and normalize the PDF 2.0 claim options. Pure; called before any
  * browser launch by convert() and the CLI.
  * @param {object} options
- * @returns {{pdfa4: boolean, pdfa4Conformance: '4'|'4f'|null, tagged2: boolean, attachments: Array<object>}}
+ * @returns {{pdfa4: boolean, pdfa4Conformance: '4'|'4e'|'4f'|null, tagged2: boolean, attachments: Array<object>}}
  */
 export function normalizePdf2Options(options = {}) {
   if (options.pdfa4 != null && typeof options.pdfa4 !== 'boolean') {
@@ -205,8 +210,8 @@ export function normalizePdf2Options(options = {}) {
   }
   if (options.pdfa4Conformance != null) {
     if (!pdfa4) throw new Error('pdfa4Conformance requires pdfa4');
-    if (options.pdfa4Conformance !== '4' && options.pdfa4Conformance !== '4f') {
-      throw new Error("pdfa4Conformance must be '4' or '4f'");
+    if (options.pdfa4Conformance !== '4' && options.pdfa4Conformance !== '4e' && options.pdfa4Conformance !== '4f') {
+      throw new Error("pdfa4Conformance must be '4', '4e' or '4f'");
     }
   }
   const attachments = normalizeAttachments(options.attachments);
@@ -216,8 +221,8 @@ export function normalizePdf2Options(options = {}) {
   let conformance = null;
   if (pdfa4) {
     conformance = options.pdfa4Conformance ?? (attachments.length ? '4f' : '4');
-    if (attachments.length && conformance !== '4f') {
-      throw new Error("attachments under pdfa4 require pdfa4Conformance '4f' (omit it to select 4f automatically)");
+    if (attachments.length && conformance === '4') {
+      throw new Error("attachments under pdfa4 require pdfa4Conformance '4f' or '4e' (omit it to select 4f automatically)");
     }
   }
   return { pdfa4, pdfa4Conformance: conformance, tagged2, attachments };
@@ -369,9 +374,9 @@ function asciiFallback(name) {
 }
 
 /**
- * Attach one file using the PDF/A-4f / Associated Files rules: FileSpec with
- * F + UF + AFRelationship, EmbeddedFile stream with subtype + fixed Params
- * dates, name-tree entry, and catalog /AF association.
+ * Attach one file using the PDF/A-4 / 4f / 4e Associated Files rules: FileSpec
+ * with F + UF + AFRelationship, EmbeddedFile stream with subtype + fixed
+ * Params dates, name-tree entry, and catalog /AF association.
  */
 export function addEmbeddedFile(doc, spec) {
   const ctx = doc.context;
@@ -1071,9 +1076,15 @@ export function inspectEmbeddedFiles(doc) {
       continue;
     }
     const missing = [];
+    const invalid = [];
     if (!spec.has(PDFName.of('F'))) missing.push('F');
     if (!spec.has(PDFName.of('UF'))) missing.push('UF');
-    if (!spec.has(PDFName.of('AFRelationship'))) missing.push('AFRelationship');
+    const afVal = spec.get(PDFName.of('AFRelationship'));
+    const afRelationship = afVal ? NAME(afVal) : null;
+    if (!afVal) missing.push('AFRelationship');
+    else if (!AF_RELATIONSHIPS.includes(afRelationship)) {
+      invalid.push(`AFRelationship (got ${afRelationship})`);
+    }
     const efDict = DICT(ctx, spec.get(PDFName.of('EF')));
     const streamVal = efDict ? efDict.get(PDFName.of('F')) : null;
     const stream = streamVal instanceof PDFRef
@@ -1090,15 +1101,88 @@ export function inspectEmbeddedFiles(doc) {
     }
     if (entry.ref && !afRefs.has(String(entry.ref))) missing.push('catalog AF');
     if (missing.length) issues.push(`${entry.name}: missing ${missing.join(', ')}`);
+    if (invalid.length) issues.push(`${entry.name}: invalid ${invalid.join(', ')}`);
     files.push({
       name: entry.name,
-      afRelationship: spec.get(PDFName.of('AFRelationship'))
-        ? NAME(spec.get(PDFName.of('AFRelationship')))
-        : null,
-      valid: missing.length === 0,
+      afRelationship,
+      valid: missing.length === 0 && invalid.length === 0,
     });
   }
   return { count: entries.length, files, issues };
+}
+
+/** Annotation subtypes permitted for a PDF/A-4e conforming file. */
+const PDFA4E_ANNOTATION_SUBTYPES = Object.freeze([
+  'Text',
+  'Link',
+  'FreeText',
+  'Line',
+  'Square',
+  'Circle',
+  'Polygon',
+  'PolyLine',
+  'Highlight',
+  'Underline',
+  'Squiggly',
+  'StrikeOut',
+  'Stamp',
+  'Caret',
+  'Ink',
+  'Popup',
+  'Widget',
+  'PrinterMark',
+  'TrapNet',
+  'Watermark',
+  'Redact',
+  '3D',
+  'Projection',
+  'RichMedia',
+]);
+
+/**
+ * Inspect PDF/A-4e engineering content: 3D streams must use U3D or PRC
+ * (ISO 19005-4 §6.1.6.1), and annotation types are restricted to the Annex B
+ * set (3D, RichMedia and Projection are the 4e additions; Sound, Screen, Movie
+ * and FileAttachment are not permitted in 4e).
+ */
+export function inspectEngineeringContent(doc) {
+  const ctx = doc.context;
+  const streams = [];
+  const annotations = [];
+  const issues = [];
+  for (const [, obj] of ctx.enumerateIndirectObjects()) {
+    const dict = obj instanceof PDFDict ? obj : obj && obj.dict instanceof PDFDict ? obj.dict : null;
+    if (!dict) continue;
+    if (NAME(dict.get(PDFName.of('Type'))) === '3D') {
+      const subtype = NAME(dict.get(PDFName.of('Subtype')));
+      streams.push(subtype || null);
+      if (subtype !== 'U3D' && subtype !== 'PRC') {
+        issues.push(`3D stream Subtype must be U3D or PRC (got ${subtype || 'none'})`);
+      }
+    }
+  }
+  const seen = new Set();
+  const checkAnnot = (value) => {
+    const annot = DICT(ctx, value);
+    if (!annot) return;
+    const ref = ctx.getObjectRef(annot);
+    if (ref) {
+      if (seen.has(String(ref))) return;
+      seen.add(String(ref));
+    }
+    const subtype = NAME(annot.get(PDFName.of('Subtype')));
+    if (!subtype) return;
+    annotations.push(subtype);
+    if (!PDFA4E_ANNOTATION_SUBTYPES.includes(subtype)) {
+      issues.push(`annotation subtype ${subtype} is not permitted in PDF/A-4e`);
+    }
+  };
+  for (const page of doc.getPages()) {
+    const annots = page.node.Annots ? page.node.Annots() : null;
+    if (!annots) continue;
+    for (let i = 0; i < annots.size(); i++) checkAnnot(annots.get(i));
+  }
+  return { streams, annotations, issues };
 }
 
 export function inspectXmpBytes(doc) {
@@ -1127,9 +1211,17 @@ export function checkPdf2Structure(doc, opts = {}, extra = {}) {
   const xmp = inspectXmpBytes(doc);
   const fonts = inspectFonts(doc);
   const embedded = inspectEmbeddedFiles(doc);
+  const engineering = opts.pdfa4 && opts.pdfa4Conformance === '4e'
+    ? inspectEngineeringContent(doc)
+    : null;
 
   if (opts.pdfa4) {
-    const claim = opts.pdfa4Conformance === '4f' ? 'PDF/A-4f' : 'PDF/A-4';
+    const conformance = opts.pdfa4Conformance === '4f'
+      ? '4f'
+      : opts.pdfa4Conformance === '4e'
+        ? '4e'
+        : null;
+    const claim = conformance === '4f' ? 'PDF/A-4f' : conformance === '4e' ? 'PDF/A-4e' : 'PDF/A-4';
     if (!doc.catalog.has(PDFName.of('Metadata'))) {
       add('error', claim, 'xmp-missing', 'catalog /Metadata XMP packet is missing');
     } else {
@@ -1139,8 +1231,18 @@ export function checkPdf2Structure(doc, opts = {}, extra = {}) {
       if (!xmp.includes(`<pdfaid:rev>${PDF_A4_REV}</pdfaid:rev>`)) {
         add('error', claim, 'xmp-pdfaid-rev', `XMP does not carry pdfaid:rev ${PDF_A4_REV}`);
       }
-      if (opts.pdfa4Conformance === '4f' && !xmp.includes(`<pdfaid:conformance>${PDF_A4F_CONFORMANCE}</pdfaid:conformance>`)) {
-        add('error', claim, 'xmp-pdfa4f-conformance', `XMP does not identify PDF/A-4f conformance ${PDF_A4F_CONFORMANCE}`);
+      const expected = conformance === '4f'
+        ? PDF_A4F_CONFORMANCE
+        : conformance === '4e'
+          ? PDF_A4E_CONFORMANCE
+          : null;
+      if (expected && !xmp.includes(`<pdfaid:conformance>${expected}</pdfaid:conformance>`)) {
+        add(
+          'error',
+          claim,
+          conformance === '4f' ? 'xmp-pdfa4f-conformance' : 'xmp-pdfa4e-conformance',
+          `XMP does not identify ${claim} conformance ${expected}`
+        );
       }
     }
     const intents = ARRAY(ctx, doc.catalog.get(PDFName.of('OutputIntents')));
@@ -1160,6 +1262,9 @@ export function checkPdf2Structure(doc, opts = {}, extra = {}) {
     }
     if (embedded.issues.length) {
       add('error', claim, 'embedded-file-rules', embedded.issues.join('; '), { issues: embedded.issues });
+    }
+    if (engineering && engineering.issues.length) {
+      add('error', claim, 'engineering-rules', engineering.issues.join('; '), { issues: engineering.issues });
     }
     if (ctx.trailerInfo && ctx.trailerInfo.Info && !doc.catalog.has(PDFName.of('PieceInfo'))) {
       add(
@@ -1251,6 +1356,7 @@ export function checkPdf2Structure(doc, opts = {}, extra = {}) {
   const structure = {
     fonts,
     embeddedFiles: { count: embedded.count, files: embedded.files, issues: embedded.issues },
+    engineering,
     structure: tailInfo ? tailInfo.structure : null,
     notes: tailInfo ? tailInfo.notes : null,
     mathml: tailInfo ? tailInfo.mathml : null,

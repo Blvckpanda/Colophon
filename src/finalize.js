@@ -210,8 +210,8 @@ export function writeOutline(doc, pages, entries) {
  *   the page's <html lang>. `pdfa` adds the PDF/A-2 halves — the
  *   pdfaid:part/conformance XMP and the GTS_PDFA1 OutputIntent bound to the
  *   embedded sRGB profile — without which no PDF/A claim is written.
- *   `pdfa4`/`tagged2` select the PDF 2.0 pack: PDF 2.0 header, PDF/A-4/4f or
- *   PDF/UA-2 identification, embedded-file/structure rules, structure
+ *   `pdfa4`/`tagged2` select the PDF 2.0 pack: PDF 2.0 header, PDF/A-4/4f/4e
+ *   or PDF/UA-2 identification, embedded-file/structure rules, structure
  *   destinations, and a structural preflight returned as `standards`.
  * @returns {Promise<{bytes: number}>}
  */
@@ -242,8 +242,20 @@ export async function finalizePdf(inputPath, outputPath, opts = {}) {
   } else if (opts.tagged || opts.pdfa || opts.pdfa4 || opts.tagged2) {
     tailInfo = applyStandardsTail(doc, opts);
   }
+  // PDF/A-4e engineering rules are checked in the structural preflight below
+  // (3D stream subtypes, annotation types, and Associated File relationships).
   if (Array.isArray(opts.outline) && opts.outline.length) {
-    writeOutline(doc, doc.getPages(), opts.outline);
+    let outlineEntries = opts.outline;
+    if (printInfo && printInfo.imposition && Array.isArray(printInfo.imposition.placements)) {
+      // Outline destinations are source pages; on an imposed PDF they must
+      // point at the press sheet that carries each source page.
+      outlineEntries = opts.outline.map((entry, i) => {
+        const sourcePage = (Number.isInteger(entry.page) ? entry.page : i) + 1;
+        const placement = printInfo.imposition.placements.find((p) => p.sourcePage === sourcePage);
+        return placement ? { ...entry, page: placement.sheet - 1 } : entry;
+      });
+    }
+    writeOutline(doc, doc.getPages(), outlineEntries);
   }
   let destinations = null;
   if (opts.tagged2) {

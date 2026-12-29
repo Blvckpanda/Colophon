@@ -106,6 +106,10 @@ case runs under both `section` and `flow`; flow-only profiles run under `flow`).
 | `standards-pdfx4` | PDF/X | flow / `print` | `print` tail applied (PDF/X-4 output intent, bleed/trim boxes, marks, XMP) and built-in preflight passed | Pass with preflight; optional external `--pdfx-validator` when configured |
 | `standards-facturx` | Factur-X | flow / `einvoice` | `einvoice` tail applied (embedded CII XML on PDF/A-3b, Factur-X XMP) and both external gates passed | Pass with veraPDF + Mustangproject; **skip** when either is missing |
 
+PDF/A-4e (`archive4e` / `--pdfa4e`) is covered by the pure and browser-backed
+tests in `test/pdf2.test.mjs` with the same fail-closed veraPDF gate, rather
+than a separate Acid case.
+
 PDF/UA-2 and PDF/A-4 are validator-gated by the external veraPDF-compatible CLI
 (`--validator`, `COLOPHON_VERAPDF`, or `verapdf` on PATH). The `einvoice` case
 additionally requires the Mustangproject Factur-X validator

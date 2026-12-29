@@ -60,14 +60,13 @@ this page in a sales or compliance claim.
    mature print breaking. Colophon currently relies on Chromium fragmentation,
    static running footers, a generated TOC, and outline mapping.
 2. **Standards coverage.** Colophon ships PDF/UA-1-shaped tagged and PDF/A-2b
-   output, plus a validator-gated fail-closed PDF 2.0 pack (PDF/A-4/4f,
+   output, plus a validator-gated fail-closed PDF 2.0 pack (PDF/A-4/4f/4e,
    PDF/UA-2, and a combined claim only when both validations pass). WeasyPrint
    lists PDF/UA-2 and PDF/A-4 variants (with a validity caveat); PDFreactor
    documents PDF/UA-2 / PDF/A-4 combinations in current material; Prince marked
    PDF 2.0 profile and PDF/A-4/4f done in Dec 2026. Colophon's print and
-   e-invoice profiles add PDF/X-4/X-6 and Factur-X, but PDF/A-4e remains
-   uncovered, and its print control is narrower than mature vendor color
-   pipelines.
+   e-invoice profiles add PDF/X-4/X-6 and Factur-X, but its print control is
+   narrower than mature vendor color pipelines.
 3. **Print production, forms, signatures, encryption, attachments.** PDFreactor
    and Prince are far ahead on full color management, forms, and signatures;
    Colophon now has PDF/X print tails, bleed/marks, exact spot-color mapping,

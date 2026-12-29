@@ -16,6 +16,7 @@ colophon lint <input...> [options]   # layout + optional a11y findings
 colophon bytes <input...> [options]  # produced-PDF size audit
 colophon test <input...> [options]   # pixel-golden regression
 colophon batch <template> --data <file> [options]  # one PDF per CSV/JSON record
+colophon invoice <data.json|data.html> [options]  # author Factur-X CII XML
 ```
 
 Run `colophon --help` for the generated usage text. For options that change
@@ -73,7 +74,7 @@ machine-readable report as the only **stdout** content.
 | `--toc` | off | Generate a Contents page with sheet numbers |
 | `--page-footer <text>` | none | Flow-only static running footer in the bottom margin |
 | `--preset <deck\|report\|book\|invoice\|contract>` | none | Document-furniture defaults; explicit flags win |
-| `--profile <web\|document\|accessible\|archive\|archive4\|accessible2\|print\|einvoice>` | `web` | Contract profile; see [PROFILES.md](PROFILES.md) |
+| `--profile <web\|document\|accessible\|archive\|archive4\|archive4e\|accessible2\|print\|einvoice>` | `web` | Contract profile; see [PROFILES.md](PROFILES.md) |
 | `--max-pages <n>` | none | Page budget: fit a bounded plan (readable shrink ladder to 90%, reflow to flow, optional alternate template) and fail verification only if still over N pages; requires verification |
 | `--fit-template <file>` | none | With `--max-pages`: alternate HTML template used as the last-resort fit strategy. Must contain the slot marker exactly once |
 | `--fit-slot <text>` | `<!-- colophon-slot -->` | With `--fit-template`: the slot marker text replaced by the document content |
@@ -83,8 +84,9 @@ machine-readable report as the only **stdout** content.
 | `--pdfa` | off | Flow-only PDF/A-2b-shaped tail (sRGB OutputIntent + pdfaid XMP) |
 | `--pdfa4` | off | Flow-only PDF 2.0 path + PDF/A-4 claim (PDF/A-4f when attachments are supplied); requires a passing veraPDF `4`/`4f` gate |
 | `--pdfa4f` | off | Claim PDF/A-4f explicitly (embedded files), with the same fail-closed `4f` gate |
+| `--pdfa4e` | off | Claim PDF/A-4e engineering conformance (`pdfaid:conformance E`, embedded fonts, engineering-file Associated Files with `AFRelationship`); requires a passing veraPDF `4e` gate |
 | `--tagged2` | off | Flow-only PDF 2.0 tagged path + PDF/UA-2 claim; requires a passing veraPDF `ua2` gate |
-| `--attach <file>` | none | With `--pdfa4` or `--tagged2`: embed a file as an Associated File (repeatable). Under `--pdfa4`, attachments select PDF/A-4f |
+| `--attach <file>` | none | With `--pdfa4`/`--pdfa4f`/`--pdfa4e` or `--tagged2`: embed a file as an Associated File (repeatable). Under `--pdfa4`, attachments select PDF/A-4f; under `--pdfa4e` CLI engineering files use `/AFRelationship /Source` |
 | `--validator <path>` | `verapdf` | veraPDF-compatible CLI used by the PDF 2.0 and einvoice (`3b`) gates (default: `COLOPHON_VERAPDF` or `verapdf` on PATH) |
 | `--print` | off | Flow-only PDF/X print output (same as `--profile print`): `GTS_PDFX` output intent, bleed/trim/crop marks, built-in preflight |
 | `--pdfx <X-4\|X-6>` | `X-4` with print | PDF/X standard; `X-6` writes a `%PDF-2.0` header |
@@ -92,9 +94,12 @@ machine-readable report as the only **stdout** content.
 | `--crop-marks` / `--no-crop-marks` | marks on with print | Draw or omit the DeviceCMYK crop marks outside the bleed area |
 | `--icc-profile <file>` | vendored sRGB | Custom ICC output profile (validated header: `acsp`, RGB/CMYK/GRAY); embedded in the output intent |
 | `--spot-color <Name:c,m,y,k:#rrggbb>` | none | Map an exact RGB color to a PDF Separation spot color (repeatable; CMYK channels 0..1 or 0..100). Matching `rg`/`RG` operators are rewritten; unused colors are preflight warnings |
-| `--einvoice` | off | Flow-only Factur-X/ZUGFeRD e-invoice on the PDF/A-3b archival path (same as `--profile einvoice`); requires `--einvoice-xml` |
+| `--impose <COLSxROWS\|booklet>` | none | Flow-only print imposition: fixed N-up grid (`COLSxROWS`, sides 1..4, row-major from top-left) or `booklet` saddle-stitch spreads (source page count must be a multiple of 4). Places trim-size pages 1:1 on press sheets with configurable gutter and per-page crop ticks; bleed/trim/media boxes stay coherent on every press sheet |
+| `--gutter <inches>` | `0.125` with `--impose` | Gutter between placed trim pages in inches (`0` to `2`); requires `--impose` |
+| `--einvoice` | off | Flow-only Factur-X/ZUGFeRD e-invoice on the PDF/A-3b archival path (same as `--profile einvoice`); requires `--einvoice-xml` or `--invoice-data` |
 | `--einvoice-xml <file>` | none | CII `CrossIndustryInvoice` XML file embedded as the invoice attachment (`factur-x.xml`, `/AFRelationship /Alternative`). Conformance is inferred from the guideline URN |
-| `--einvoice-conformance <level>` | inferred | Override the Factur-X level: `MINIMUM`, `BASIC WL`, `BASIC`, `EN 16931`, `EXTENDED`, `XRECHNUNG` |
+| `--invoice-data <file>` | none | With `--flow` einvoice output: structured invoice data (`.json` or `.html` with `data-invoice` attributes and a `data-invoice-lines` table) used to author the embedded CII XML at the `MINIMUM` or `EN 16931` level. Cannot combine with `--einvoice-xml`; validation runs before any browser work |
+| `--einvoice-conformance <level>` | inferred | Override the Factur-X level: `MINIMUM`, `BASIC WL`, `BASIC`, `EN 16931`, `EXTENDED`, `XRECHNUNG`; generated invoice data supports `MINIMUM` and `EN 16931` |
 | `--facturx-validator <path>` | `mustang` | Mustangproject-compatible Factur-X validator (default: `COLOPHON_MUSTANG` or `mustang` on PATH; `.jar` runs with `java -jar`, `.mjs`/`.js` with `node`) |
 | `--pdfx-validator <path>` | unset | Optional external PDF/X validator invoked as `<cmd> --validate <file> --standard <PDF/X-4\|PDF/X-6>` (default: `COLOPHON_PDFX_VALIDATOR`); exit 0 = pass, fail-closed when configured. Built-in preflight always runs |
 | `--minify` | off | Deterministic PDF rewrite: object streams, xref stream, unfiltered-stream flate; refuses encrypted/incremental inputs |
@@ -141,27 +146,32 @@ invocation. See [BUNDLE.md](BUNDLE.md) for the format, guarantees and limits.
 
 ### Profile and conflict rules
 
-- `document`, `accessible`, `archive`, `archive4`, `accessible2`, `print`, and
+- `document`, `accessible`, `archive`, `archive4`, `archive4e`, `accessible2`, `print`, and
   `einvoice` set `flow: true`. They do not combine with `--layout deck`; that
   exits 2 with a clear error.
 - `accessible` and `archive` cannot be combined: the pinned PDF 1.7 validator
   build rejects one XMP packet carrying both the PDF/A-2 and PDF/UA-1
   identifications. Passing `--tagged` with `--pdfa` (or `--profile archive
   --tagged`) exits 2.
-- The PDF 2.0 claims mix only with each other: `--pdfa4` + `--tagged2` is
-  allowed and both veraPDF flavours must pass; `--pdfa` + `--pdfa4`,
-  `--tagged` + `--tagged2`, `--pdfa4` + `--tagged`, and `--pdfa` + `--tagged2`
-  exit 2.
-- `--attach` requires `--pdfa4` or `--tagged2` (or `--profile archive4` /
-  `accessible2`), and `--pdfa4` with attachments claims PDF/A-4f unless
-  `--pdfa4f` is explicit. The validator gate fails closed: missing/invalid
-  validator or non-compliance makes verification fail and exits 1.
+- The PDF 2.0 claims mix only with each other: `--pdfa4`/`--pdfa4e` +
+  `--tagged2` is allowed and both veraPDF flavours must pass; `--pdfa` +
+  `--pdfa4`/`--pdfa4e`, `--tagged` + `--tagged2`, `--pdfa4`/`--pdfa4e` +
+  `--tagged`, and `--pdfa` + `--tagged2` exit 2. `--pdfa4e` and `--pdfa4f`
+  contradict each other (pick one conformance), and print/einvoice refuse the
+  PDF/A-4 claims.
+- `--attach` requires `--pdfa4`/`--pdfa4f`/`--pdfa4e` or `--tagged2` (or
+  `--profile archive4` / `archive4e` / `accessible2`), and `--pdfa4` with
+  attachments claims PDF/A-4f unless 4e (`--pdfa4e` / profile `archive4e`) is
+  explicit. Under 4e, CLI attachments default to `/AFRelationship /Source` and
+  the tail records `pdfaid:conformance E`; the validator gate fails closed:
+  missing/invalid validator or non-compliance makes verification fail and exits 1.
 - `--email` is section-mode only; flow profiles (`document`, `accessible`,
-  `archive`, `archive4`, `accessible2`) conflict with `--email` unless the
+  `archive`, `archive4`, `archive4e`, `accessible2`) conflict with `--email` unless the
   user overrides the flags.
 - `--layout auto` cannot be combined with a flow-forcing profile (`document`,
-  `accessible`, `archive`, `archive4`, `accessible2`, `print`, `einvoice`); the
-  CLI exits 2 instead of letting auto pick a layout the profile cannot use.
+  `accessible`, `archive`, `archive4`, `archive4e`, `accessible2`, `print`,
+  `einvoice`); the CLI exits 2 instead of letting auto pick a layout the profile
+  cannot use.
 - `--max-pages` requires verification; `--no-verify --max-pages` exits 2.
 - `--fit-template` requires `--max-pages`; `--fit-slot` requires
   `--fit-template`. Both are validated before any browser launch.
@@ -172,25 +182,36 @@ invocation. See [BUNDLE.md](BUNDLE.md) for the format, guarantees and limits.
   result, receipt, and proof sheet; per-section overflow reasons are listed
   when nothing fits.
 - `--fill` only accepts non-`balanced` values in flow mode.
-- `--tagged`, `--pdfa`, `--pdfa4`, and `--tagged2` without flow exit 2.
+- `--tagged`, `--pdfa`, `--pdfa4`/`--pdfa4e`/`--pdfa4f`, and `--tagged2` without flow exit 2.
 - `--validator` sets the veraPDF-compatible CLI for PDF 2.0 claims and the
   einvoice `3b` gate; the gate records the validator name/version and exact
   findings in the receipt. A missing binary or failed validation exits 1
   (fail-closed).
 - `--print` / `--pdfx` / `--bleed` / `--icc-profile` / `--spot-color` /
-  `--crop-marks` / `--no-crop-marks` (or `--profile print`) require `--flow`.
-  Print cannot combine with `pdfa`, `pdfa4`, `tagged`, `tagged2`, `attachments`
+  `--crop-marks` / `--no-crop-marks` / `--impose` / `--gutter` (or
+  `--profile print`) require `--flow`.
+- `--gutter` requires `--impose`; grid sides are `1..4`; a saddle-stitch
+  `booklet` requires the rendered source page count to be a multiple of 4
+  (otherwise conversion fails loudly), with `foldedSheets = pages / 4` and
+  `sheets = pages / 2`.
+- Imposition runs after Chromium pagination: `--max-pages` budgets the source
+  layout pages before imposition, while the receipt/verification output page
+  count reports press sheets and `sourcePages` preserves the pre-imposition
+  count.
+- Print cannot combine with `pdfa`, `pdfa4`/`pdfa4e`, `tagged`, `tagged2`, `attachments`
   or `einvoice`. The built-in preflight always runs and fails verification on
   errors; when `--pdfx-validator` (or `COLOPHON_PDFX_VALIDATOR`) is configured,
   its failure is fail-closed too.
-- `--einvoice` / `--einvoice-xml` (or `--profile einvoice`) require `--flow`,
-  a CII `CrossIndustryInvoice` XML file (max 16 MiB) whose conformance level is
-  inferable from the guideline URN or named explicitly with
-  `--einvoice-conformance`. Einvoice cannot combine with `print`/`pdfx`,
-  `pdfa`, `pdfa4`, `tagged`, `tagged2` or `attachments`. veraPDF flavour `3b`
-  (default `--validator`) and Mustangproject (`--facturx-validator` /
-  `COLOPHON_MUSTANG`) are both mandatory and fail-closed; a missing validator
-  fails verification with the artifact kept for diagnosis.
+- `--einvoice` / `--einvoice-xml` / `--invoice-data` (or `--profile einvoice`)
+  require `--flow`, a CII `CrossIndustryInvoice` XML source (max 16 MiB: a named
+  XML file or structured JSON/HTML invoice data authored at `MINIMUM` or
+  `EN 16931`) whose conformance level is inferable from the guideline URN or
+  named explicitly with `--einvoice-conformance`. Einvoice cannot combine with
+  `print`/`pdfx`, `pdfa`, `pdfa4`/`pdfa4e`, `tagged`, `tagged2` or `attachments`.
+  veraPDF flavour `3b` (default `--validator`) and Mustangproject
+  (`--facturx-validator` / `COLOPHON_MUSTANG`) are both mandatory and
+  fail-closed; a missing validator fails verification with the artifact kept
+  for diagnosis.
 
 ### Examples
 
@@ -212,12 +233,17 @@ colophon "docs/*.html" -o dist/ --receipt receipts/ --proof
 
 # PDF 2.0 standards pack (validator-gated fail-closed)
 colophon report.html --profile archive4 --attach data.xml --validator /opt/verapdf/verapdf
+colophon report.html --profile archive4e --attach model.step --validator /opt/verapdf/verapdf
 colophon report.html --profile accessible2 -o out/report-ua2.pdf
 colophon report.html --profile archive4 --tagged2 -o out/report-a4ua2.pdf
 
-# Print (PDF/X-4/X-6) and e-invoice (Factur-X on PDF/A-3b)
+# Print (PDF/X-4/X-6), imposition, and e-invoice (Factur-X on PDF/A-3b)
 colophon brochure.html --profile print --pdfx X-6 --bleed 0.125 --spot-color Brand:0,1,0,0:#ff0000 -o out/brochure.pdf
+colophon handout.html --profile print --impose 2x2 --gutter 0.125 -o out/handout.pdf
+colophon booklet.html --profile print --impose booklet --gutter 0.125 -o out/booklet.pdf
 colophon invoice.html --profile einvoice --einvoice-xml invoice.xml --facturx-validator /opt/mustang/mustang.jar -o out/invoice.pdf
+colophon invoice.html --profile einvoice --invoice-data invoice.json --facturx-validator /opt/mustang/mustang.jar -o out/invoice.pdf
+colophon invoice invoice.json --einvoice-conformance EN_16931 -o out/factur-x.xml
 
 # Capture bundle and deterministic replay
 colophon bundle brief.html -o dist/brief.pdf --bundle-out dist/brief.colophon.json
@@ -274,6 +300,49 @@ written beside the template (so relative local assets resolve like a normal
 conversion of the template) and removed after the run. A record whose
 conversion or verification fails is reported in the summary and exit status 1;
 the remaining records still convert.
+
+## `colophon invoice <data.json|data.html>`
+
+Authors a Factur-X 1.0 CII `CrossIndustryInvoice` XML document from structured
+invoice data at the `MINIMUM` or `EN 16931` profile level (default `EN 16931`)
+without launching a browser. Required seller, buyer, line, tax and total fields
+are validated before any XML is written; totals and VAT groups are computed
+with deterministic cent rounding, and supplied `lineTotal`, `taxes` or `totals`
+assertions must agree with that arithmetic.
+
+```bash
+colophon invoice invoice.json -o dist/factur-x.xml
+colophon invoice invoice.html --einvoice-conformance MINIMUM > dist/factur-x.xml
+```
+
+- JSON input: `{ conformance?, invoice: { number, issueDate, currency,
+  typeCode?, dueDate?, buyerReference? }, seller, buyer, lines, taxes?, totals? }`.
+  Dates accept `YYYY-MM-DD` or `YYYYMMDD`; currency is a 3-letter ISO code;
+  lines require `description`, `quantity`, `unitPrice`, `vatRate` (optional
+  `unit`, `vatCategory`, `id`, `lineTotal`). `seller` requires `name`,
+  two-letter `country`, and `vatId` or `taxId`; `buyer` requires `name` and
+  `country`.
+- HTML input: an element with `data-invoice` carries `data-number`,
+  `data-issue-date` (or `data-date`), `data-currency`, optional `data-type-code`,
+  `data-due-date`, `data-buyer-reference`, `data-conformance` and
+  `data-total-net` / `data-total-tax` / `data-total-gross` / `data-total-due`.
+  Seller/buyer fields use `[data-seller]` / `[data-buyer]` (or
+  `data-party="seller|buyer"`) with `data-*` attributes or child
+  `[data-field]` elements, or root `data-seller-*` / `data-buyer-*` attributes.
+  Lines come from `<table data-invoice-lines>` whose header cells use
+  `data-field` or recognizable column names (`Description`, `Qty`, `Unit`,
+  `Unit price`, `VAT %`, ...) and body rows, or from `[data-invoice-line]`
+  elements with data attributes. HTML entities are decoded.
+- `-o, --out <file.xml>`: write the XML to a file instead of stdout.
+- `--einvoice-conformance <level>`: `MINIMUM` or `EN 16931`; overrides the
+  data's `conformance` field.
+- Errors: exit 2 for missing arguments/files; exit 1 for malformed or invalid
+  invoice data, with the field path in the message.
+
+The same authoring is available to conversions with `--invoice-data <file>`
+(flow-only, inside the existing einvoice profile). The generated guideline URN
+is inferred by the e-invoice profile and recorded in the result and receipt
+(`standards.einvoice.xmlConformance` / `xmlGuideline`).
 
 ## `colophon acid [options]`
 
@@ -367,6 +436,30 @@ The inspector rides the printer's existing clean-template measurement pass
 PDF structure tag and source reading order; the finished PDF's tag tree is
 Chromium's at print time. The shrink shown is the printer's initial estimate.
 The converter still proves the final page count by printing and counting.
+
+## `colophon-ui`
+
+Starts the token-gated local UI on loopback (default port `4173`) and prints the
+tokenized URL. It keeps single conversion, the PDF pane, and the Page inspector
++ trace tabs, and adds a **Batch conversion** screen:
+
+- template and optional CSV/JSON drop zones (without a data file, the template
+  converts once as-is);
+- profile chips and an optional page budget;
+- record rows with a page thumbnail, record label, queued/converting/passed/failed
+  pill, page count, receipt status, and Open PDF / View receipt / Retry actions;
+- distinct empty, loading, and error states;
+- a sticky summary bar with pass/fail/skip counts and Download all (a ZIP of the
+  produced PDFs);
+- responsive layout: setup cards stack and rows collapse to two lines on narrow
+  screens.
+
+The browser uploads the chosen file contents as JSON; `/batch` routes in
+`src/ui/server.js` validate with the same CSV/JSON parsers and `{{field}}`
+substitution as `colophon batch`, then run one record per `convertMany()` job on
+the existing server job queue (one warm browser, no new layout engine). Every
+route requires the per-session token and a loopback Host. Request/response
+shapes are documented in [API.md](API.md).
 
 ## `colophon lint <input...>`
 

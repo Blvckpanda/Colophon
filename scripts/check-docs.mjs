@@ -165,7 +165,7 @@ function checkWiring(root) {
 
   const cli = read(root, 'bin/colophon.js');
   const cliDoc = read(root, 'docs/CLI.md');
-  for (const command of ['bundle', 'replay', 'doctor', 'serve', 'preview', 'lint', 'bytes', 'test', 'acid', 'batch']) {
+  for (const command of ['bundle', 'replay', 'doctor', 'serve', 'preview', 'lint', 'bytes', 'test', 'acid', 'batch', 'invoice']) {
     if (!new RegExp(`colophon\\s+${command}\\b`).test(cli)) {
       errors.push(`bin/colophon.js: usage text does not name command "${command}"`);
     }
@@ -181,10 +181,14 @@ function checkWiring(root) {
     '--scorecard-dir',
     '--emit',
     '--pdfx',
+    '--pdfa4e',
     '--bleed',
     '--icc-profile',
+    '--impose',
+    '--gutter',
     '--spot-color',
     '--einvoice-xml',
+    '--invoice-data',
     '--einvoice-conformance',
     '--facturx-validator',
     '--pdfx-validator',

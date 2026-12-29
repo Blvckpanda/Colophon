@@ -98,8 +98,9 @@ export interface ConvertOptions {
   /**
    * Contract profile: web (default), document (flow + page numbers),
    * accessible (flow + tagged, PDF/UA-1), archive (flow + PDF/A-2b),
-   * archive4 (flow + PDF/A-4/4f, validator-gated), accessible2 (flow +
-   * PDF/UA-2, validator-gated). Combines with a preset; explicit options win.
+   * archive4 (flow + PDF/A-4/4f, validator-gated), archive4e (flow +
+   * PDF/A-4e engineering, validator-gated), accessible2 (flow + PDF/UA-2,
+   * validator-gated). Combines with a preset; explicit options win.
    */
   profile?:
     | 'web'
@@ -107,6 +108,7 @@ export interface ConvertOptions {
     | 'accessible'
     | 'archive'
     | 'archive4'
+    | 'archive4e'
     | 'accessible2'
     | 'print'
     | 'einvoice';
@@ -131,13 +133,14 @@ export interface ConvertOptions {
   /** Flow-only: PDF/A-2b-shaped output with sRGB OutputIntent. */
   pdfa?: boolean;
   /**
-   * Flow-only PDF 2.0 archive claim (PDF/A-4, or PDF/A-4f when attachments
-   * are supplied). Validator-gated fail-closed: veraPDF flavour 4/4f must
-   * pass or the conversion's verification fails. Cannot combine with `pdfa`.
+   * Flow-only PDF 2.0 archive claim (PDF/A-4, PDF/A-4f, or PDF/A-4e when
+   * `pdfa4Conformance` is `'4e'`). Validator-gated fail-closed: veraPDF
+   * flavour 4/4e/4f must pass or the conversion's verification fails. Cannot
+   * combine with `pdfa` or `tagged`.
    */
   pdfa4?: boolean;
-  /** Explicit PDF/A-4 conformance (`4` or `4f`); requires `pdfa4`. */
-  pdfa4Conformance?: '4' | '4f';
+  /** Explicit PDF/A-4 conformance (`4`, `4e`, or `4f`); requires `pdfa4`. */
+  pdfa4Conformance?: '4' | '4e' | '4f';
   /**
    * Flow-only PDF 2.0 accessibility claim (PDF/UA-2). Validator-gated
    * fail-closed: veraPDF flavour ua2 must pass. Cannot combine with `tagged`.
@@ -162,6 +165,15 @@ export interface ConvertOptions {
   bleed?: number;
   /** Draw crop marks outside the bleed area (print default: true). */
   cropMarks?: boolean;
+  /**
+   * Prepress imposition on the flow print path: a fixed grid string
+   * (`COLSxROWS`, e.g. `2x2`, sides 1..4, row-major from top-left), `booklet`
+   * for saddle-stitch spreads (source page count must be a multiple of 4), or
+   * an object `{ mode: 'grid', columns, rows }` / `{ mode: 'booklet' }`.
+   */
+  impose?: string | ImpositionOptions;
+  /** Gutter between placed trim pages in inches for imposition (default 0.125; 0..2). */
+  gutter?: number;
   /** Base64-encoded custom ICC output profile for print (default: vendored sRGB). */
   iccProfile?: string;
   /** Display name for the custom ICC profile. */
@@ -175,6 +187,13 @@ export interface ConvertOptions {
   einvoice?: boolean;
   /** CII CrossIndustryInvoice XML content (required when `einvoice` is on). */
   einvoiceXml?: string;
+  /**
+   * Structured invoice data used to author the CII XML at the MINIMUM or
+   * EN 16931 level instead of supplying `einvoiceXml` directly. Accepts an
+   * `InvoiceInput` object or a JSON/HTML string. Cannot combine with
+   * `einvoiceXml`.
+   */
+  invoiceData?: InvoiceInput | string;
   /** Embedded XML file name (default `factur-x.xml`). */
   einvoiceFileName?: string;
   /** Override the inferred Factur-X conformance level. */
@@ -449,6 +468,211 @@ export interface SpotColorSpec {
   hex: string;
 }
 
+/* ------------------------------------------- Factur-X invoice authoring */
+
+export type InvoiceAuthoringLevel = 'MINIMUM' | 'EN 16931';
+
+export interface InvoicePartyInput {
+  name?: string;
+  vatId?: string;
+  vat?: string;
+  taxId?: string;
+  legalId?: string;
+  legalOrganization?: string;
+  street?: string;
+  address?: string;
+  postcode?: string;
+  postalCode?: string;
+  city?: string;
+  town?: string;
+  country?: string;
+  countryCode?: string;
+  email?: string;
+}
+
+export interface InvoiceLineInput {
+  id?: string | number;
+  lineId?: string | number;
+  description?: string;
+  name?: string;
+  product?: string;
+  item?: string;
+  quantity?: number | string;
+  qty?: number | string;
+  unit?: string;
+  unitCode?: string;
+  unitPrice?: number | string;
+  price?: number | string;
+  netPrice?: number | string;
+  vatRate?: number | string;
+  taxRate?: number | string;
+  vatCategory?: string;
+  taxCategory?: string;
+  lineTotal?: number | string;
+  amount?: number | string;
+}
+
+export interface InvoiceTotalsInput {
+  net?: number | string;
+  subtotal?: number | string;
+  lineTotal?: number | string;
+  taxBasis?: number | string;
+  tax?: number | string;
+  taxTotal?: number | string;
+  gross?: number | string;
+  grandTotal?: number | string;
+  total?: number | string;
+  due?: number | string;
+  duePayable?: number | string;
+}
+
+export interface InvoiceTaxInput {
+  category?: string;
+  vatCategory?: string;
+  taxCategory?: string;
+  rate?: number | string;
+  vatRate?: number | string;
+  taxRate?: number | string;
+  basis?: number | string;
+  taxableAmount?: number | string;
+  amount?: number | string;
+  taxAmount?: number | string;
+}
+
+export interface InvoiceInput {
+  conformance?: InvoiceAuthoringLevel | string;
+  level?: InvoiceAuthoringLevel | string;
+  profile?: string;
+  invoice?: {
+    number?: string | number;
+    invoiceNumber?: string | number;
+    issueDate?: string | number;
+    date?: string | number;
+    currency?: string;
+    typeCode?: string | number;
+    dueDate?: string | number;
+    buyerReference?: string;
+  };
+  number?: string | number;
+  invoiceNumber?: string | number;
+  issueDate?: string | number;
+  date?: string | number;
+  currency?: string;
+  typeCode?: string | number;
+  dueDate?: string | number;
+  buyerReference?: string;
+  seller?: InvoicePartyInput;
+  supplier?: InvoicePartyInput;
+  buyer?: InvoicePartyInput;
+  customer?: InvoicePartyInput;
+  lines?: InvoiceLineInput[];
+  items?: InvoiceLineInput[];
+  lineItems?: InvoiceLineInput[];
+  totals?: InvoiceTotalsInput;
+  taxes?: InvoiceTaxInput[];
+}
+
+export interface InvoiceParty {
+  name: string;
+  country: string;
+  vatId?: string;
+  taxId?: string;
+  legalId?: string;
+  street?: string;
+  postcode?: string;
+  city?: string;
+  email?: string;
+}
+
+export interface InvoiceLine {
+  id: string;
+  description: string;
+  quantity: number;
+  unit: string;
+  unitPrice: number;
+  vatCategory: string;
+  vatRate: number;
+  lineTotal: number;
+}
+
+export interface InvoiceTaxGroup {
+  category: string;
+  rate: number;
+  basis: number;
+  amount: number;
+}
+
+export interface InvoiceTotals {
+  net: number;
+  tax: number;
+  gross: number;
+  due: number;
+}
+
+export interface InvoiceData {
+  conformance: InvoiceAuthoringLevel;
+  guideline: string;
+  invoice: {
+    number: string;
+    issueDate: string;
+    typeCode: string;
+    currency: string;
+    dueDate?: string;
+    buyerReference?: string;
+  };
+  seller: InvoiceParty;
+  buyer: InvoiceParty;
+  lines: InvoiceLine[];
+  taxes: InvoiceTaxGroup[];
+  totals: InvoiceTotals;
+}
+
+export interface ImpositionOptions {
+  mode: 'grid' | 'booklet';
+  /** Grid columns (1..4); required when mode is 'grid'. */
+  columns?: number;
+  /** Grid rows (1..4); required when mode is 'grid'. */
+  rows?: number;
+}
+
+export interface ImpositionPlacement {
+  /** 1-based press-sheet page number. */
+  sheet: number;
+  /** 1-based slot within the press sheet. */
+  slot: number;
+  /** 1-based source page number. */
+  sourcePage: number;
+  /** 1-based row from the top of the sheet. */
+  row: number;
+  /** 1-based column from the left of the sheet. */
+  column: number;
+  /** Trim-box origin (pt, bottom-left of the press-sheet trim area). */
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface ImpositionPlan {
+  mode: 'grid' | 'booklet';
+  columns: number;
+  rows: number;
+  slotsPerSheet: number;
+  gutterIn: number;
+  gutterPt: number;
+  sourcePages: number;
+  pageWidthPt: number;
+  pageHeightPt: number;
+  sheetWidthPt: number;
+  sheetHeightPt: number;
+  /** Output press-sheet pages. */
+  sheets: number;
+  /** Folded sheets for a saddle-stitch booklet (`sourcePages / 4`); null for grids. */
+  foldedSheets: number | null;
+  blankSlots: number;
+  placements: ImpositionPlacement[];
+}
+
 export interface PrintTailInfo {
   applied: true;
   standard: string;
@@ -463,6 +687,8 @@ export interface PrintTailInfo {
   outputIntent: string;
   spotColors: Array<{ name: string; hex: string; cmyk: number[]; replacements: number }>;
   pages: number;
+  /** Imposition plan when `impose` was requested; null otherwise. */
+  imposition: ImpositionPlan | null;
   content: { rgbOperators: number; replacements: number };
   preflight: PrintPreflight;
 }
@@ -541,19 +767,21 @@ export interface ConvertResult {
     | 'accessible'
     | 'archive'
     | 'archive4'
+    | 'archive4e'
     | 'accessible2'
     | 'print'
     | 'einvoice';
   /** Present for bundle()/replay() results: capture/replay verification metadata. */
   bundle?: BundleInfo | null;
-  /** Present with `pdfa4`: PDF/A-4/4f tail applied (validated in standardsValidation). */
+  /** Present with `pdfa4`: PDF/A-4/4f/4e tail applied (validated in standardsValidation). */
   pdfa4?: {
     applied: true;
+    claim?: string;
     profile: string;
     part: string;
     rev: string;
     conformance: string | null;
-    flavour: '4' | '4f';
+    flavour: '4' | '4e' | '4f';
   } | null;
   /** Present with `tagged2`: PDF/UA-2 tagged tail applied. */
   tagged2?: { applied: true; lang: string | null } | null;
@@ -1363,6 +1591,7 @@ export type ProfileName =
   | 'accessible'
   | 'archive'
   | 'archive4'
+  | 'archive4e'
   | 'accessible2'
   | 'print'
   | 'einvoice';
@@ -1636,6 +1865,7 @@ export declare const PDF2_NAMESPACE: string;
 export declare const PDF_A4_PART: '4';
 export declare const PDF_A4_REV: '2020';
 export declare const PDF_A4F_CONFORMANCE: 'F';
+export declare const PDF_A4E_CONFORMANCE: 'E';
 export declare const PDF_UA2_VERSION: '2';
 export declare const PDF_UA2_REV: '2024';
 export declare const AF_RELATIONSHIPS: readonly string[];
@@ -1644,13 +1874,18 @@ export declare function normalizeMathMlText(math: Record<string, unknown>): stri
 export declare function normalizeAttachments(list: AttachmentInput[] | null | undefined): Array<Required<AttachmentInput>>;
 export declare function normalizePdf2Options(options?: ConvertOptions): {
   pdfa4: boolean;
-  pdfa4Conformance: '4' | '4f' | null;
+  pdfa4Conformance: '4' | '4e' | '4f' | null;
   tagged2: boolean;
   attachments: Array<Required<AttachmentInput>>;
 };
 export declare function readPdfVersion(bytes: Buffer | Uint8Array): string | null;
 export declare function setPdf2Header(bytes: Buffer | Uint8Array): Buffer;
 export declare function applyPdf2Tail(doc: import('pdf-lib').PDFDocument, opts?: Record<string, unknown>): Record<string, unknown>;
+export declare function inspectEngineeringContent(doc: import('pdf-lib').PDFDocument): {
+  streams: Array<string | null>;
+  annotations: string[];
+  issues: string[];
+};
 export declare function applyPdf2Destinations(doc: import('pdf-lib').PDFDocument): {
   destinations: number;
   structureDestinations: number;
@@ -1667,7 +1902,7 @@ export declare const DEFAULT_VALIDATOR_TIMEOUT_MS: number;
 export declare function resolveValidatorCommand(options?: { validatorPath?: string }): string;
 export declare function claimsForPdf2(pdf2: {
   pdfa4?: boolean;
-  pdfa4Conformance?: '4' | '4f' | null;
+  pdfa4Conformance?: '4' | '4e' | '4f' | null;
   tagged2?: boolean;
 }): Array<{ claim: string; flavour: string }>;
 export declare function parseVersionOutput(text: string): string | null;
@@ -2047,7 +2282,35 @@ export declare function normalizePrintOptions(options?: ConvertOptions & Record<
     colorSpace: string;
   } | null;
   spotColors: SpotColorSpec[];
+  impose: {
+    mode: 'grid' | 'booklet';
+    columns: number;
+    rows: number;
+    gutter: number;
+    gutterPt: number;
+    slotsPerSheet: number;
+  } | null;
 };
+export declare function normalizeImposeOption(
+  value: unknown
+):
+  | { mode: 'grid'; columns: number; rows: number }
+  | { mode: 'booklet'; columns: 2; rows: 1 }
+  | null;
+export declare function planImposition(spec: {
+  pageCount: number;
+  pageWidth: number;
+  pageHeight: number;
+  impose: {
+    mode: string;
+    columns?: number;
+    rows?: number;
+    gutter?: number;
+    gutterPt?: number;
+    slotsPerSheet?: number;
+  };
+}): ImpositionPlan;
+export declare function validateImpositionPlan(plan: unknown): string[];
 export declare function buildPrintXmp(opts?: Record<string, unknown>): string;
 export declare function rewriteSpotColors(
   buf: Buffer | Uint8Array,
@@ -2102,6 +2365,31 @@ export declare function checkEinvoiceStructure(
   spec: ReturnType<typeof normalizeEinvoiceOptions>,
   extra?: Record<string, unknown>
 ): PrintPreflight;
+
+/* ------------------------------------- Factur-X invoice authoring (CII) */
+
+export declare const FACTURX_MINIMUM_GUIDELINE: 'urn:factur-x.eu:1p0:minimum';
+export declare const FACTURX_EN16931_GUIDELINE: 'urn:cen.eu:en16931:2017';
+export declare const INVOICE_AUTHORING_LEVELS: readonly InvoiceAuthoringLevel[];
+export declare const MAX_INVOICE_SOURCE_BYTES: number;
+export declare function parseInvoiceJson(text: string): InvoiceInput;
+export declare function parseInvoiceHtml(html: string): InvoiceInput;
+export declare function parseInvoiceSource(
+  text: string,
+  options?: { format?: 'json' | 'html' | 'htm' }
+): InvoiceInput;
+export declare function normalizeInvoiceData(
+  input: InvoiceInput | InvoiceData | string,
+  options?: { conformance?: InvoiceAuthoringLevel | string; format?: 'json' | 'html' | 'htm' }
+): InvoiceData;
+export declare function loadInvoiceData(
+  filePath: string,
+  options?: { conformance?: InvoiceAuthoringLevel | string }
+): InvoiceData;
+export declare function buildCrossIndustryInvoiceXml(
+  input: InvoiceInput | InvoiceData | string,
+  options?: { conformance?: InvoiceAuthoringLevel | string; format?: 'json' | 'html' | 'htm' }
+): string;
 
 /* ------------------------------------- validator adapters (print/einvoice) */
 

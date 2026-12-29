@@ -50,19 +50,20 @@ exact promise and limits.
 
 A **preset** is document furniture (`deck`, `report`, `book`, `invoice`,
 `contract`). A **profile** is a contract about the PDF (`web`, `document`,
-`accessible`, `archive`, `archive4`, `accessible2`, `print`, `einvoice`). They
-compose; explicit flags win. See [PROFILES.md](PROFILES.md).
+`accessible`, `archive`, `archive4`, `archive4e`, `accessible2`, `print`,
+`einvoice`). They compose; explicit flags win. See [PROFILES.md](PROFILES.md).
 
 ### Does it produce PDF/A and PDF/UA?
 
 It produces **PDF/A-2b-shaped** output (`--pdfa` / `--profile archive`),
 **tagged PDF/UA-1-shaped** output (`--tagged` / `--profile accessible`), and
-the **PDF 2.0 pack**: `--pdfa4` / `--pdfa4f` / `--profile archive4` (PDF/A-4/4f)
-and `--tagged2` / `--profile accessible2` (PDF/UA-2), with a **fail-closed
-veraPDF gate** for the PDF 2.0 claims. Measured PDF 1.7 residue and known limits
-are documented in [STANDARDS.md](STANDARDS.md). PDF/A-4/4f and PDF/UA-2 require
-a veraPDF CLI (`--validator`, `COLOPHON_VERAPDF`, or `verapdf` on PATH) and fail
-verification when it is missing or reports non-compliance. **Print** output uses
+the **PDF 2.0 pack**: `--pdfa4` / `--pdfa4f` / `--pdfa4e` / `--profile archive4`
+/ `--profile archive4e` (PDF/A-4/4f/4e) and `--tagged2` / `--profile
+accessible2` (PDF/UA-2), with a **fail-closed veraPDF gate** for the PDF 2.0
+claims. Measured PDF 1.7 residue and known limits are documented in
+[STANDARDS.md](STANDARDS.md). PDF/A-4/4f/4e and PDF/UA-2 require a veraPDF CLI
+(`--validator`, `COLOPHON_VERAPDF`, or `verapdf` on PATH) and fail verification
+when it is missing or reports non-compliance. **Print** output uses
 `--profile print` (PDF/X-4/X-6 with preflight, bleed/marks, output intent, and
 optional `--pdfx-validator`), and **e-invoice** output uses `--profile einvoice
 --einvoice-xml invoice.xml` (Factur-X on PDF/A-3b, gated by veraPDF `3b` and
@@ -72,9 +73,10 @@ Mustangproject via `--facturx-validator` / `COLOPHON_MUSTANG`).
 
 Not the PDF 1.7 pair: at the pinned PDF 1.7 validator model, one XMP packet
 cannot carry both identifications, so passing `--tagged` with `--pdfa` is
-refused. The PDF 2.0 pair (`--pdfa4` + `--tagged2`, for example `--profile
-archive4 --tagged2`) is allowed as a combined claim, and the conversion passes
-only when both validator runs (`4`/`4f` and `ua2`) pass.
+refused. The PDF 2.0 pair (`--pdfa4`/`--pdfa4e` + `--tagged2`, for example
+`--profile archive4 --tagged2` or `--profile archive4e --tagged2`) is allowed
+as a combined claim, and the conversion passes only when both validator runs
+(`4`/`4f`/`4e` and `ua2`) pass.
 
 ### What is the page-layout inspector?
 
@@ -193,7 +195,7 @@ sheets, capture bundle/replay, default security, validator-gated PDF 2.0 claims
 with recorded validator findings, and debugging instruments in one pipeline.
 Incumbents are ahead on paged-media typesetting (footnotes, running strings,
 cross-references), print production, forms/signatures, and the full standards
-matrix (PDF/A-4e, PDF/X, Factur-X); WeasyPrint lists PDF/A-4 and PDF/UA-2
+matrix (PDF/X, Factur-X versions); WeasyPrint lists PDF/A-4 and PDF/UA-2
 variants with a validity caveat, PDFreactor documents PDF/UA-2/PDF/A-4 modes in
 recent material, and Prince marked PDF/A-4/4f and PDF 2.0 profile done in
 December 2026. See the dated, sourced comparison in [COMPETITORS.md](COMPETITORS.md)

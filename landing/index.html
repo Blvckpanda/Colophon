@@ -42,7 +42,7 @@
 
     <section class="wrap strip" aria-label="At a glance">
       <div><b>2</b><span>layout engines: section &amp; flow</span></div>
-      <div><b>8</b><span>contract profiles: web, document, accessible, archive, archive4, accessible2, print, einvoice</span></div>
+      <div><b>9</b><span>contract profiles: web, document, accessible, archive, archive4, archive4e, accessible2, print, einvoice</span></div>
       <div><b>1.0</b><span>deterministic receipt schema</span></div>
       <div><b>0</b><span>external validators claimed without evidence</span></div>
     </section>
@@ -139,11 +139,12 @@
         <div><code>--profile accessible</code><p>Flow + tagged output: structure tree, language, title bar, XMP, PDF/UA-1 identifier.</p></div>
         <div><code>--profile archive</code><p>Flow + PDF/A-2b-shaped output with sRGB OutputIntent and pdfaid XMP.</p></div>
         <div><code>--profile archive4</code><p>PDF 2.0 archival claim (PDF/A-4/4f): sRGB OutputIntent, font and embedded-file checks, fail-closed veraPDF gate.</p></div>
+        <div><code>--profile archive4e</code><p>PDF/A-4e engineering claim: pdfaid:conformance E, engineering-file Associated Files with AFRelationship, 3D/annotation checks, fail-closed veraPDF 4e gate.</p></div>
         <div><code>--profile accessible2</code><p>PDF/UA-2: PDF 2.0 structure namespace, notes, MathML Associated Files, structure destinations, fail-closed veraPDF gate.</p></div>
         <div><code>--profile print</code><p>PDF/X-4/X-6: GTS_PDFX output intent, bleed/trim/crop boxes, marks, spot colors, structural preflight, optional external validator.</p></div>
         <div><code>--profile einvoice</code><p>Factur-X/ZUGFeRD on PDF/A-3b: embedded CII XML, Factur-X XMP, fail-closed veraPDF 3b + Mustangproject gates.</p></div>
       </div>
-      <p class="fine">Profiles compose with presets (<span class="mono">--preset book --profile accessible</span>); explicit flags win. The PDF 1.7 claims cannot combine at the pinned validator model; the PDF 2.0 pair (<span class="mono">--profile archive4 --tagged2</span>) can combine when both validator runs pass. PDF/A-4/4f, PDF/UA-2, and e-invoice gates require local veraPDF / Mustangproject installations (fail-closed); print runs built-in preflight plus optional external <span class="mono">--pdfx-validator</span>. PDF/A-4e is roadmap work — measured claims are in <a href="https://github.com/Blvckpanda/Colophon/blob/main/docs/STANDARDS.md">docs/STANDARDS.md</a>.</p>
+      <p class="fine">Profiles compose with presets (<span class="mono">--preset book --profile accessible</span>); explicit flags win. The PDF 1.7 claims cannot combine at the pinned validator model; the PDF 2.0 pair (<span class="mono">--profile archive4 --tagged2</span>) can combine when both validator runs pass. PDF/A-4/4f/4e, PDF/UA-2, and e-invoice gates require local veraPDF / Mustangproject installations (fail-closed); print runs built-in preflight plus optional external <span class="mono">--pdfx-validator</span>. Measured claims are in <a href="https://github.com/Blvckpanda/Colophon/blob/main/docs/STANDARDS.md">docs/STANDARDS.md</a>.</p>
     </section>
 
     <section class="wrap band" id="also">

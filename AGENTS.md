@@ -35,16 +35,19 @@ contract profiles, render receipts, and proof sheets. Commands: `colophon`,
 | `src/fit.js` | pure page-budget fit plans: bounded shrink ladder (floor 0.9), reflow/alternate-template candidates, slot validation, overflow reasons |
 | `src/finalize.js` | deterministic metadata, content `/ID`, keyword, Producer, outlines, dedupe |
 | `src/tagged.js` | XMP selection (PDF 1.7 and 2.0), tagged tail (PDF/UA-1-shaped), PDF/A-2b tail, link alt descriptions |
-| `src/pdf2.js` | PDF 2.0 pack: in-page source feature collection, attachment/embedded-file rules, structure namespace/Document root, FENote notes, MathML Associated Files, structure destinations, structural preflight |
+| `src/pdf2.js` | PDF 2.0 pack: in-page source feature collection, attachment/embedded-file rules, PDF/A-4e engineering inspection (3D streams, Annex B annotations, AFRelationship), structure namespace/Document root, FENote notes, MathML Associated Files, structure destinations, structural preflight |
 | `src/validator.js` | fail-closed external validator gates: veraPDF (version check, per-flavour validation, exact XML findings), Mustangproject Factur-X validation, optional external PDF/X validator, gate records |
-| `src/print.js` | print profile (PDF/X-4/X-6): ICC validation, GTS_PDFX output intent, XMP, bleed/trim/crop boxes, DeviceCMYK marks, spot-color Separation rewrite, structural preflight |
+| `src/print.js` | print profile (PDF/X-4/X-6): ICC validation, GTS_PDFX output intent, XMP, bleed/trim/crop boxes, DeviceCMYK marks, spot-color Separation rewrite, prepress imposition (N-up grids, saddle-stitch booklets, gutter, plans), structural preflight |
 | `src/einvoice.js` | e-invoice profile (Factur-X/ZUGFeRD): CII XML validation/conformance inference, PDF/A-3b + Factur-X XMP, embedded Alternative XML tail, structural preflight |
+| `src/invoice.js` | Factur-X CII XML authoring from JSON or HTML invoice data (`MINIMUM`/`EN 16931`): required-field validation, deterministic line/VAT/total arithmetic, XML generation, conformance guideline |
 | `src/brand.js` | product identity, version, Producer, receipt schema, legacy env fallback |
-| `src/profiles.js` | contract profiles (`web`, `document`, `accessible`, `archive`, `archive4`, `accessible2`, `print`, `einvoice`) |
+| `src/profiles.js` | contract profiles (`web`, `document`, `accessible`, `archive`, `archive4`, `archive4e`, `accessible2`, `print`, `einvoice`) |
 | `src/presets.js` | document-furniture presets (`deck`, `report`, `book`, `invoice`, `contract`) |
 | `src/receipt.js` | deterministic render receipt + separate proof-sheet PDF |
 | `src/bundle.js` | capture bundles (`bundle()`), offline replay (`replay()`), integrity hash + engine-pin verification |
 | `src/records.js` | variable-data batch conversion: CSV/JSON parsing, `{{field}}` substitution, record cap, per-record outputs/receipts, machine summary |
+| `src/ui/batch.js` | local UI batch jobs: request validation (shared records parsers), queued per-record `convertMany()` on `createJobQueue()`, receipts, stored ZIP downloads |
+| `src/ui/server.js` | token-gated local UI: single convert + inspector/trace, batch conversion screen and routes, SSE, session temp outputs |
 | `src/report.js` | stable `--json` report serializer |
 | `src/metrics.js` | page fill/shrink quality and rollups |
 | `src/lint.js` / `src/a11y.js` | lint rules and source accessibility audit |
@@ -52,7 +55,7 @@ contract profiles, render receipts, and proof sheets. Commands: `colophon`,
 | `src/golden.js` | pixel-golden regression, baselines, diff images |
 | `src/inspector.js` | page-layout inspector: in-page element/box collection, page/margin boxes, break decisions, source-to-page mapping, overflow/clipping overlays, predicted tags/reading order, linked findings, trace model/export |
 | `src/acid-corpus.js` / `src/acid.js` | public versioned Paged Media Acid Test corpus, deterministic manifest/hash, warm-browser runner, per-engine/profile scorecards, pinned environment and honest pass/fail/skip/known-gap reasons |
-| `src/preview.js` / `src/ui/server.js` | loopback preview and token-gated local UI, both with the page-layout inspector and trace export |
+| `src/preview.js` | loopback preview with the page-layout inspector and trace export |
 | `src/serve.js` / `src/serve-state.js` | HTTP service, tenant jobs, queue, TTL, durable single-machine state |
 | `src/doctor.js` | environment/engine checks |
 | `src/argv.js` / `src/glob.js` / `src/browser.js` | pure flag parsing, glob expansion, Chromium discovery |
@@ -94,12 +97,15 @@ contract profiles, render receipts, and proof sheets. Commands: `colophon`,
   to presets unless the decision is recorded. Explicit flags win.
 - **PDF 1.7 `--tagged` and `--pdfa` cannot combine** at the pinned validator
   model; both are flow-only. Don't "fix" this silently. The **PDF 2.0 pack**
-  (`pdfa4`/`pdfa4Conformance`, `tagged2`, attachments) is flow-only and
-  **fail-closed**: the external validator gate (`--validator`,
-  `COLOPHON_VERAPDF`, or `verapdf` on PATH; flavours `4`/`4f`/`ua2`) and the
-  structural preflight must pass, both validator runs must pass for the combined
-  `pdfa4` + `tagged2` claim, and the receipt records the validator name/version
-  and exact findings. `validatorPath` is a runtime path and is deliberately not
+  (`pdfa4`/`pdfa4Conformance`, `pdfa4e`, `tagged2`, attachments) is flow-only
+  and **fail-closed**: the external validator gate (`--validator`,
+  `COLOPHON_VERAPDF`, or `verapdf` on PATH; flavours `4`/`4f`/`4e`/`ua2`) and
+  the structural preflight must pass, both validator runs must pass for the
+  combined `pdfa4`/`pdfa4e` + `tagged2` claim, and the receipt records the
+  validator name/version and exact findings. PDF/A-4e requires pdfaid:conformance
+  `E`, embedded fonts, and engineering-file Associated Files with a valid
+  `AFRelationship`; `--pdfa4e` and `--pdfa4f` are mutually exclusive.
+  `validatorPath` is a runtime path and is deliberately not
   bundle-allowlisted; replay re-runs the gate with the replay environment's
   validator. Don't weaken the gate or claim PDF 2.0 conformance without a
   passing validation record.
@@ -110,7 +116,7 @@ contract profiles, render receipts, and proof sheets. Commands: `colophon`,
   requires a CII `CrossIndustryInvoice` XML (`einvoiceXml`), and is gated by
   both veraPDF flavour `3b` and Mustangproject (`facturxValidatorPath` /
   `COLOPHON_MUSTANG`). `print` and `einvoice` cannot combine with each other or
-  with `pdfa`/`pdfa4`/`tagged`/`tagged2`/`attachments`. Validator paths are
+  with `pdfa`/`pdfa4`/`pdfa4e`/`pdfa4f`/`tagged`/`tagged2`/`attachments`. Validator paths are
   runtime choices and stay out of bundle options; the XML, spot colors, ICC
   profile and print options are allowlisted. Results, receipts, and proof
   sheets record tails, preflight findings/warnings, and validator verdicts.
@@ -141,7 +147,7 @@ contract profiles, render receipts, and proof sheets. Commands: `colophon`,
   and are deterministic/offline; bump `ACID_CORPUS_VERSION` on any corpus or
   check change. Known Chromium/Colophon gaps are marked `known` on their checks
   and still report `fail` on the scorecard — never disguise them as passes.
-  Validator-gated profiles (`archive4`, `accessible2`, `einvoice`) skip with a
+  Validator-gated profiles (`archive4`, `archive4e`, `accessible2`, `einvoice`) skip with a
   reason when the required validator (veraPDF, plus Mustangproject for
   `einvoice`) is unavailable; `print` and `einvoice` are active profiles, no
   longer planned. CI (`ci.yml`) emits the corpus, runs the suite, appends

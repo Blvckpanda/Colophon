@@ -67,6 +67,10 @@ test('hashInput: PDF 2.0 claims and attachments reach the digest', () => {
     hashInput(file, { pdfa4: true }),
     hashInput(file, { pdfa4: true, pdfa4Conformance: '4f', attachments: [{ name: 'a.txt', data: 'x' }] })
   );
+  assert.notEqual(
+    hashInput(file, { pdfa4: true, pdfa4Conformance: '4f' }),
+    hashInput(file, { pdfa4: true, pdfa4Conformance: '4e' })
+  );
 });
 
 test('hashInput: print and e-invoice options reach the digest', () => {
@@ -77,6 +81,18 @@ test('hashInput: print and e-invoice options reach the digest', () => {
   assert.notEqual(
     hashInput(file, { print: true }),
     hashInput(file, { print: true, spotColors: ['Brand:0,1,0,0:#ff0000'] })
+  );
+  assert.notEqual(
+    hashInput(file, { print: true, impose: '2x2' }),
+    hashInput(file, { print: true, impose: 'booklet' })
+  );
+  assert.notEqual(
+    hashInput(file, { print: true, impose: '2x2' }),
+    hashInput(file, { print: true, impose: '2x2', gutter: 0.25 })
+  );
+  assert.equal(
+    hashInput(file, { print: true, impose: '2x2' }),
+    hashInput(file, { print: true, impose: { mode: 'grid', columns: 2, rows: 2 }, gutter: 0.125 })
   );
   assert.notEqual(hashInput(file, {}), hashInput(file, { einvoice: true, einvoiceXml: '<rsm:CrossIndustryInvoice/>' }));
   assert.notEqual(

@@ -50,6 +50,12 @@ export const PRINT_MAX_SPOT_COLORS = 32;
 export const PRINT_OUTPUT_INTENT = 'GTS_PDFX';
 export const PRINT_XMP_NS = 'http://www.npes.org/pdfx/ns/id/';
 export const SPOT_RGB_TOLERANCE = 0.005;
+export const PRINT_IMPOSE_MODES = Object.freeze(['grid', 'booklet']);
+export const PRINT_MAX_GRID_SIDE = 4;
+export const PRINT_DEFAULT_GUTTER_IN = 0.125;
+export const PRINT_MAX_GUTTER_IN = 2;
+export const PRINT_BOOKLET_FOLD_PAGES = 4;
+export const PRINT_IMPOSE_TICK_PT = 6;
 
 const PDF_NUMBER = (n) => {
   const r = Math.round(n * 10000) / 10000;
@@ -74,6 +80,45 @@ export function normalizePdfxVersion(value) {
   if (raw === 'X-4' || raw === 'PDF/X-4') return 'X-4';
   if (raw === 'X-6' || raw === 'PDF/X-6') return 'X-6';
   throw new Error(`pdfx must be "X-4" or "X-6" (got ${JSON.stringify(value)})`);
+}
+
+/** Validate grid sides for fixed N-up imposition. */
+function gridImpose(columns, rows) {
+  if (!Number.isInteger(columns) || columns < 1 || columns > PRINT_MAX_GRID_SIDE) {
+    throw new Error(`impose grid columns must be an integer from 1 to ${PRINT_MAX_GRID_SIDE} (got ${JSON.stringify(columns)})`);
+  }
+  if (!Number.isInteger(rows) || rows < 1 || rows > PRINT_MAX_GRID_SIDE) {
+    throw new Error(`impose grid rows must be an integer from 1 to ${PRINT_MAX_GRID_SIDE} (got ${JSON.stringify(rows)})`);
+  }
+  return { mode: 'grid', columns, rows };
+}
+
+/**
+ * Normalize the `impose` option: a fixed N-up grid string such as `"2x2"`
+ * (`COLUMNSxROWS`), `"booklet"` for saddle-stitch, or an object
+ * `{ mode: 'grid', columns, rows }` / `{ mode: 'booklet' }`.
+ * @param {unknown} value
+ * @returns {{mode: 'grid', columns: number, rows: number}|{mode: 'booklet', columns: 2, rows: 1}|null}
+ */
+export function normalizeImposeOption(value) {
+  if (value == null) return null;
+  if (typeof value === 'string') {
+    const text = value.trim().toLowerCase();
+    if (!text) throw new Error('impose cannot be empty; use "2x2" or "booklet"');
+    if (text === 'booklet' || text === 'saddle-stitch') return { mode: 'booklet', columns: 2, rows: 1 };
+    const match = /^(\d+)\s*[x×]\s*(\d+)$/.exec(text);
+    if (!match) {
+      throw new Error(`impose must be a COLSxROWS grid such as "2x2" or "booklet" (got ${JSON.stringify(value)})`);
+    }
+    return gridImpose(Number(match[1]), Number(match[2]));
+  }
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    const mode = typeof value.mode === 'string' ? value.mode.trim().toLowerCase() : '';
+    if (mode === 'booklet' || mode === 'saddle-stitch') return { mode: 'booklet', columns: 2, rows: 1 };
+    if (mode === 'grid') return gridImpose(value.columns, value.rows);
+    throw new Error(`impose.mode must be "grid" or "booklet" (got ${JSON.stringify(value.mode)})`);
+  }
+  throw new Error('impose must be a grid string ("2x2"), "booklet", or an object with mode');
 }
 
 export function pdfxLabel(version) {
@@ -277,6 +322,8 @@ export function normalizePrintOptions(options = {}) {
     options.cropMarks != null ||
     options.iccProfile != null ||
     options.iccProfileName != null ||
+    options.impose != null ||
+    options.gutter != null ||
     (Array.isArray(options.spotColors) ? options.spotColors.length > 0 : options.spotColors != null);
   if (!flagged) {
     return {
@@ -288,6 +335,7 @@ export function normalizePrintOptions(options = {}) {
       cropMarks: false,
       iccProfile: null,
       spotColors: [],
+      impose: null,
     };
   }
   if (options.einvoice === true || options.einvoiceXml != null || options.profile === 'einvoice') {
@@ -309,6 +357,32 @@ export function normalizePrintOptions(options = {}) {
   const cropMarks = options.cropMarks ?? true;
   const iccProfile = normalizeIccOption(options);
   const spotColors = normalizeSpotColors(options.spotColors);
+  const imposeMode = normalizeImposeOption(options.impose);
+  let impose = null;
+  if (imposeMode) {
+    let gutter = PRINT_DEFAULT_GUTTER_IN;
+    if (options.gutter != null) {
+      let raw = options.gutter;
+      if (typeof raw === 'string') {
+        if (!raw.trim()) throw new Error(`gutter must be a number of inches between 0 and ${PRINT_MAX_GUTTER_IN}`);
+        raw = Number(raw);
+      }
+      if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0 || raw > PRINT_MAX_GUTTER_IN) {
+        throw new Error(
+          `gutter must be a number of inches between 0 and ${PRINT_MAX_GUTTER_IN} (got ${JSON.stringify(options.gutter)})`
+        );
+      }
+      gutter = round4(raw);
+    }
+    impose = {
+      ...imposeMode,
+      gutter,
+      gutterPt: round4(gutter * 72),
+      slotsPerSheet: imposeMode.mode === 'booklet' ? 2 : imposeMode.columns * imposeMode.rows,
+    };
+  } else if (options.gutter != null) {
+    throw new Error('gutter requires impose (for example impose: "2x2" or "booklet")');
+  }
   return {
     print: true,
     pdfx,
@@ -318,7 +392,333 @@ export function normalizePrintOptions(options = {}) {
     cropMarks,
     iccProfile,
     spotColors,
+    impose,
   };
+}
+
+/**
+ * Pure imposition sheet math: fixed N-up grids (`grid`, row-major from the
+ * top-left slot) and saddle-stitch booklet spreads (`booklet`, two pages per
+ * side, front/back pairs). All coordinates are PDF points with the origin at
+ * the bottom-left of the press-sheet trim area; page and sheet numbers are
+ * 1-based, and rows count from the top. Source pages are placed at trim size
+ * (1:1, never scaled).
+ *
+ * @param {object} spec { pageCount, pageWidth, pageHeight, impose }
+ *   `impose` is the normalized option from normalizePrintOptions().
+ * @returns {object} imposition plan
+ */
+export function planImposition(spec = {}) {
+  const { pageCount, pageWidth, pageHeight, impose } = spec;
+  if (!Number.isInteger(pageCount) || pageCount < 1) {
+    throw new Error(`imposition requires at least one page (got ${JSON.stringify(pageCount)})`);
+  }
+  if (!Number.isFinite(pageWidth) || pageWidth <= 0 || !Number.isFinite(pageHeight) || pageHeight <= 0) {
+    throw new Error(`imposition requires positive page dimensions (got ${pageWidth}x${pageHeight} pt)`);
+  }
+  if (!impose || typeof impose !== 'object' || Array.isArray(impose)) {
+    throw new Error('planImposition requires normalized impose options');
+  }
+  const mode = String(impose.mode || '').toLowerCase();
+  if (mode !== 'grid' && mode !== 'booklet') {
+    throw new Error(`impose.mode must be "grid" or "booklet" (got ${JSON.stringify(impose.mode)})`);
+  }
+  let columns;
+  let rows;
+  if (mode === 'grid') {
+    ({ columns, rows } = gridImpose(impose.columns, impose.rows));
+  } else {
+    columns = 2;
+    rows = 1;
+  }
+  const W = round4(pageWidth);
+  const H = round4(pageHeight);
+  const G = round4(Number(impose.gutterPt) || 0);
+  if (G < 0) throw new Error('imposition gutter cannot be negative');
+  const gutterIn = round4(Number.isFinite(Number(impose.gutter)) ? Number(impose.gutter) : G / 72);
+  const slotsPerSheet = columns * rows;
+  const sheetWidthPt = round4(columns * W + (columns - 1) * G);
+  const sheetHeightPt = round4(rows * H + (rows - 1) * G);
+
+  let sheets;
+  let blankSlots;
+  let foldedSheets = null;
+  if (mode === 'grid') {
+    sheets = Math.ceil(pageCount / slotsPerSheet);
+    blankSlots = sheets * slotsPerSheet - pageCount;
+  } else {
+    if (pageCount % PRINT_BOOKLET_FOLD_PAGES !== 0 || pageCount < PRINT_BOOKLET_FOLD_PAGES) {
+      throw new Error(
+        `saddle-stitch booklet requires a page count divisible by ${PRINT_BOOKLET_FOLD_PAGES} ` +
+          `(got ${pageCount}); pad with blank pages to a multiple of ${PRINT_BOOKLET_FOLD_PAGES}`
+      );
+    }
+    foldedSheets = pageCount / PRINT_BOOKLET_FOLD_PAGES;
+    sheets = pageCount / 2;
+    blankSlots = 0;
+  }
+
+  const placements = [];
+  if (mode === 'grid') {
+    for (let sourcePage = 1; sourcePage <= pageCount; sourcePage++) {
+      const zero = sourcePage - 1;
+      const sheet = Math.floor(zero / slotsPerSheet) + 1;
+      const slot = (zero % slotsPerSheet) + 1;
+      const column = ((slot - 1) % columns) + 1;
+      const row = Math.floor((slot - 1) / columns) + 1;
+      placements.push({
+        sheet,
+        slot,
+        sourcePage,
+        row,
+        column,
+        x: round4((column - 1) * (W + G)),
+        y: round4((rows - row) * (H + G)),
+        width: W,
+        height: H,
+      });
+    }
+  } else {
+    for (let s = 0; s < foldedSheets; s++) {
+      const frontSheet = 2 * s + 1;
+      const backSheet = 2 * s + 2;
+      const frontLeft = pageCount - 2 * s;
+      const frontRight = 1 + 2 * s;
+      const backLeft = 2 + 2 * s;
+      const backRight = pageCount - 1 - 2 * s;
+      const places = [
+        [frontSheet, 1, frontLeft, 1],
+        [frontSheet, 2, frontRight, 2],
+        [backSheet, 1, backLeft, 1],
+        [backSheet, 2, backRight, 2],
+      ];
+      for (const [sheet, slot, sourcePage, column] of places) {
+        placements.push({
+          sheet,
+          slot,
+          sourcePage,
+          row: 1,
+          column,
+          x: column === 1 ? 0 : round4(W + G),
+          y: 0,
+          width: W,
+          height: H,
+        });
+      }
+    }
+  }
+  const order = new Set(placements.map((p) => p.sourcePage));
+  if (order.size !== pageCount || [...order].some((p) => p < 1 || p > pageCount)) {
+    throw new Error('internal imposition ordering error: source pages are not covered exactly once');
+  }
+
+  return {
+    mode,
+    columns,
+    rows,
+    slotsPerSheet,
+    gutterIn,
+    gutterPt: G,
+    sourcePages: pageCount,
+    pageWidthPt: W,
+    pageHeightPt: H,
+    sheetWidthPt,
+    sheetHeightPt,
+    sheets,
+    foldedSheets,
+    blankSlots,
+    placements,
+  };
+}
+
+/**
+ * Validate an imposition plan's arithmetic, page order, and geometry. Pure;
+ * returns a list of problems (empty means valid). Used by print preflight and
+ * tests so a tampered or stale plan cannot pass silently.
+ * @param {object} plan
+ * @returns {string[]}
+ */
+export function validateImpositionPlan(plan) {
+  const issues = [];
+  if (!plan || typeof plan !== 'object' || Array.isArray(plan)) return ['imposition plan is missing'];
+  const mode = plan.mode;
+  if (mode !== 'grid' && mode !== 'booklet') issues.push(`mode is ${JSON.stringify(mode)}`);
+  const columns = plan.columns;
+  const rows = plan.rows;
+  const columnsOk = Number.isInteger(columns) && columns >= 1 && columns <= PRINT_MAX_GRID_SIDE;
+  const rowsOk = Number.isInteger(rows) && rows >= 1 && rows <= PRINT_MAX_GRID_SIDE;
+  if (!columnsOk) issues.push(`columns is ${JSON.stringify(columns)}`);
+  if (!rowsOk) issues.push(`rows is ${JSON.stringify(rows)}`);
+  if (mode === 'booklet' && (columns !== 2 || rows !== 1)) issues.push('booklet must use 2 columns and 1 row');
+  const slotsPerSheet = plan.slotsPerSheet;
+  if (!Number.isInteger(slotsPerSheet) || slotsPerSheet < 1) {
+    issues.push(`slotsPerSheet is ${JSON.stringify(slotsPerSheet)}`);
+  } else if (columnsOk && rowsOk && slotsPerSheet !== columns * rows) {
+    issues.push('slotsPerSheet does not equal columns * rows');
+  }
+  const W = Number(plan.pageWidthPt);
+  const H = Number(plan.pageHeightPt);
+  const G = Number(plan.gutterPt);
+  const gutterIn = Number(plan.gutterIn);
+  const pageWidthOk = Number.isFinite(W) && W > 0;
+  const pageHeightOk = Number.isFinite(H) && H > 0;
+  if (!pageWidthOk) issues.push(`pageWidthPt is ${JSON.stringify(plan.pageWidthPt)}`);
+  if (!pageHeightOk) issues.push(`pageHeightPt is ${JSON.stringify(plan.pageHeightPt)}`);
+  if (!Number.isFinite(G) || G < 0) issues.push(`gutterPt is ${JSON.stringify(plan.gutterPt)}`);
+  if (!Number.isFinite(gutterIn) || gutterIn < 0 || gutterIn > PRINT_MAX_GUTTER_IN) {
+    issues.push(`gutterIn is ${JSON.stringify(plan.gutterIn)}`);
+  } else if (Number.isFinite(G) && Math.abs(gutterIn * 72 - G) > 0.02) {
+    issues.push('gutterIn and gutterPt disagree');
+  }
+  const sourcePages = plan.sourcePages;
+  if (!Number.isInteger(sourcePages) || sourcePages < 1) issues.push(`sourcePages is ${JSON.stringify(sourcePages)}`);
+  const sheets = plan.sheets;
+  if (!Number.isInteger(sheets) || sheets < 1) issues.push(`sheets is ${JSON.stringify(sheets)}`);
+  if (!Number.isInteger(plan.blankSlots) || plan.blankSlots < 0) {
+    issues.push(`blankSlots is ${JSON.stringify(plan.blankSlots)}`);
+  }
+  if (mode === 'booklet') {
+    if (Number.isInteger(sourcePages)) {
+      if (sourcePages < PRINT_BOOKLET_FOLD_PAGES || sourcePages % PRINT_BOOKLET_FOLD_PAGES !== 0) {
+        issues.push(`booklet sourcePages ${sourcePages} is not a multiple of ${PRINT_BOOKLET_FOLD_PAGES}`);
+      } else {
+        if (plan.foldedSheets !== sourcePages / PRINT_BOOKLET_FOLD_PAGES) {
+          issues.push(`foldedSheets is ${JSON.stringify(plan.foldedSheets)}, expected ${sourcePages / PRINT_BOOKLET_FOLD_PAGES}`);
+        }
+        if (sheets !== sourcePages / 2) issues.push(`sheets is ${sheets}, expected ${sourcePages / 2}`);
+      }
+    }
+    if (plan.blankSlots !== 0) issues.push(`booklet blankSlots is ${JSON.stringify(plan.blankSlots)}, expected 0`);
+  } else if (mode === 'grid') {
+    if (plan.foldedSheets !== null) issues.push(`grid foldedSheets is ${JSON.stringify(plan.foldedSheets)}, expected null`);
+    if (columnsOk && rowsOk && Number.isInteger(sourcePages)) {
+      const expectedSheets = Math.ceil(sourcePages / (columns * rows));
+      if (sheets !== expectedSheets) issues.push(`sheets is ${sheets}, expected ${expectedSheets}`);
+      if (plan.blankSlots !== expectedSheets * columns * rows - sourcePages) {
+        issues.push(`blankSlots is ${JSON.stringify(plan.blankSlots)}, expected ${expectedSheets * columns * rows - sourcePages}`);
+      }
+    }
+  }
+  if (columnsOk && rowsOk && pageWidthOk && pageHeightOk && Number.isFinite(G)) {
+    const expectedW = round4(columns * W + (columns - 1) * G);
+    const expectedH = round4(rows * H + (rows - 1) * G);
+    if (Math.abs(Number(plan.sheetWidthPt) - expectedW) > 0.02) {
+      issues.push(`sheetWidthPt is ${JSON.stringify(plan.sheetWidthPt)}, expected ${expectedW}`);
+    }
+    if (Math.abs(Number(plan.sheetHeightPt) - expectedH) > 0.02) {
+      issues.push(`sheetHeightPt is ${JSON.stringify(plan.sheetHeightPt)}, expected ${expectedH}`);
+    }
+  }
+  const placements = plan.placements;
+  if (!Array.isArray(placements)) {
+    issues.push('placements is not an array');
+    return issues;
+  }
+  if (Number.isInteger(sourcePages) && placements.length !== sourcePages) {
+    issues.push(`placements length is ${placements.length}, expected ${sourcePages}`);
+  }
+  const seenPages = new Set();
+  const seenCells = new Set();
+  for (let i = 0; i < placements.length; i++) {
+    const p = placements[i];
+    const label = `placement ${i + 1}`;
+    if (!p || typeof p !== 'object') {
+      issues.push(`${label} is not an object`);
+      continue;
+    }
+    if (!Number.isInteger(p.sourcePage) || p.sourcePage < 1 || (Number.isInteger(sourcePages) && p.sourcePage > sourcePages)) {
+      issues.push(`${label} sourcePage is ${JSON.stringify(p.sourcePage)}`);
+    } else if (seenPages.has(p.sourcePage)) {
+      issues.push(`${label} repeats sourcePage ${p.sourcePage}`);
+    } else {
+      seenPages.add(p.sourcePage);
+    }
+    if (!Number.isInteger(p.sheet) || p.sheet < 1 || (Number.isInteger(sheets) && p.sheet > sheets)) {
+      issues.push(`${label} sheet is ${JSON.stringify(p.sheet)}`);
+    }
+    if (!Number.isInteger(p.slot) || p.slot < 1 || (Number.isInteger(slotsPerSheet) && p.slot > slotsPerSheet)) {
+      issues.push(`${label} slot is ${JSON.stringify(p.slot)}`);
+    }
+    const cellKey = `${p.sheet}:${p.slot}`;
+    if (seenCells.has(cellKey)) issues.push(`${label} repeats sheet/slot ${cellKey}`);
+    else seenCells.add(cellKey);
+    if (!Number.isInteger(p.row) || p.row < 1 || (rowsOk && p.row > rows)) issues.push(`${label} row is ${JSON.stringify(p.row)}`);
+    if (!Number.isInteger(p.column) || p.column < 1 || (columnsOk && p.column > columns)) {
+      issues.push(`${label} column is ${JSON.stringify(p.column)}`);
+    }
+    if (Math.abs(Number(p.width) - W) > 0.02 || Math.abs(Number(p.height) - H) > 0.02) {
+      issues.push(`${label} size does not match the trim page ${W}x${H}`);
+    }
+    const x = Number(p.x);
+    const y = Number(p.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || x < -0.01 || y < -0.01) {
+      issues.push(`${label} has invalid coordinates ${JSON.stringify([p.x, p.y])}`);
+    } else if (
+      pageWidthOk &&
+      pageHeightOk &&
+      Number.isFinite(Number(plan.sheetWidthPt)) &&
+      Number.isFinite(Number(plan.sheetHeightPt)) &&
+      (x + W > Number(plan.sheetWidthPt) + 0.05 || y + H > Number(plan.sheetHeightPt) + 0.05)
+    ) {
+      issues.push(`${label} exceeds the press sheet`);
+    }
+  }
+  if (Number.isInteger(sourcePages) && seenPages.size !== sourcePages) {
+    issues.push(`placements cover ${seenPages.size} of ${sourcePages} source page(s)`);
+  }
+
+  // Exact page order / slot math (regenerated independently from the plan).
+  if (
+    (mode === 'grid' || mode === 'booklet') &&
+    columnsOk &&
+    rowsOk &&
+    pageWidthOk &&
+    pageHeightOk &&
+    Number.isFinite(G) &&
+    G >= 0 &&
+    Number.isInteger(sourcePages) &&
+    sourcePages >= 1 &&
+    (mode !== 'booklet' || sourcePages % PRINT_BOOKLET_FOLD_PAGES === 0)
+  ) {
+    try {
+      const expected = planImposition({
+        pageCount: sourcePages,
+        pageWidth: W,
+        pageHeight: H,
+        impose: {
+          mode,
+          columns,
+          rows,
+          gutter: gutterIn,
+          gutterPt: G,
+        },
+      }).placements;
+      if (expected.length !== placements.length) {
+        issues.push('placement count does not match the imposition arithmetic');
+      } else {
+        for (let i = 0; i < expected.length; i++) {
+          const a = expected[i];
+          const b = placements[i];
+          if (!b || typeof b !== 'object') continue;
+          if (
+            a.sheet !== b.sheet ||
+            a.slot !== b.slot ||
+            a.sourcePage !== b.sourcePage ||
+            a.row !== b.row ||
+            a.column !== b.column ||
+            Math.abs(a.x - Number(b.x)) > 0.02 ||
+            Math.abs(a.y - Number(b.y)) > 0.02
+          ) {
+            issues.push(`placement ${i + 1} breaks the ${mode} page order or slot math`);
+            break;
+          }
+        }
+      }
+    } catch (e) {
+      issues.push(e && e.message ? e.message : String(e));
+    }
+  }
+  return issues;
 }
 
 /** Build the deterministic PDF/X XMP packet. */
@@ -574,6 +974,177 @@ function addContentStream(doc, bytes) {
   return doc.context.register(doc.context.flateStream(Buffer.from(bytes, 'latin1'), {}));
 }
 
+/** Ensure Separation color spaces from the print configuration exist on a
+ * resources dictionary (shared by page content and imposed Form XObjects). */
+function ensureSpotColorSpaces(ctx, resources, spotResources) {
+  if (!resources || !spotResources.length) return;
+  const csVal = resources.get(PDFName.of('ColorSpace'));
+  let colorSpaces =
+    csVal instanceof PDFRef ? ctx.lookupMaybe(csVal, PDFDict) : csVal instanceof PDFDict ? csVal : null;
+  if (!colorSpaces) {
+    colorSpaces = ctx.obj({});
+    resources.set(PDFName.of('ColorSpace'), colorSpaces);
+  }
+  for (const sr of spotResources) colorSpaces.set(PDFName.of(sr.key), sr.separation);
+}
+
+function pageRotationDegrees(page) {
+  const val = page.node.get(PDFName.of('Rotate'));
+  if (val === undefined) return 0;
+  let n = null;
+  if (typeof val === 'number') n = val;
+  else if (val && typeof val.asNumber === 'function') n = val.asNumber();
+  else if (val && typeof val.numberValue === 'number') n = val.numberValue();
+  else if (val && typeof val.value === 'number') n = val.value;
+  else n = Number(String(val));
+  if (!Number.isFinite(n)) return 0;
+  return ((Math.round(n) % 360) + 360) % 360;
+}
+
+/** Concatenate and decode every content stream of a page (for imposition). */
+function decodedPageContent(doc, page, pageNumber) {
+  const entries = pageContentEntries(doc, page);
+  const chunks = [];
+  for (let i = 0; i < entries.length; i++) {
+    const stream = resolveStream(doc, entries[i]);
+    const decoded = stream ? decodedStreamBytes(stream) : null;
+    if (!decoded) {
+      throw new Error(
+        `imposition could not decode page ${pageNumber} content stream (unsupported filter)`
+      );
+    }
+    if (i > 0) chunks.push(Buffer.from('\n'));
+    chunks.push(decoded);
+  }
+  return Buffer.concat(chunks);
+}
+
+/**
+ * Impose the document's trim-size pages onto press sheets in place. Source
+ * pages become Form XObjects (one per page, spot-rewritten there when spot
+ * colors are configured) drawn 1:1 at the plan coordinates; press-sheet pages
+ * replace the originals and the print tail then adds bleed, marks and boxes.
+ */
+function applyImposition(doc, spec, spotResources, stats) {
+  const ctx = doc.context;
+  const pages = doc.getPages();
+  if (!pages.length) throw new Error('imposition requires at least one page');
+  const firstW = pages[0].getWidth();
+  const firstH = pages[0].getHeight();
+  if (!(firstW > 0) || !(firstH > 0)) {
+    throw new Error(`imposition requires positive page dimensions (got ${firstW}x${firstH} pt)`);
+  }
+  for (let i = 0; i < pages.length; i++) {
+    const page = pages[i];
+    const w = page.getWidth();
+    const h = page.getHeight();
+    if (!(w > 0) || !(h > 0)) {
+      throw new Error(`imposition page ${i + 1} has invalid dimensions ${w}x${h} pt`);
+    }
+    if (Math.abs(w - firstW) > 0.05 || Math.abs(h - firstH) > 0.05) {
+      throw new Error(
+        `imposition requires uniform source page sizes (page 1 is ${PDF_NUMBER(firstW)}x${PDF_NUMBER(firstH)} pt, ` +
+          `page ${i + 1} is ${PDF_NUMBER(w)}x${PDF_NUMBER(h)} pt)`
+      );
+    }
+    const rotation = pageRotationDegrees(page);
+    if (rotation !== 0) {
+      throw new Error(`imposition does not support rotated source pages (page ${i + 1} has /Rotate ${rotation})`);
+    }
+  }
+  const plan = planImposition({
+    pageCount: pages.length,
+    pageWidth: firstW,
+    pageHeight: firstH,
+    impose: spec.impose,
+  });
+  if (plan.sheets > pages.length) {
+    throw new Error('internal imposition error: more press sheets than source pages');
+  }
+
+  const forms = [];
+  for (let i = 0; i < pages.length; i++) {
+    const page = pages[i];
+    let content = decodedPageContent(doc, page, i + 1);
+    const result = rewriteSpotColors(content, spec.spotColors);
+    stats.rgbOperators += result.rgbOperators;
+    stats.replacements += result.replacements;
+    for (let k = 0; k < result.hits.length; k++) stats.hits[k] += result.hits[k];
+    if (result.replacements > 0) content = result.bytes;
+    let resources = page.node.Resources ? page.node.Resources() : null;
+    if (!resources) resources = ctx.obj({});
+    ensureSpotColorSpaces(ctx, resources, spotResources);
+    const dict = {
+      Type: PDFName.of('XObject'),
+      Subtype: PDFName.of('Form'),
+      FormType: 1,
+      BBox: ctx.obj([0, 0, plan.pageWidthPt, plan.pageHeightPt]),
+      Resources: resources,
+    };
+    const group = page.node.get(PDFName.of('Group'));
+    if (group !== undefined) dict.Group = group;
+    forms.push({
+      name: 'ColophonPage' + (i + 1),
+      ref: ctx.register(ctx.flateStream(content, dict)),
+    });
+  }
+
+  const bySheet = new Map();
+  for (const p of plan.placements) {
+    if (!bySheet.has(p.sheet)) bySheet.set(p.sheet, []);
+    bySheet.get(p.sheet).push(p);
+  }
+  for (let s = 0; s < plan.sheets; s++) {
+    const page = pages[s];
+    const node = page.node;
+    for (const key of [
+      'Contents',
+      'Resources',
+      'Annots',
+      'Group',
+      'Rotate',
+      'CropBox',
+      'BleedBox',
+      'TrimBox',
+      'ArtBox',
+      'StructParents',
+      'Tabs',
+      'Metadata',
+      'PieceInfo',
+    ]) {
+      node.delete(PDFName.of(key));
+    }
+    const placements = bySheet.get(s + 1) || [];
+    const xobjects = ctx.obj({});
+    const ops = [];
+    for (const p of placements) {
+      const form = forms[p.sourcePage - 1];
+      xobjects.set(PDFName.of(form.name), form.ref);
+      ops.push(`q 1 0 0 1 ${PDF_NUMBER(p.x)} ${PDF_NUMBER(p.y)} cm /${form.name} Do Q`);
+    }
+    node.set(PDFName.of('Contents'), addContentStream(doc, ops.join('\n') + (ops.length ? '\n' : '')));
+    node.set(PDFName.of('Resources'), ctx.obj({ XObject: xobjects }));
+    node.set(PDFName.of('MediaBox'), ctx.obj([0, 0, plan.sheetWidthPt, plan.sheetHeightPt]));
+  }
+
+  const removed = [];
+  if (pages.length > plan.sheets) {
+    for (let i = pages.length - 1; i >= plan.sheets; i--) {
+      removed.push(pages[i]);
+      doc.removePage(i);
+    }
+  }
+  // pdf-lib caches the page list; refresh it after removing leaves so later
+  // getPages() calls (and the print tail loop) see only the press sheets.
+  if (doc.pageCache && typeof doc.pageCache.invalidate === 'function') doc.pageCache.invalidate();
+  doc.pageCount = plan.sheets;
+  for (const page of removed) {
+    const ref = page.ref || page.indirectReference;
+    if (ref && typeof ctx.delete === 'function') ctx.delete(ref);
+  }
+  return plan;
+}
+
 /* --------------------------------------------------------------- the tail */
 
 /**
@@ -650,6 +1221,14 @@ export function applyPrintTail(doc, spec, meta = {}) {
     pages: 0,
   };
 
+  // Prepress imposition runs before the per-sheet geometry tail: source pages
+  // become trim-size Form XObjects on press sheets, then the loop below adds
+  // bleed, marks, and MediaBox/BleedBox/TrimBox to those sheets.
+  let impositionPlan = null;
+  if (spec.impose) {
+    impositionPlan = applyImposition(doc, spec, spotResources, stats);
+  }
+
   // 4. Per page: rewrite spot colors, translate, expand boxes, bleed fill,
   //    crop marks.
   for (const page of doc.getPages()) {
@@ -659,22 +1238,14 @@ export function applyPrintTail(doc, spec, meta = {}) {
     let entries = pageContentEntries(doc, page);
 
     if (spotResources.length) {
-      if (!entries.length) {
-        // No content stream to rewrite, but keep the colorspace resource and
-        // counts consistent (configured spot colors stay visible to preflight).
-      }
+      // No content stream to rewrite is still fine: keep the colorspace
+      // resource so configured spot colors stay visible to preflight.
       let resources = page.node.Resources ? page.node.Resources() : null;
       if (!resources) {
         resources = ctx.obj({});
         page.node.set(PDFName.of('Resources'), resources);
       }
-      const csVal = resources.get(PDFName.of('ColorSpace'));
-      let colorSpaces = csVal instanceof PDFRef ? ctx.lookupMaybe(csVal, PDFDict) : csVal instanceof PDFDict ? csVal : null;
-      if (!colorSpaces) {
-        colorSpaces = ctx.obj({});
-        resources.set(PDFName.of('ColorSpace'), colorSpaces);
-      }
-      for (const sr of spotResources) colorSpaces.set(PDFName.of(sr.key), sr.separation);
+      ensureSpotColorSpaces(ctx, resources, spotResources);
       if (entries.length) {
         const rewritten = [];
         for (const entry of entries) {
@@ -766,8 +1337,45 @@ export function applyPrintTail(doc, spec, meta = {}) {
         // lower-right / upper-right (vertical rules aligned to x1)
         line(x1, 0, x1, outerStart),
         line(x1, height + 2 * offset - outerStart, x1, height + 2 * offset),
-        'Q',
       ];
+      if (impositionPlan) {
+        // Per-placement trim ticks in the gutter/outer bleed space, so each
+        // imposed trim-size page has its own crop marks in addition to the
+        // press-sheet corner marks above.
+        const tickMax = PRINT_IMPOSE_TICK_PT;
+        const outerAvail = Math.min(tickMax, Math.max(0, offset));
+        const gutterAvail =
+          impositionPlan.gutterPt > 0
+            ? Math.min(tickMax, Math.max(0, impositionPlan.gutterPt / 2 - 0.5))
+            : 0;
+        for (const p of impositionPlan.placements) {
+          const left = offset + p.x;
+          const bottom = offset + p.y;
+          const right = left + p.width;
+          const top = bottom + p.height;
+          const leftLen = p.column === 1 ? outerAvail : gutterAvail;
+          const rightLen = p.column === impositionPlan.columns ? outerAvail : gutterAvail;
+          const topLen = p.row === 1 ? outerAvail : gutterAvail;
+          const bottomLen = p.row === impositionPlan.rows ? outerAvail : gutterAvail;
+          if (leftLen > 0.4) {
+            ops.push(line(left, bottom, left - leftLen, bottom));
+            ops.push(line(left, top, left - leftLen, top));
+          }
+          if (rightLen > 0.4) {
+            ops.push(line(right, bottom, right + rightLen, bottom));
+            ops.push(line(right, top, right + rightLen, top));
+          }
+          if (bottomLen > 0.4) {
+            ops.push(line(left, bottom, left, bottom - bottomLen));
+            ops.push(line(right, bottom, right, bottom - bottomLen));
+          }
+          if (topLen > 0.4) {
+            ops.push(line(left, top, left, top + topLen));
+            ops.push(line(right, top, right, top + topLen));
+          }
+        }
+      }
+      ops.push('Q');
       marksRefs.push(addContentStream(doc, ops.join('\n') + '\n'));
     }
 
@@ -824,6 +1432,7 @@ export function applyPrintTail(doc, spec, meta = {}) {
       replacements: stats.hits[i] || 0,
     })),
     pages: stats.pages,
+    imposition: impositionPlan,
     content: {
       rgbOperators: stats.rgbOperators,
       replacements: stats.replacements,
@@ -946,14 +1555,36 @@ function scanTransparency(doc) {
 }
 
 function scanPageRgb(doc) {
+  const ctx = doc.context;
   let rgbOperators = 0;
-  for (const page of doc.getPages()) {
-    for (const entry of pageContentEntries(doc, page)) {
+  const seenForms = new WeakSet();
+  const countEntries = (entries) => {
+    for (const entry of entries) {
       const stream = resolveStream(doc, entry);
       const decoded = stream ? decodedStreamBytes(stream) : null;
       if (!decoded) continue;
       rgbOperators += rewriteSpotColors(decoded, []).rgbOperators;
     }
+  };
+  const visitResources = (resources) => {
+    if (!resources) return;
+    const xobjects = resources.lookupMaybe(PDFName.of('XObject'), PDFDict);
+    if (!xobjects) return;
+    for (const [, value] of xobjects.entries()) {
+      const xo = resolveObjDict(ctx, value);
+      if (!xo) continue;
+      const subtype = String(xo.get(PDFName.of('Subtype')) || '').replace(/^\//, '');
+      if (subtype !== 'Form' || seenForms.has(xo)) continue;
+      seenForms.add(xo);
+      const stream = resolveStream(doc, value);
+      const decoded = stream ? decodedStreamBytes(stream) : null;
+      if (decoded) rgbOperators += rewriteSpotColors(decoded, []).rgbOperators;
+      visitResources(resolveObjDict(ctx, xo.get(PDFName.of('Resources'))));
+    }
+  };
+  for (const page of doc.getPages()) {
+    countEntries(pageContentEntries(doc, page));
+    visitResources(page.node.Resources ? page.node.Resources() : null);
   }
   return rgbOperators;
 }
@@ -974,6 +1605,30 @@ export function checkPrintStructure(doc, spec, extra = {}) {
   const add = (severity, code, description, detail) => {
     findings.push({ severity, claim, code, description, detail: detail ?? null });
   };
+  const imposed =
+    spec.impose && extra && extra.tail && extra.tail.imposition && typeof extra.tail.imposition === 'object'
+      ? extra.tail.imposition
+      : null;
+  if (spec.impose) {
+    if (!imposed) {
+      add('error', 'imposition-missing', 'imposition options were requested but the print tail recorded no plan');
+    } else {
+      if (
+        imposed.mode !== spec.impose.mode ||
+        imposed.columns !== spec.impose.columns ||
+        imposed.rows !== spec.impose.rows ||
+        Math.abs(Number(imposed.gutterPt) - Number(spec.impose.gutterPt)) > 0.02
+      ) {
+        add('error', 'imposition-spec', 'imposition plan does not match the requested mode, grid, or gutter');
+      }
+      const planIssues = validateImpositionPlan(imposed);
+      if (planIssues.length) {
+        add('error', 'imposition-plan', `imposition plan is invalid: ${planIssues.join('; ')}`, {
+          issues: planIssues.slice(0, 20),
+        });
+      }
+    }
+  }
   const xmp = extra && extra.tail && extra.tail.xmpText ? extra.tail.xmpText : null;
   const xmpText = xmp != null ? String(xmp) : (() => {
     const metaVal = doc.catalog.get(PDFName.of('Metadata'));
@@ -1042,6 +1697,7 @@ export function checkPrintStructure(doc, spec, extra = {}) {
   let pagesChecked = 0;
   const pages = doc.getPages();
   const boxIssues = [];
+  const impositionBoxIssues = [];
   for (let i = 0; i < pages.length; i++) {
     pagesChecked++;
     const media = getBox(doc, pages[i], 'MediaBox');
@@ -1055,10 +1711,36 @@ export function checkPrintStructure(doc, spec, extra = {}) {
     if (media && bleed && !boxInside(bleed, media)) boxIssues.push(`page ${i + 1}: BleedBox exceeds MediaBox`);
     if (trim && bleed && !boxInside(trim, bleed)) boxIssues.push(`page ${i + 1}: TrimBox exceeds BleedBox`);
     if (crop && media && !boxInside(crop, media)) boxIssues.push(`page ${i + 1}: CropBox exceeds MediaBox`);
+    if (imposed && trim && Number.isFinite(Number(imposed.sheetWidthPt)) && Number.isFinite(Number(imposed.sheetHeightPt))) {
+      const trimW = round4(trim[2] - trim[0]);
+      const trimH = round4(trim[3] - trim[1]);
+      if (
+        Math.abs(trimW - Number(imposed.sheetWidthPt)) > 0.05 ||
+        Math.abs(trimH - Number(imposed.sheetHeightPt)) > 0.05
+      ) {
+        impositionBoxIssues.push(
+          `sheet ${i + 1}: TrimBox ${trimW}x${trimH} pt does not match imposed sheet ${imposed.sheetWidthPt}x${imposed.sheetHeightPt} pt`
+        );
+      }
+    }
   }
   if (!pagesChecked) add('error', 'page-boxes-missing', 'document has no pages');
   if (boxIssues.length) {
     add('error', 'page-boxes', boxIssues.join('; '), { issues: boxIssues.slice(0, 20) });
+  }
+  if (imposed) {
+    if (Number.isInteger(imposed.sheets) && pages.length !== imposed.sheets) {
+      add(
+        'error',
+        'imposition-pages',
+        `imposed document has ${pages.length} press sheet(s), expected ${imposed.sheets}`
+      );
+    }
+    if (impositionBoxIssues.length) {
+      add('error', 'imposition-boxes', impositionBoxIssues.join('; '), {
+        issues: impositionBoxIssues.slice(0, 20),
+      });
+    }
   }
 
   // Warnings: RGB content, transparency, unused spot colors, CMYK intent + RGB.
@@ -1129,6 +1811,22 @@ export function checkPrintStructure(doc, spec, extra = {}) {
     bleedIn: spec.bleed ?? null,
     bleedPt: spec.bleedPt ?? null,
     cropMarks: spec.cropMarks === true,
+    imposition: imposed
+      ? {
+          mode: imposed.mode,
+          columns: imposed.columns,
+          rows: imposed.rows,
+          gutterIn: imposed.gutterIn,
+          gutterPt: imposed.gutterPt,
+          sourcePages: imposed.sourcePages,
+          sheets: imposed.sheets,
+          foldedSheets: imposed.foldedSheets,
+          blankSlots: imposed.blankSlots,
+          sheetWidthPt: imposed.sheetWidthPt,
+          sheetHeightPt: imposed.sheetHeightPt,
+          placements: Array.isArray(imposed.placements) ? imposed.placements.length : null,
+        }
+      : null,
   };
   return {
     ok: findings.every((f) => f.severity !== 'error'),

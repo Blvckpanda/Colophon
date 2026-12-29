@@ -73,7 +73,7 @@ test('CLI: archive + tagged is refused (one XMP claim)', () => {
 
 test('CLI: flow-forcing profile refuses --layout auto', () => {
   withInput((dir, file) => {
-    for (const profile of ['document', 'accessible', 'archive']) {
+    for (const profile of ['document', 'accessible', 'archive', 'archive4e']) {
       const r = run([file, '--profile', profile, '--layout', 'auto'], dir);
       assert.equal(r.status, 2, `${profile}: ${r.stderr}`);
       assert.match(r.stderr, /requires flow layout; it cannot combine with --layout auto/);
@@ -119,6 +119,14 @@ test('CLI: PDF 2.0 flags validate before any browser launch', () => {
     assert.equal(pdfa4Deck.status, 2);
     assert.match(pdfa4Deck.stderr, /--pdfa4 applies to --flow only/);
 
+    const pdfa4eDeck = run([file, '--pdfa4e'], dir);
+    assert.equal(pdfa4eDeck.status, 2);
+    assert.match(pdfa4eDeck.stderr, /--pdfa4e applies to --flow only/);
+
+    const pdfa4eProfileDeck = run([file, '--profile', 'archive4e', '--layout', 'deck'], dir);
+    assert.equal(pdfa4eProfileDeck.status, 2);
+    assert.match(pdfa4eProfileDeck.stderr, /--pdfa4e applies to --flow only/);
+
     const tagged2Deck = run([file, '--tagged2'], dir);
     assert.equal(tagged2Deck.status, 2);
     assert.match(tagged2Deck.stderr, /--tagged2 applies to --flow only/);
@@ -127,6 +135,10 @@ test('CLI: PDF 2.0 flags validate before any browser launch', () => {
     assert.equal(bothArchive.status, 2);
     assert.match(bothArchive.stderr, /--pdfa and --pdfa4 cannot combine/);
 
+    const bothArchive4e = run([file, '--flow', '--pdfa', '--pdfa4e'], dir);
+    assert.equal(bothArchive4e.status, 2);
+    assert.match(bothArchive4e.stderr, /--pdfa and --pdfa4e cannot combine/);
+
     const bothAccess = run([file, '--flow', '--tagged', '--tagged2'], dir);
     assert.equal(bothAccess.status, 2);
     assert.match(bothAccess.stderr, /--tagged and --tagged2 cannot combine/);
@@ -134,6 +146,18 @@ test('CLI: PDF 2.0 flags validate before any browser launch', () => {
     const mixed = run([file, '--flow', '--pdfa4', '--tagged'], dir);
     assert.equal(mixed.status, 2);
     assert.match(mixed.stderr, /--pdfa4 cannot combine with --tagged/);
+
+    const mixed4e = run([file, '--flow', '--pdfa4e', '--tagged'], dir);
+    assert.equal(mixed4e.status, 2);
+    assert.match(mixed4e.stderr, /--pdfa4e cannot combine with --tagged/);
+
+    const conformanceClash = run([file, '--flow', '--pdfa4e', '--pdfa4f'], dir);
+    assert.equal(conformanceClash.status, 2);
+    assert.match(conformanceClash.stderr, /--pdfa4e and --pdfa4f cannot combine/);
+
+    const printClash = run([file, '--flow', '--pdfa4e', '--print'], dir);
+    assert.equal(printClash.status, 2);
+    assert.match(printClash.stderr, /print cannot combine with pdfa4/);
 
     const attachNoClaim = run([file, '--flow', '--attach', path.join(dir, 'missing.txt')], dir);
     assert.equal(attachNoClaim.status, 2);

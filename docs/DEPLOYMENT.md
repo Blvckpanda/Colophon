@@ -104,7 +104,7 @@ and proxy timeouts for untrusted public use. See [SECURITY.md](SECURITY.md).
 ```bash
 colophon preview report.html        # loopback-only inspector + sheet preview, default port 4319
 colophon preview report.html --trace report.trace.json   # also refresh a layout trace file
-npm run ui                          # local UI with PDF + Page inspector tabs, prints a tokenized URL
+npm run ui                          # local UI: PDF + Page inspector tabs + batch conversion screen, prints a tokenized URL
 ```
 
 Do not expose these directly to the internet; they are local developer tools.

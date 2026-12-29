@@ -13,22 +13,25 @@ current state.
 | PDF/A-2b-shaped archive output | `--pdfa` / `--profile archive` | pdfaid XMP + `GTS_PDFA1` OutputIntent bound to the vendored sRGB profile | Shipped; measured fully compliant on artifacts tried |
 | PDF/UA-2 | `--tagged2` / `--profile accessible2` | PDF 2.0 header, pdfuaid:part 2/rev 2024 XMP, single Document root in the PDF 2.0 namespace, FENote notes, Associated Files (MathML), structure destinations; veraPDF `ua2` gate | Shipped; validator-gated fail-closed |
 | PDF/A-4 and PDF/A-4f | `--pdfa4` / `--pdfa4f` / `--profile archive4` | PDF 2.0 header, pdfaid:part 4/rev 2020 XMP (`conformance F` for 4f), trailer `/Info` omitted without `/PieceInfo` (ISO 19005-4 §6.1.3), sRGB OutputIntent, embedded-font preflight (including Form XObjects), sorted `/EmbeddedFiles` name tree; veraPDF `4`/`4f` gate | Shipped; validator-gated fail-closed |
-| Combined PDF/A-4 + PDF/UA-2 | `--profile archive4 --tagged2` (or both flags) | Both PDF 2.0 tails and XMP claims together; both veraPDF flavours must pass | Shipped; allowed only when both validations pass |
-| PDF/X-4 / PDF/X-6 | `--profile print` / `--print` + `--pdfx X-4\|X-6` | GTS_PDFX OutputIntent with embedded ICC profile, PDF/X XMP (`pdfxid:GTS_PDFXVersion`, `pdf:Trapped`, title), bleed/trim/crop boxes, background-matched DeviceRGB bleed fill (inside `BleedBox` only) and DeviceCMYK crop marks, optional spot-color Separation rewrite; built-in structural preflight; optional external `--pdfx-validator` (fail-closed when configured). `X-4` uses `%PDF-1.6` (ISO 15930-7) with `/Trapped /False` in `/Info`; `X-6` uses `%PDF-2.0` (ISO 15930-9) and omits trailer `/Info` without `/PieceInfo` | Shipped; preflight always recorded, external validator optional |
-| Factur-X / ZUGFeRD | `--profile einvoice` / `--einvoice` + `--einvoice-xml <file>` | PDF/A-3b archival path: embedded CII XML as `factur-x.xml` with `/AFRelationship /Alternative`, PDF/A-3b + Factur-X extension schema XMP (`fx:DocumentType`, `DocumentFileName`, `Version`, `ConformanceLevel`), sRGB `GTS_PDFA1` intent; structural preflight; **mandatory veraPDF `3b` + Mustangproject gates** | Shipped; validator-gated fail-closed |
-| PDF 2.0 base output | `--pdfa4` / `--tagged2` | Header `%PDF-2.0`; no claim without one of the profiles above | Shipped as the path under the two profiles |
+| PDF/A-4e engineering | `--pdfa4e` / `--profile archive4e` | PDF 2.0 header, pdfaid:part 4/rev 2020/`conformance E` XMP, trailer `/Info` omitted without `/PieceInfo`, sRGB OutputIntent, embedded-font preflight, engineering-file Associated Files with MIME subtype + F/UF/EF + valid `AFRelationship`, 3D stream U3D/PRC and Annex B annotation-type preflight; veraPDF `4e` gate | Shipped; validator-gated fail-closed |
+| Combined PDF/A-4/4e + PDF/UA-2 | `--profile archive4`/`archive4e --tagged2` (or both flags) | Both PDF 2.0 tails and XMP claims together; both veraPDF flavours must pass | Shipped; allowed only when both validations pass |
+| PDF/X-4 / PDF/X-6 | `--profile print` / `--print` + `--pdfx X-4\|X-6` | GTS_PDFX OutputIntent with embedded ICC profile, PDF/X XMP (`pdfxid:GTS_PDFXVersion`, `pdf:Trapped`, title), bleed/trim/crop boxes, background-matched DeviceRGB bleed fill (inside `BleedBox` only) and DeviceCMYK crop marks, optional spot-color Separation rewrite, optional prepress imposition (fixed N-up grid or saddle-stitch booklet with gutter and per-placement crop ticks; plan recorded in result, receipt, and preflight), structural preflight; optional external `--pdfx-validator` (fail-closed when configured). `X-4` uses `%PDF-1.6` (ISO 15930-7) with `/Trapped /False` in `/Info`; `X-6` uses `%PDF-2.0` (ISO 15930-9) and omits trailer `/Info` without `/PieceInfo` | Shipped; preflight always recorded, external validator optional |
+| Factur-X / ZUGFeRD | `--profile einvoice` / `--einvoice` + `--einvoice-xml <file>` or `--invoice-data <file>` | PDF/A-3b archival path: embedded CII XML (caller XML or authored from JSON/HTML invoice data at `MINIMUM`/`EN 16931` with validated seller, buyer, line, tax and total fields) as `factur-x.xml` with `/AFRelationship /Alternative`, PDF/A-3b + Factur-X extension schema XMP (`fx:DocumentType`, `DocumentFileName`, `Version`, `ConformanceLevel`), inferred conformance recorded in the result and receipt, sRGB `GTS_PDFA1` intent; structural preflight; **mandatory veraPDF `3b` + Mustangproject gates** | Shipped; validator-gated fail-closed |
+| PDF 2.0 base output | `--pdfa4` / `--pdfa4e` / `--tagged2` | Header `%PDF-2.0`; no claim without one of the profiles above | Shipped as the path under the profiles |
 
 For the PDF 1.7 profiles (`accessible`, `archive`), no external validator runs
 inside conversion: **measure your actual artifact** before relying on the
 claim; the receipt records the tails Colophon applied, not a third-party
 verdict. The proof sheet says so on its face.
 
-The **PDF 2.0 pack is different and fail-closed.** When `pdfa4`/`tagged2` is
-requested, Colophon runs the validator named by `--validator`,
+The **PDF 2.0 pack is different and fail-closed.** When `pdfa4`/`pdfa4e`/
+`tagged2` is requested, Colophon runs the validator named by `--validator`,
 `COLOPHON_VERAPDF`, or `verapdf` on PATH after the finishing passes:
 
 - `archive4` → veraPDF flavour `4` (or `4f` when attachments are supplied or
   `--pdfa4f` is explicit);
+- `archive4e` → veraPDF flavour `4e` (pdfaid:conformance `E`, engineering
+  file Associated Files with `AFRelationship`, embedded fonts);
 - `accessible2` → veraPDF flavour `ua2`;
 - combined → both runs; the conversion passes only when **both** are
   compliant.
@@ -106,8 +109,10 @@ artifact.
 
 - **Print (`print` profile)** always runs the built-in preflight: missing or
   wrong `pdfxid:GTS_PDFXVersion`/`pdf:Trapped`/title, missing `GTS_PDFX` output
-  intent or `DestOutputProfile`, unembedded fonts, encryption, and
-  missing/invalid page boxes are errors (fail verification). DeviceRGB content
+  intent or `DestOutputProfile`, unembedded fonts, encryption, missing/invalid
+  page boxes, and an invalid/missing imposition plan (page order, signature
+  arithmetic, press-sheet count, TrimBox geometry) are errors (fail
+  verification). DeviceRGB content
   left in the page streams, transparency, configured-but-unused spot colors,
   and RGB content with a CMYK intent are recorded as warnings in the result and
   receipt. When `--pdfx-validator` (or `COLOPHON_PDFX_VALIDATOR`) is set,
@@ -124,7 +129,11 @@ artifact.
   in `standardsValidation` (`claims` for veraPDF, `additionalValidators[0]` for
   Factur-X). A missing binary, timeout, unparseable XML report, non-zero exit,
   or invalid verdict fails verification and the CLI exits 1 while keeping the
-  artifact for diagnosis.
+  artifact for diagnosis. Invoice data can author the embedded CII XML itself
+  (`--invoice-data`, `invoiceData`, `buildCrossIndustryInvoiceXml`) at the
+  `MINIMUM` or `EN 16931` profile level; required seller, buyer, line, tax and
+  total fields are validated before embedding, and the inferred guideline and
+  conformance level are recorded in the result and receipt.
 - **Truth note:** the code path for both profiles and their preflight/validator
   plumbing is covered by hermetic tests with fake validator scripts and by
   browser-backed conversions; running the real external validators on your own
@@ -135,33 +144,39 @@ artifact.
 - `--tagged`: flow only (profile `accessible` sets flow).
 - `--pdfa`: flow only (profile `archive` sets flow).
 - `--pdfa4`: flow only (profile `archive4` sets flow).
+- `--pdfa4e`: flow only (profile `archive4e` sets flow); PDF/A-4e engineering
+  conformance with pdfaid:conformance E and engineering-file Associated Files.
 - `--tagged2`: flow only (profile `accessible2` sets flow).
 - `--tagged` + `--pdfa`: refused (PDF 1.7 one-claim XMP constraint).
-- `--tagged` + `--tagged2` / `--pdfa` + `--pdfa4` / `--pdfa4` + `--tagged` /
+- `--tagged` + `--tagged2` / `--pdfa` + `--pdfa4`/`--pdfa4e` / `--pdfa4`/`--pdfa4e` + `--tagged` /
   `--pdfa` + `--tagged2`: refused as mixed-generation or duplicate claims.
-- `--pdfa4` + `--tagged2`: allowed as the PDF 2.0 combined claim, and the
+  `--pdfa4e` + `--pdfa4f` are contradictory conformances and exit 2.
+- `--pdfa4`/`--pdfa4e` + `--tagged2`: allowed as the PDF 2.0 combined claim, and the
   conversion passes only when **both** validator runs pass.
 - `--print` / `--profile print` (including `--pdfx`, `--bleed`,
-  `--icc-profile`, `--spot-color`, crop-mark flags) and `--einvoice` /
-  `--profile einvoice` are flow-only; `print` refuses `pdfa`/`pdfa4`/`tagged`/
+  `--icc-profile`, `--spot-color`, crop-mark flags, `--impose`, `--gutter`) and
+  `--einvoice` /
+  `--profile einvoice` are flow-only; `print` refuses `pdfa`/`pdfa4`/`pdfa4e`/`tagged`/
   `tagged2`/`attachments`/`einvoice`, and `einvoice` refuses `print`/`pdfx`,
-  `pdfa`/`pdfa4`, `tagged`/`tagged2`, `attachments`.
+  `pdfa`/`pdfa4`/`pdfa4e`, `tagged`/`tagged2`, `attachments`.
 
 The refusals are deliberate and fail-closed: Colophon would rather exit 2 than
 emit a file claiming identifications the measured model rejects.
 
 ## Acid Test standards cases
 
-The Paged Media Acid Test includes active standards cases for every shipped
-profile: `standards-pdfua1`, `standards-pdfa2b`, `standards-pdfua2`,
-`standards-pdfa4`, `standards-pdfx4` (`print`), and `standards-facturx`
-(`einvoice`). Validator-gated cases skip with an exact reason when the
-required validator is unavailable (veraPDF for `archive4`/`accessible2`/
-`einvoice`, Mustangproject as well for `einvoice`). See [ACID.md](ACID.md).
+The Paged Media Acid Test includes active standards cases for the PDF 1.7,
+PDF/A-4, PDF/UA-2, print and e-invoice profiles: `standards-pdfua1`,
+`standards-pdfa2b`, `standards-pdfua2`, `standards-pdfa4`, `standards-pdfx4`
+(`print`), and `standards-facturx` (`einvoice`). Validator-gated cases skip
+with an exact reason when the required validator is unavailable (veraPDF for
+`archive4`/`accessible2`/`einvoice`, Mustangproject as well for `einvoice`).
+The PDF/A-4e profile is covered by its own pure and browser-backed tests in
+`test/pdf2.test.mjs` (including the fail-closed `4e` gate) rather than a
+separate Acid case. See [ACID.md](ACID.md).
 
 | Item | What it must deliver | Notes |
 |---|---|---|
-| PDF/A-4e | Engineering-flavoured PDF/A-4 conformance | Base 4 and 4f are shipped; 4e is not claimed |
 | ZUGFeRD 1.0 / alternate Factur-X versions | Legacy ZUGFeRD schema or future Factur-X versions | The shipped e-invoice path writes Factur-X 1.0 XMP; library options override file name/version/conformance |
 
 See [ROADMAP.md](ROADMAP.md) for acceptance criteria.
@@ -181,19 +196,21 @@ verapdf -f 2b out/report-a.pdf
 
 # PDF 2.0 profiles — Colophon runs the validator gate itself
 colophon report.html --profile archive4 --attach data.xml -o out/report-a4f.pdf
+colophon report.html --profile archive4e --attach model.step -o out/report-a4e.pdf
 colophon report.html --profile accessible2 -o out/report-ua2.pdf
 colophon report.html --profile archive4 --tagged2 -o out/report-a4ua2.pdf
 
 # Print (PDF/X) and e-invoice (Factur-X on PDF/A-3b)
 colophon brochure.html --profile print --pdfx X-4 -o out/brochure.pdf
 colophon invoice.html --profile einvoice --einvoice-xml invoice.xml -o out/invoice.pdf
+colophon invoice.html --profile einvoice --invoice-data invoice.json -o out/invoice.pdf
 verapdf -f 3b out/invoice.pdf
 mustang --no-notices --action validate --source out/invoice.pdf
 ```
 
 For the PDF 2.0 profiles, install a veraPDF CLI and point `--validator` or
 `COLOPHON_VERAPDF` at it (default: `verapdf` on PATH). The conversion invokes
-`verapdf -f 4|4f|ua2 --format xml <artifact>`; a pass is required to satisfy
+`verapdf -f 4|4f|4e|ua2 --format xml <artifact>`; a pass is required to satisfy
 verification. You can also run the validator yourself on the artifact; the
 receipt already records its version and exact findings.
 
@@ -206,7 +223,8 @@ When a receipt says:
 - `checks[id=pdfa].ok === true`: the PDF/A-2b-shaped tail was applied. It does
   **not** mean veraPDF passed.
 - `checks[id=pdfa4].ok === true` / `checks[id=tagged2].ok === true`: the PDF
-  2.0 tail was applied. The gate result is the separate
+  2.0 tail was applied (for 4e, `standards.pdfa4` records `claim: "PDF/A-4e"`,
+  `conformance: "E"`, `flavour: "4e"`). The gate result is the separate
   `checks[id=standards-validation]` row and the top-level `standardsValidation`
   object: `{ ok, validator: { name, version }, claims, findings, error,
   preflight, structure }`. `findings` holds the exact failed rules reported by

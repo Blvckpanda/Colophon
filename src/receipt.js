@@ -58,6 +58,8 @@ function playwrightVersion() {
 }
 
 function pageCountOf(result) {
+  const imposed = result && result.print && result.print.imposition;
+  if (imposed && Number.isFinite(imposed.sheets)) return imposed.sheets;
   const v = result && result.verification;
   if (v && v.mode === 'flow' && Number.isFinite(v.pages)) return v.pages;
   if (v && Array.isArray(v.outputs) && v.outputs.length) {
@@ -82,7 +84,11 @@ function describeVerification(v, standardsValidation) {
     if (standardsValidation && standardsValidation.ok === false) {
       issues.push(`standards validation failed${standardsValidation.error ? `: ${standardsValidation.error}` : ''}`);
     }
-    return `${v.pages} page(s), ${v.ok ? 'all checks passed' : issues.length ? issues.join('; ') : 'failed'}`;
+    const pageText =
+      v.imposition && Number.isFinite(Number(v.imposition.sheets))
+        ? `${v.sourcePages ?? v.imposition.sourcePages} source page(s) -> ${v.imposition.sheets} press sheet(s)`
+        : `${v.pages} page(s)`;
+    return `${pageText}, ${v.ok ? 'all checks passed' : issues.length ? issues.join('; ') : 'failed'}`;
   }
   const outputs = v.outputs || [];
   if (!outputs.length) return v.ok ? 'passed' : 'failed';
@@ -97,6 +103,14 @@ function describeVerification(v, standardsValidation) {
     issues.push(`standards validation failed${standardsValidation.error ? `: ${standardsValidation.error}` : ''}`);
   }
   return `${pages} page(s), ${v.ok ? 'all checks passed' : issues.length ? issues.join('; ') : 'failed'}`;
+}
+
+/** Human label for a PDF/A-4 tail: 4, 4f or 4e. */
+function pdfa4Kind(info) {
+  if (!info) return '4';
+  if (info.flavour === '4e' || info.conformance === 'E') return '4e';
+  if (info.flavour === '4f' || info.conformance === 'F') return '4f';
+  return String(info.part || '4');
 }
 
 function describeStandardsValidation(sv) {
@@ -242,7 +256,7 @@ export function buildReceipt(result, meta = {}) {
     });
   }
   if (result.pdfa4 && result.pdfa4.applied) {
-    const label = result.pdfa4.conformance === 'F' ? '4f' : (result.pdfa4.part || '4');
+    const label = pdfa4Kind(result.pdfa4);
     checks.push({
       id: 'pdfa4',
       ok: true,
@@ -267,6 +281,18 @@ export function buildReceipt(result, meta = {}) {
         result.print.spotColors?.length ? `, ${result.print.spotColors.length} spot color(s)` : ''
       }`,
     });
+    if (result.print.imposition) {
+      const imp = result.print.imposition;
+      const shape =
+        imp.mode === 'booklet'
+          ? `saddle-stitch booklet: ${imp.sourcePages} page(s) -> ${imp.sheets} press sheet(s) (${imp.foldedSheets} folded sheet(s))`
+          : `${imp.columns}x${imp.rows} grid: ${imp.sourcePages} page(s) -> ${imp.sheets} press sheet(s), ${imp.blankSlots} blank slot(s)`;
+      checks.push({
+        id: 'imposition',
+        ok: pf ? pf.ok !== false : true,
+        detail: `${shape}, ${imp.gutterIn}in gutter`,
+      });
+    }
   }
   if (result.einvoice && result.einvoice.applied) {
     const pf = result.einvoice.preflight || null;
@@ -422,6 +448,7 @@ export function buildReceipt(result, meta = {}) {
       pdfa4: result.pdfa4 && result.pdfa4.applied
         ? {
             applied: true,
+            claim: `PDF/A-${pdfa4Kind(result.pdfa4)}`,
             part: result.pdfa4.part || null,
             rev: result.pdfa4.rev || null,
             conformance: result.pdfa4.conformance || null,
@@ -449,6 +476,7 @@ export function buildReceipt(result, meta = {}) {
             outputIntent: result.print.outputIntent ?? null,
             spotColors: Array.isArray(result.print.spotColors) ? result.print.spotColors : [],
             pages: result.print.pages ?? null,
+            imposition: result.print.imposition ?? null,
           }
         : null,
       einvoice: result.einvoice && result.einvoice.applied
@@ -461,6 +489,7 @@ export function buildReceipt(result, meta = {}) {
             xmlFileName: result.einvoice.xmlFileName ?? null,
             xmlVersion: result.einvoice.xmlVersion ?? null,
             xmlConformance: result.einvoice.xmlConformance ?? null,
+            xmlGuideline: result.einvoice.xmlGuideline ?? null,
             xmlBytes: result.einvoice.xmlBytes ?? null,
             afRelationship: result.einvoice.afRelationship ?? null,
             outputIntent: result.einvoice.outputIntent ?? null,
@@ -707,17 +736,23 @@ export async function buildProofSheetPdf(receipt) {
     pdfa4: 'PDF/A-4 output',
     tagged2: 'PDF/UA-2 output',
     print: 'Print output (PDF/X)',
+    imposition: 'Imposition',
     einvoice: 'E-invoice (Factur-X)',
     preflight: 'Preflight',
     'standards-validation': 'Standards validation',
   };
   const checks = Array.isArray(receipt.checks) ? receipt.checks : [];
+  const pdfa4ProofLabel = receipt.standards && receipt.standards.pdfa4
+    ? `PDF/A-${pdfa4Kind(receipt.standards.pdfa4)} output`
+    : labelFor.pdfa4;
   for (const check of checks.slice(0, 8)) {
     const ok = check.ok === true;
     const unknown = check.ok == null;
     const color = unknown ? NEUTRAL : ok ? SIGNAL : ALERT;
     page.drawRectangle({ x: M, y: y - 0.5, width: 5.2, height: 5.2, color });
-    const name = labelFor[check.id] || safeText(check.id);
+    const name = check.id === 'pdfa4'
+      ? pdfa4ProofLabel
+      : labelFor[check.id] || safeText(check.id);
     const detail = safeText(check.detail || '');
     const nameW = bold.widthOfTextAtSize(name, 8.8);
     page.drawText(name, { x: M + 12, y, size: 8.8, font: bold, color: INK });

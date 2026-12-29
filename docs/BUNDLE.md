@@ -95,7 +95,7 @@ canonicalized record with `bundleHash` removed (object keys sorted recursively).
 | `source.baseUrl` | The captured document's `document.baseURI` (informational; also pinned in the snapshot) |
 | `source.html` | Captured post-load DOM snapshot: scripts removed, meta-refresh removed, local sibling images already data URIs, resolved `<base href>` inserted first in `<head>` |
 | `source.htmlSha256` / `source.htmlBytes` | Hash and UTF-8 byte length of `source.html` |
-| `options` | Allowlisted pure render options (presets/profiles/flags as passed), with `out`, `emailOut`, `bundleOut`, `browser`, `onProgress`, `executablePath`, `split`, network policy, runtime `validatorPath` and internal keys removed; RegExp probes encoded. PDF 2.0 claims (`pdfa4`, `pdfa4Conformance`, `tagged2`) and attachment data are stored so replay reproduces them |
+| `options` | Allowlisted pure render options (presets/profiles/flags as passed), with `out`, `emailOut`, `bundleOut`, `browser`, `onProgress`, `executablePath`, `split`, network policy, runtime `validatorPath` and internal keys removed; RegExp probes encoded. PDF 2.0 claims (`pdfa4`, `pdfa4Conformance`, `tagged2`), print imposition options (`impose`, `gutter`), structured invoice data (`invoiceData`, re-authored deterministically on replay), and attachment data are stored so replay reproduces them |
 | `contentHash` | The deterministic content hash the PDF metadata was built from (restored on replay so `/ID` and keyword match) |
 | `assets.requests` | Map of absolute URL → `{ status, headers, body }`; `body` is base64 of the response bytes; headers are lower-cased and drop `content-encoding`, `content-length`, `transfer-encoding`, `connection`, `keep-alive` |
 | `expected.pdfSha256` | SHA-256 of the captured master PDF bytes |
@@ -196,7 +196,7 @@ receipt id are the deterministic identity.
   bundle compares the master; the email variant is not separately hashed.
 - **Validators and receipts:** captured responses are served from the bundle
   only; external PDF validators are not part of the bundle. For PDF 2.0 claims
-  (`archive4`/`accessible2`), replay runs the validator gate again using the
+  (`archive4`/`archive4e`/`accessible2`), replay runs the validator gate again using the
   replay environment's `COLOPHON_VERAPDF`/`verapdf`; the captured PDF bytes
   are unaffected, but the replay receipt's `standardsValidation` reflects that
   validator version and verdict. `validatorPath` is a runtime choice and is

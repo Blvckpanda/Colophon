@@ -53,16 +53,18 @@ options are described in [CLI.md](CLI.md); library-only options are:
 | `verify` | Set `false` to skip verification (incompatible with `maxPages`) |
 | `maxPages` | Positive integer page budget: runs the bounded fit plan and fails verification only if still over |
 | `fit` | Page-budget fit options (`{ alternateTemplate, slot }`); requires `maxPages`. The alternate template is an HTML string containing the slot marker exactly once (default `DEFAULT_FIT_SLOT`, `<!-- colophon-slot -->`) |
-| `profile` | `'web' \| 'document' \| 'accessible' \| 'archive' \| 'archive4' \| 'accessible2' \| 'print' \| 'einvoice'` |
-| `pdfa4` / `pdfa4Conformance` | Flow-only PDF/A-4 (or `4f`) claim; validator-gated fail-closed. `attachments` auto-select `4f` |
-| `tagged2` | Flow-only PDF/UA-2 claim; validator-gated fail-closed. Allowed combined with `pdfa4` only when both validators pass |
-| `attachments` | Files embedded as Associated Files (`[{ name, data, encoding?, mimeType?, description?, afRelationship? }]`); requires `pdfa4` or `tagged2` |
+| `profile` | `'web' \| 'document' \| 'accessible' \| 'archive' \| 'archive4' \| 'archive4e' \| 'accessible2' \| 'print' \| 'einvoice'` |
+| `pdfa4` / `pdfa4Conformance` | Flow-only PDF/A-4 claim (`4`, `4e`, or `4f`); validator-gated fail-closed with veraPDF flavours `4`/`4e`/`4f`. `attachments` auto-select `4f` unless `4e` is explicit |
+| `tagged2` | Flow-only PDF/UA-2 claim; validator-gated fail-closed. Allowed combined with `pdfa4` (including `4e`) only when both validators pass |
+| `attachments` | Files embedded as Associated Files (`[{ name, data, encoding?, mimeType?, description?, afRelationship? }]`); requires `pdfa4` or `tagged2`. Under 4e engineering files carry a valid `AFRelationship` (`Source`/`Data`/`Supplement`/...), plus F/UF/EF and a MIME subtype |
 | `validatorPath` / `validatorTimeoutMs` | External veraPDF-compatible CLI and timeout for the PDF 2.0 and einvoice (`3b`) gates (default `COLOPHON_VERAPDF` or `verapdf`) |
 | `print` / `pdfx` / `bleed` / `cropMarks` | Flow-only PDF/X print contract (`X-4` default or `X-6`; bleed 0..2 in, default 0.125; crop marks default true) |
 | `iccProfile` / `iccProfileName` | Base64-encoded custom ICC output profile and display name for print (default vendored sRGB) |
 | `spotColors` | Array of `Name:c,m,y,k:#rrggbb` strings or `{ name, cmyk, rgb }` objects; matching RGB `rg`/`RG` operators are rewritten to Separation spot colors |
+| `impose` / `gutter` | Flow-only print imposition: `impose` is a `COLSxROWS` grid string (sides 1..4), `booklet` for saddle-stitch, or `{ mode, columns, rows }`; `gutter` is the inches between placed trim pages (0..2, default 0.125, requires `impose`). Plan recorded on `result.print.imposition` |
 | `pdfxValidatorPath` | Optional external PDF/X validator (`--validate <file> --standard PDF/X-4\|PDF/X-6`), fail-closed when configured (default `COLOPHON_PDFX_VALIDATOR`) |
-| `einvoice` / `einvoiceXml` | Flow-only Factur-X/ZUGFeRD contract on PDF/A-3b; `einvoiceXml` is the CII `CrossIndustryInvoice` XML string (required) |
+| `einvoice` / `einvoiceXml` | Flow-only Factur-X/ZUGFeRD contract on PDF/A-3b; `einvoiceXml` is the CII `CrossIndustryInvoice` XML string (required unless `invoiceData` is given) |
+| `invoiceData` | Structured invoice data (an `InvoiceInput` object, or a JSON/HTML string) used to author the CII XML at the `MINIMUM` or `EN 16931` level instead of supplying `einvoiceXml`; cannot combine with `einvoiceXml`. See “Factur-X XML authoring” below |
 | `einvoiceFileName` / `einvoiceConformance` / `einvoiceVersion` | Embedded XML filename (default `factur-x.xml`), conformance override, and XMP version (default `1.0`) |
 | `facturxValidatorPath` | Mustangproject-compatible Factur-X validator for the einvoice gate (default `COLOPHON_MUSTANG` or `mustang`) |
 | `inspector` | `true` collects the page-layout inspector model in `result.inspector` (section layout; uses the existing measurement pass) |
@@ -93,13 +95,18 @@ throw before launching a browser.
   and ladder, skipped strategies, per-section overflow reasons);
 - `pages`, `quality`, `audit`;
 - `verification` (shape depends on layout; includes `pageBudget` when set);
-- `pdfa4` / `tagged2` tail records when requested, and `standardsValidation`
+- `pdfa4` / `tagged2` tail records when requested (`pdfa4` carries `claim`, `part`, `rev`, `conformance`, `flavour`, including `PDF/A-4e` with `conformance: 'E'` and `flavour: '4e'`), and `standardsValidation`
   (the fail-closed validator gate: `{ ok, validator: { name, version },
   claims, findings, error, preflight, structure }`, plus
   `additionalValidators` for einvoice's Factur-X result and `preflightOnly` for
   print without an external validator);
 - `print` / `einvoice` tail records and the top-level `preflight` summary
-  `{ ok, findings }` when those profiles ran;
+  `{ ok, findings }` when those profiles ran; `result.print.imposition` holds
+  the imposition plan (`mode`, grid/slots, gutter, source/sheet counts,
+  `foldedSheets`, `blankSlots`, sheet size and 1-based `placements`) when
+  `impose` was requested, and is null otherwise; `result.einvoice.xmlConformance`
+  and `xmlGuideline` record the inferred Factur-X level and guideline (including
+  generated XML from `invoiceData`);
 - `inspector` when `inspector: true` (section layout): page/margin boxes, break
   decisions, collected source elements with overflow/clipping flags,
   source-to-page mapping, predicted tag/reading-order list, linked findings,
@@ -165,6 +172,91 @@ missing placeholders or an unsupported data file extension throw before a
 browser launches. A failed record is captured as `ok: false` with `error`; the
 remaining records still convert and the summary has `ok: false`.
 
+## Factur-X XML authoring
+
+```js
+import { buildCrossIndustryInvoiceXml, loadInvoiceData, convert } from 'colophon-pdf';
+
+// Author the CII XML directly (JSON object, JSON string or HTML string).
+const xml = buildCrossIndustryInvoiceXml({
+  conformance: 'EN 16931', // or 'MINIMUM' (default EN 16931)
+  invoice: { number: 'INV-2024-001', issueDate: '2024-01-31', currency: 'EUR' },
+  seller: { name: 'Acme SARL', vatId: 'FR12345678901', country: 'FR', city: 'Paris' },
+  buyer: { name: 'Client SA', country: 'FR', city: 'Bordeaux' },
+  lines: [
+    { description: 'Widget', quantity: 2, unit: 'C62', unitPrice: 10.5, vatRate: 20 },
+  ],
+});
+
+// Or let convert() author the XML from structured data and pass it through
+// the existing einvoice profile (Flow-only).
+await convert('invoice.html', {
+  profile: 'einvoice',
+  invoiceData: xmlData, // object or JSON/HTML string
+});
+```
+
+The data model is strict and shared by JSON and HTML:
+
+- `invoice`: `number`, `issueDate` (`YYYY-MM-DD` or `YYYYMMDD`), `currency`
+  (3-letter ISO code), optional `typeCode` (default `380`), `dueDate` and
+  `buyerReference`.
+- `seller`: `name`, 2-letter `country`, and `vatId` or `taxId` (plus optional
+  `legalId`, `street`, `postcode`, `city`, `email`).
+- `buyer`: `name`, 2-letter `country` (plus optional `vatId`/`taxId`, `legalId`,
+  address fields, `email`).
+- `lines` (alias `items`): at least one line with `description`, positive
+  `quantity`, non-negative `unitPrice`, `vatRate` (0..100), optional `unit`
+  (default `C62`), `vatCategory` (default `S` when rate > 0, `Z` at 0),
+  `id` and `lineTotal`.
+- Optional `taxes` (`[{ category, rate, basis, amount }]`) and `totals`
+  (`{ net, tax, gross, due }`) are validated against the computed values with
+  clear errors; line totals and VAT groups are computed with deterministic cent
+  rounding.
+
+HTML uses data attributes and a line table:
+
+```html
+<article data-invoice data-number="INV-1" data-issue-date="2024-01-31"
+  data-currency="EUR" data-conformance="EN 16931"
+  data-total-net="21.00" data-total-tax="4.20" data-total-gross="25.20" data-total-due="25.20">
+  <section data-seller data-name="Acme SARL" data-vat-id="FR12345678901"
+    data-street="1 Rue" data-postcode="75001" data-city="Paris" data-country="FR"></section>
+  <section data-party="buyer" data-country="FR">
+    <span data-field="name">Client SA</span>
+    <span data-field="city">Bordeaux</span>
+  </section>
+  <table data-invoice-lines>
+    <thead><tr><th data-field="description">Description</th><th data-field="quantity">Qty</th>
+      <th data-field="unit">Unit</th><th data-field="unit-price">Unit price</th>
+      <th data-field="vat-rate">VAT %</th></tr></thead>
+    <tbody><tr><td>Widget</td><td>2</td><td>C62</td><td>10.50</td><td>20</td></tr></tbody>
+  </table>
+</article>
+```
+
+`<table data-invoice-lines>` headers without `data-field` are recognized by
+common names (`Description`, `Qty`, `Unit`, `Unit price`, `VAT %`, ...).
+`[data-invoice-line]` elements with `data-description`, `data-quantity`,
+`data-unit-price`, `data-vat-rate`, etc. are an alternative to the table.
+Seller/buyer fields can also be flat root attributes (`data-seller-name`,
+`data-seller-vat-id`, `data-seller-country`, ...). Required fields are
+validated before any XML is written; `MINIMUM` output omits line items and the
+header VAT breakdown while keeping validated totals, and `EN 16931` output
+includes lines and VAT groups. The guideline URN is inferred by the existing
+einvoice profile and recorded in `result.einvoice.xmlConformance` /
+`xmlGuideline` and the receipt.
+
+| Function / value | Behavior |
+|---|---|
+| `parseInvoiceJson(text)` | Parse a JSON invoice object string; rejects malformed JSON and non-objects. |
+| `parseInvoiceHtml(html)` | Parse HTML invoice data attributes/tables (no DOM dependency); rejects a missing `data-invoice` root or line source. |
+| `parseInvoiceSource(text, { format? })` | Auto-detect JSON or HTML (or force `format: 'json' \| 'html'`). |
+| `normalizeInvoiceData(input, { conformance?, format? })` | Validate and normalize invoice data, compute line totals, VAT groups and header totals, and return the normalized object (`InvoiceData`). |
+| `loadInvoiceData(filePath, { conformance? })` | Read a `.json`, `.html` or `.htm` file and return normalized, validated invoice data. |
+| `buildCrossIndustryInvoiceXml(input, { conformance?, format? })` | Pure deterministic CII `CrossIndustryInvoice` XML at the `MINIMUM` or `EN 16931` level; accepts an object, JSON string, HTML string or normalized data. |
+| `FACTURX_MINIMUM_GUIDELINE`, `FACTURX_EN16931_GUIDELINE`, `INVOICE_AUTHORING_LEVELS`, `MAX_INVOICE_SOURCE_BYTES` | Profile guideline URNs, supported authoring levels (`MINIMUM`, `EN 16931`), and the 16 MiB source cap. |
+
 ## Presets and profiles in code
 
 ```js
@@ -181,7 +273,7 @@ const opts = applyProfile('accessible', applyPreset('book', {}));
 - `applyProfile(name, options)` / `applyPreset(name, options)` return a merged
   copy; explicit values win via `??`; unknown names throw.
 - `profileDefaults` / `presetDefaults` return copies of the table entry.
-- `PROFILE_NAMES` is `['web', 'document', 'accessible', 'archive', 'archive4', 'accessible2', 'print', 'einvoice']`.
+- `PROFILE_NAMES` is `['web', 'document', 'accessible', 'archive', 'archive4', 'archive4e', 'accessible2', 'print', 'einvoice']`.
 - `PRESET_NAMES` is `['deck', 'report', 'book', 'invoice', 'contract']`.
 
 ## Proof and receipt helpers
@@ -206,12 +298,14 @@ import {
 | `prepareFit(fit, maxPages)` | Pure; validates/normalizes fit options and materializes the alternate template's slot. |
 | `buildCandidates`, `pickBestAttempt`, `overflowReasons`, `buildFitRecord` | Pure page-budget fit-plan arithmetic: candidate order, selection, per-section overflow reasons, recorded plan. |
 | `FIT_FLOOR`, `FIT_LADDER`, `FIT_STRATEGIES`, `DEFAULT_FIT_SLOT`, `MAX_FIT_ATTEMPTS` | Readable floor (0.9), fixed ladder, strategy names, default slot marker, and attempt cap. |
-| `normalizePdf2Options`, `normalizeAttachments`, `applyPdf2Tail`, `applyPdf2Destinations`, `checkPdf2Structure` | PDF 2.0 claim validation, attachment normalization, structured tail, structure destinations, and structural preflight. |
-| `validateWithVeraPdf`, `parseVeraPdfXml`, `claimsForPdf2`, `resolveValidatorCommand` | Fail-closed external validator runner and exact-findings parser for PDF/A-4/4f, PDF/UA-2, and PDF/A-3b. |
-| `normalizePrintOptions`, `parseSpotColor`, `normalizeSpotColors`, `validateIccProfileBytes`, `buildPrintXmp`, `rewriteSpotColors`, `applyPrintTail`, `checkPrintStructure` | Print contract validation, spot-color parsing and content rewriting, ICC header validation, PDF/X XMP, tail application (output intent, boxes, bleed/marks), and structural preflight. |
+| `normalizePdf2Options`, `normalizeAttachments`, `applyPdf2Tail`, `applyPdf2Destinations`, `inspectEngineeringContent`, `checkPdf2Structure` | PDF 2.0 claim validation, attachment normalization, structured tail, structure destinations, PDF/A-4e engineering inspection (3D streams/annotations), and structural preflight. |
+| `validateWithVeraPdf`, `parseVeraPdfXml`, `claimsForPdf2`, `resolveValidatorCommand` | Fail-closed external validator runner and exact-findings parser for PDF/A-4/4f/4e, PDF/UA-2, and PDF/A-3b. |
+| `normalizePrintOptions`, `parseSpotColor`, `normalizeSpotColors`, `validateIccProfileBytes`, `buildPrintXmp`, `rewriteSpotColors`, `applyPrintTail`, `checkPrintStructure` | Print contract validation, spot-color parsing and content rewriting, ICC header validation, PDF/X XMP, tail application (output intent, boxes, bleed/marks, imposition), and structural preflight. |
+| `normalizeImposeOption`, `planImposition`, `validateImpositionPlan` | Pure imposition option parsing, N-up/booklet sheet math and page-order planning, and plan validation (arithmetic, ordering, geometry) used by print preflight. |
 | `normalizeEinvoiceOptions`, `inferFacturxConformance`, `isCrossIndustryInvoiceXml`, `buildEinvoiceXmp`, `applyEinvoiceTail`, `checkEinvoiceStructure` | Factur-X option/XML validation, conformance inference, PDF/A-3b + Factur-X XMP, embedded Alternative XML tail, and structural preflight. |
+| `parseInvoiceJson`, `parseInvoiceHtml`, `parseInvoiceSource`, `normalizeInvoiceData`, `loadInvoiceData`, `buildCrossIndustryInvoiceXml`, `FACTURX_MINIMUM_GUIDELINE`, `FACTURX_EN16931_GUIDELINE`, `INVOICE_AUTHORING_LEVELS`, `MAX_INVOICE_SOURCE_BYTES` | Factur-X CII XML authoring from JSON or HTML invoice data at the `MINIMUM` or `EN 16931` level, with required seller/buyer/line/tax/total validation and deterministic arithmetic. |
 | `parseMustangXml`, `validateWithFacturx`, `probeFacturxValidator`, `resolveFacturxCommand`, `validateWithPdfx`, `resolvePdfxCommand`, `probeValidator` | Fail-closed Mustangproject Factur-X gate, optional PDF/X external gate, and validator availability probes. |
-| `PDF2_VERSION`, `PDF2_HEADER`, `PDF2_NAMESPACE`, `PDF_A4_PART`, `PDF_A4_REV`, `PDF_A4F_CONFORMANCE`, `PDF_UA2_VERSION`, `PDF_UA2_REV`, `AF_RELATIONSHIPS`, `VALIDATOR_NAME`, `FACTURX_FILENAME`, `FACTURX_VERSION`, `FACTURX_NAMESPACE`, `FACTURX_CONFORMANCE_LEVELS`, `PDFX_STANDARDS`, `PRINT_OUTPUT_INTENT` | PDF 2.0, Factur-X, and print identification/namespace/relationship and validator constants. |
+| `PDF2_VERSION`, `PDF2_HEADER`, `PDF2_NAMESPACE`, `PDF_A4_PART`, `PDF_A4_REV`, `PDF_A4F_CONFORMANCE`, `PDF_A4E_CONFORMANCE`, `PDF_UA2_VERSION`, `PDF_UA2_REV`, `AF_RELATIONSHIPS`, `VALIDATOR_NAME`, `FACTURX_FILENAME`, `FACTURX_VERSION`, `FACTURX_NAMESPACE`, `FACTURX_CONFORMANCE_LEVELS`, `PDFX_STANDARDS`, `PRINT_OUTPUT_INTENT` | PDF 2.0, Factur-X, and print identification/namespace/relationship and validator constants. |
 | `buildInspectorReport`, `buildLayoutTrace`, `formatLayoutTrace`, `writeLayoutTrace`, `traceFileName` | Page-layout inspector model from existing measurements; standalone layout trace (schema `colophon-layout-trace`), serialization, and file write. |
 | `buildPageBoxes`, `predictedPdfTag`, `headingLevel`, `linkFindings`, `collectInspectorInPage` | Page/margin/content box geometry, expected PDF tag mapping, finding-to-DOM linking, and the serialized in-page element collector. |
 | `INSPECTOR_SCHEMA`, `INSPECTOR_TRACE_SCHEMA`, `INSPECTOR_VERSION`, `INSPECTOR_MAX_ELEMENTS` | Inspector/trace schema and version constants, and the per-page element cap. |
@@ -281,6 +375,33 @@ server handle. `convert({ inspector: true })` collects the same model into
 it at `GET /inspector` and `GET /trace` behind its per-session token. The
 inspector covers section-layout sheet previews; the tag list is the source
 reading order with predicted PDF tags, not a second structure-tree writer.
+
+## Local UI batch conversion
+
+The local UI (`colophon-ui`, `src/ui/server.js` + `src/ui/batch.js`) exposes a
+batch conversion screen backed by token-gated local routes. The browser sends
+the chosen template and optional CSV/JSON data file contents as JSON; the server
+validates them with `parseCsvRecords()` / `parseJsonRecords()` and
+`substituteTemplate()`, then converts one record per `convertMany()` job on the
+existing `createJobQueue()` worker pool (one warm browser, no new layout engine).
+PDFs and receipts stay in the session temp work dir; snapshots expose URLs and
+counts, never paths.
+
+| Route | Behavior |
+|---|---|
+| `POST /batch` | Body `{ template: { name, html }, data?: { name, text }, profile?, maxPages? }`. Validates everything before any browser work (400 with the real error on malformed data, missing placeholders, bad profile or budget, unsupported extension, or the 500-record cap). Returns `{ ok, batch }` with queued records. Without `data`, the template converts once as-is. |
+| `GET /batch/:id` | Batch snapshot: `status`, `template`, `data`, `options`, `counts` (`total`, `passed`, `failed`, `skipped`, `queued`, `converting`, `pending`, `pdfCount`), `records[]` (`index`, `label`, `status`, `pages`, `bytes`, `error`, `receiptStatus`, `receiptId`, `hasPdf`, `hasReceipt`, `pdfUrl`, `receiptUrl`), and `downloadUrl`. |
+| `GET /batch/:id/records/:n/pdf` | One record's PDF (only after it is produced; failed verification still keeps its artifact for inspection). |
+| `GET /batch/:id/records/:n/receipt` | `{ ok, receipt }` — the full deterministic receipt for that record. |
+| `POST /batch/:id/records/:n/retry` | Re-queues a finished record (409 while still queued/converting). |
+| `GET /batch/:id/download` | Deterministic store-only ZIP (`<template-base>-batch.zip`) of every produced PDF. |
+
+Every route requires the session token and loopback Host check, like the rest of
+the local UI. The batch screen provides template/data drop zones, profile chips,
+an optional page budget, record rows with thumbnails, status pills, page count,
+receipt status and Open PDF / View receipt / Retry actions, distinct
+empty/loading/error states, and a sticky summary bar with pass/fail/skip counts
+and Download all.
 
 ## Paged Media Acid Test
 
@@ -365,7 +486,9 @@ server and is dropped from client options. A `maxPages` job gets the bounded
 shrink/reflow fit plan; `fit.alternateTemplate` is not exposed over HTTP in
 0.10.0. Standards flags (`tagged`, `pdfa`, `pdfa4`, `tagged2`, `print`,
 `einvoice`), contract profiles, attachments, the validator gates, and
-receipts/proofs are not exposed through the HTTP job API in 0.10.0.
+receipts/proofs are not exposed through the HTTP job API in 0.10.0. The same
+applies to `--pdfa4e` / `archive4e` (represented by `pdfa4` +
+`pdfa4Conformance: '4e'` in the library).
 
 A job that converts but fails its own verification is reported as **failed**:
 the contract is a verified PDF, not merely a PDF.

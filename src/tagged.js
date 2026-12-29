@@ -46,6 +46,7 @@ import {
   PDF_A4_PART,
   PDF_A4_REV,
   PDF_A4F_CONFORMANCE,
+  PDF_A4E_CONFORMANCE,
   PDF_UA2_VERSION,
   PDF_UA2_REV,
   applyPdf2Tail,
@@ -163,7 +164,7 @@ export function buildTaggedXmp(opts = {}) {
 }
 
 /**
- * PDF 2.0 XMP packet for PDF/A-4/4f and/or PDF/UA-2 (and their combination).
+ * PDF 2.0 XMP packet for PDF/A-4/4f/4e and/or PDF/UA-2 (and their combination).
  * Keeps the predefined-schema-only rule for archive packets; a combined
  * archive + accessibility packet declares the pdfuaid schema explicitly so a
  * PDF/A-4 validator sees it as an extension schema. The validator gate is the
@@ -171,7 +172,11 @@ export function buildTaggedXmp(opts = {}) {
  */
 function buildPdf2Xmp(opts = {}) {
   const producer = opts.producer ?? PRODUCER;
-  const is4f = opts.pdfa4Conformance === '4f';
+  const conformance = opts.pdfa4Conformance === '4f'
+    ? PDF_A4F_CONFORMANCE
+    : opts.pdfa4Conformance === '4e'
+      ? PDF_A4E_CONFORMANCE
+      : null;
   const ns = [
     'xmlns:dc="http://purl.org/dc/elements/1.1/"',
     'xmlns:pdf="http://ns.adobe.com/pdf/1.3/"',
@@ -239,7 +244,7 @@ function buildPdf2Xmp(opts = {}) {
       `   <pdfaid:part>${PDF_A4_PART}</pdfaid:part>`,
       `   <pdfaid:rev>${PDF_A4_REV}</pdfaid:rev>`
     );
-    if (is4f) lines.push(`   <pdfaid:conformance>${PDF_A4F_CONFORMANCE}</pdfaid:conformance>`);
+    if (conformance) lines.push(`   <pdfaid:conformance>${conformance}</pdfaid:conformance>`);
   }
   if (opts.tagged2) {
     lines.push(

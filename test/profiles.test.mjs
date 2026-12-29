@@ -10,13 +10,14 @@ import assert from 'node:assert/strict';
 import { PROFILES, PROFILE_NAMES, profileDefaults, applyProfile } from '../src/profiles.js';
 import { applyPreset } from '../src/presets.js';
 
-test('profiles: the known set is web, document, accessible, archive, archive4, accessible2, print and einvoice', () => {
+test('profiles: the known set is web, document, accessible, archive, archive4, archive4e, accessible2, print and einvoice', () => {
   assert.deepEqual(PROFILE_NAMES, [
     'web',
     'document',
     'accessible',
     'archive',
     'archive4',
+    'archive4e',
     'accessible2',
     'print',
     'einvoice',
@@ -26,6 +27,7 @@ test('profiles: the known set is web, document, accessible, archive, archive4, a
   assert.deepEqual(PROFILES.accessible, { flow: true, tagged: true });
   assert.deepEqual(PROFILES.archive, { flow: true, pdfa: true });
   assert.deepEqual(PROFILES.archive4, { flow: true, pdfa4: true });
+  assert.deepEqual(PROFILES.archive4e, { flow: true, pdfa4: true, pdfa4Conformance: '4e' });
   assert.deepEqual(PROFILES.accessible2, { flow: true, tagged2: true });
   assert.deepEqual(PROFILES.print, {
     flow: true,
@@ -83,6 +85,11 @@ test('profiles: the PDF 2.0 profiles bundle their validator-gated claims', () =>
   assert.equal(a4.flow, true);
   assert.equal(a4.pdfa4, true);
   assert.equal(a4.tagged, undefined);
+  const a4e = applyProfile('archive4e', {});
+  assert.equal(a4e.flow, true);
+  assert.equal(a4e.pdfa4, true);
+  assert.equal(a4e.pdfa4Conformance, '4e');
+  assert.equal(a4e.tagged, undefined);
   const ua2 = applyProfile('accessible2', {});
   assert.equal(ua2.flow, true);
   assert.equal(ua2.tagged2, true);
@@ -92,6 +99,9 @@ test('profiles: the PDF 2.0 profiles bundle their validator-gated claims', () =>
   assert.equal(combined.pdfa4, true);
   assert.equal(combined.tagged2, true);
   assert.equal(combined.profile, 'archive4');
+  // Explicit options win over the archive4e profile default.
+  const overridden = applyProfile('archive4e', { pdfa4Conformance: '4f' });
+  assert.equal(overridden.pdfa4Conformance, '4f');
 });
 
 test('profiles: print and einvoice bundle their standards contracts', () => {

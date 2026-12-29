@@ -20,6 +20,7 @@ import { env } from '../src/brand.js';
 import { normalizePdf2Options } from '../src/pdf2.js';
 import { normalizePrintOptions } from '../src/print.js';
 import { normalizeEinvoiceOptions } from '../src/einvoice.js';
+import { loadInvoiceData, buildCrossIndustryInvoiceXml } from '../src/invoice.js';
 
 const USAGE = `Usage: colophon <input...> [options]
        colophon bundle <input> [options]
@@ -32,6 +33,7 @@ const USAGE = `Usage: colophon <input...> [options]
        colophon bytes <input...> [--json]
        colophon test <input...> [--update] [--golden <dir>] [--json]
        colophon batch <template> --data <file> [options]
+       colophon invoice <data.json|data.html> [options]
 
 Inputs are file paths, http(s) URLs, quoted glob patterns ("docs/*.html",
 "docs/**/*.html"), or "-" to read the document from stdin. Several inputs
@@ -81,14 +83,21 @@ Options:
                        attachments are supplied). Validator-gated fail-closed:
                        veraPDF flavour 4/4f must pass or verification fails
   --pdfa4f            With --flow: claim PDF/A-4f explicitly (embedded files)
+  --pdfa4e            With --flow: claim PDF/A-4e engineering conformance
+                       (pdfaid:conformance E, engineering-file Associated Files
+                       with AFRelationship). Validator-gated fail-closed:
+                       veraPDF flavour 4e must pass or verification fails
   --tagged2           With --flow: PDF 2.0 tagged path + PDF/UA-2 claim
                        (Document root namespace, FENote, Associated Files,
                        structure destinations, MathML where present).
                        Validator-gated fail-closed: veraPDF flavour ua2 must pass
-  --attach <file>     With --pdfa4 or --tagged2: embed a file as an Associated
-                       File (repeatable; PDF/A-4 becomes 4f)
-  --validator <path>  veraPDF-compatible validator CLI for --pdfa4/--tagged2
-                       and einvoice (default: COLOPHON_VERAPDF or verapdf on PATH)
+  --attach <file>     With --pdfa4/--pdfa4f/--pdfa4e or --tagged2: embed a file
+                       as an Associated File (repeatable; PDF/A-4 becomes 4f
+                       unless 4e is claimed, where CLI engineering files use
+                       /AFRelationship /Source)
+  --validator <path>  veraPDF-compatible validator CLI for
+                       --pdfa4/--pdfa4f/--pdfa4e/--tagged2 and einvoice
+                       (default: COLOPHON_VERAPDF or verapdf on PATH)
   --print             With --flow: PDF/X print output (same as --profile print):
                        GTS_PDFX output intent, bleed/trim/crop marks, preflight
   --pdfx <X-4|X-6>    With --flow print output: PDF/X standard (default X-4;
@@ -99,22 +108,35 @@ Options:
   --no-crop-marks     Omit crop marks (bleed/trim boxes and output intent remain)
   --icc-profile <f>   With --flow print output: custom ICC output profile file
                        (default: the vendored sRGB profile)
+  --impose <spec>     With --flow print output: impose trim-size pages on press
+                       sheets. COLSxROWS grid (e.g. 2x2, sides 1..4, row-major
+                       from top-left) or "booklet" for saddle-stitch spreads
+                       (page count must be a multiple of 4)
+  --gutter <inches>   With --impose: gutter between placed trim pages in inches
+                       (default 0.125; 0 to 2)
   --spot-color <spec> Map an exact RGB color to a PDF Separation spot color:
                        Name:c,m,y,k:#rrggbb (repeatable; CMYK channels 0..1
                        or 0..100; exact RGB operators in page content are
                        rewritten to the spot color)
   --einvoice          With --flow: Factur-X/ZUGFeRD e-invoice on the PDF/A-3b
                        archival path (same as --profile einvoice); requires
-                       --einvoice-xml. Validator-gated fail-closed: veraPDF
+                       --einvoice-xml or --invoice-data. Validator-gated
+                       fail-closed: veraPDF
                        flavour 3b and Mustangproject Factur-X validation must
                        both pass
   --einvoice-xml <f>  With --flow: CII CrossIndustryInvoice XML file embedded
                        as factur-x.xml (AFRelationship Alternative). The
                        conformance level is inferred from its guideline URN
+  --invoice-data <f>  With --flow einvoice output: structured invoice data
+                       (.json or .html with data attributes/table) used to
+                       author the embedded CII CrossIndustryInvoice XML at the
+                       MINIMUM or EN 16931 level; cannot combine with
+                       --einvoice-xml
   --einvoice-conformance <level>
                        Override the inferred Factur-X conformance level:
                        MINIMUM | BASIC WL | BASIC | EN 16931 | EXTENDED |
-                       XRECHNUNG
+                       XRECHNUNG (generated invoice data supports MINIMUM and
+                       EN 16931)
   --facturx-validator <path>
                        Factur-X validator CLI for einvoice (default:
                        COLOPHON_MUSTANG or mustang on PATH; .jar runs with
@@ -127,11 +149,12 @@ Options:
   --preset <name>     deck | report | book | invoice | contract: a documented
                        bundle of defaults; explicit flags always win
   --profile <name>    web (default) | document | accessible | archive |
-                       archive4 | accessible2 | print | einvoice: a contract
-                       about the PDF.
+                       archive4 | archive4e | accessible2 | print | einvoice:
+                       a contract about the PDF.
                        document = flow + page numbers; accessible = flow +
                        tagged (PDF/UA-1); archive = flow + PDF/A-2b;
-                       archive4 = flow + PDF/A-4 (validator-gated);
+                       archive4 = flow + PDF/A-4/4f (validator-gated);
+                       archive4e = flow + PDF/A-4e engineering (validator-gated);
                        accessible2 = flow + PDF/UA-2 (validator-gated);
                        print = flow + PDF/X-4 print output (preflight, bleed,
                        marks, output intent); einvoice = flow + Factur-X
@@ -307,6 +330,18 @@ colophon batch (variable-data batch - one template + CSV/JSON -> one PDF per rec
                        on stdout
   --quiet              Suppress per-record progress lines
 
+colophon invoice (author Factur-X CII XML from structured invoice data):
+  Reads a JSON or HTML invoice data file and writes a CII
+  CrossIndustryInvoice XML document at the MINIMUM or EN 16931 profile level.
+  JSON carries invoice/seller/buyer/lines plus optional totals/taxes assertions
+  and conformance; HTML uses data-invoice attributes and a table carrying
+  data-invoice-lines. Required seller, buyer, line, tax and total fields are
+  validated with clear errors before any XML is written.
+  --einvoice-conformance <level>
+                       MINIMUM | EN 16931 (overrides the data's conformance)
+  -o, --out <file.xml> Write the XML to a file instead of stdout
+  --quiet              Suppress the written-file message on stderr
+
 colophon acid (Paged Media Acid Test - public versioned corpus + scorecards):
   Runs the public, versioned Acid Test corpus through one warm browser, grouped
   by layout engine (section, flow) and profile (web, document, accessible,
@@ -374,8 +409,11 @@ const SPEC = {
     '--pdfx',
     '--bleed',
     '--icc-profile',
+    '--impose',
+    '--gutter',
     '--spot-color',
     '--einvoice-xml',
+    '--invoice-data',
     '--einvoice-conformance',
     '--facturx-validator',
     '--pdfx-validator',
@@ -414,6 +452,7 @@ const SPEC = {
     '--pdfa',
     '--pdfa4',
     '--pdfa4f',
+    '--pdfa4e',
     '--tagged2',
     '--print',
     '--crop-marks',
@@ -533,13 +572,15 @@ function convertOptions() {
     // Flow-only.
     tagged: args.has('--tagged'),
     pdfa: args.has('--pdfa'),
-    pdfa4: args.has('--pdfa4') || args.has('--pdfa4f'),
-    pdfa4Conformance: args.has('--pdfa4f') ? '4f' : undefined,
+    pdfa4: args.has('--pdfa4') || args.has('--pdfa4f') || args.has('--pdfa4e'),
+    pdfa4Conformance: args.has('--pdfa4e') ? '4e' : args.has('--pdfa4f') ? '4f' : undefined,
     tagged2: args.has('--tagged2'),
     print: args.has('--print'),
     pdfx: args.value('--pdfx'),
     bleed: args.has('--bleed') ? args.value('--bleed') : undefined,
     cropMarks: args.has('--crop-marks') ? true : args.has('--no-crop-marks') ? false : undefined,
+    impose: args.value('--impose'),
+    gutter: args.value('--gutter'),
     spotColors: args.list('--spot-color').length ? args.list('--spot-color') : undefined,
     einvoice: args.has('--einvoice'),
     einvoiceXml: undefined,
@@ -578,7 +619,10 @@ function convertOptions() {
     if (defaults.pageNumbers && !args.has('--page-numbers')) opts.pageNumbers = true;
     if (defaults.tagged && !args.has('--tagged')) opts.tagged = true;
     if (defaults.pdfa && !args.has('--pdfa')) opts.pdfa = true;
-    if (defaults.pdfa4 && !args.has('--pdfa4') && !args.has('--pdfa4f')) opts.pdfa4 = true;
+    if (defaults.pdfa4 && !args.has('--pdfa4') && !args.has('--pdfa4f') && !args.has('--pdfa4e')) opts.pdfa4 = true;
+    if (defaults.pdfa4Conformance && !args.has('--pdfa4f') && !args.has('--pdfa4e')) {
+      opts.pdfa4Conformance = defaults.pdfa4Conformance;
+    }
     if (defaults.tagged2 && !args.has('--tagged2')) opts.tagged2 = true;
     if (defaults.print && !args.has('--print')) opts.print = true;
     if (defaults.pdfx && !args.has('--pdfx')) opts.pdfx = defaults.pdfx;
@@ -598,6 +642,9 @@ function convertOptions() {
   if (args.has('--crop-marks') && args.has('--no-crop-marks')) {
     usageError('--crop-marks and --no-crop-marks contradict each other');
   }
+  if (args.has('--pdfa4e') && args.has('--pdfa4f')) {
+    usageError('--pdfa4e and --pdfa4f cannot combine: pick one PDF/A-4 conformance (4e or 4f)');
+  }
   if (args.has('--icc-profile')) {
     const p = args.value('--icc-profile');
     if (!String(p || '').trim()) usageError('--icc-profile expects a file path');
@@ -615,13 +662,32 @@ function convertOptions() {
     opts.einvoiceXml = fs.readFileSync(p, 'utf8');
     opts.einvoice = true;
   }
+  if (args.has('--invoice-data')) {
+    if (args.has('--einvoice-xml')) {
+      usageError('--invoice-data and --einvoice-xml cannot combine: provide structured invoice data or XML, not both');
+    }
+    const p = args.value('--invoice-data');
+    if (!String(p || '').trim()) usageError('--invoice-data expects a JSON or HTML file path');
+    if (!fs.existsSync(p) || !fs.statSync(p).isFile()) usageError(`--invoice-data not found: ${p}`);
+    try {
+      const data = loadInvoiceData(p, {
+        conformance: args.value('--einvoice-conformance') ?? undefined,
+      });
+      opts.einvoiceXml = buildCrossIndustryInvoiceXml(data);
+      opts.einvoice = true;
+    } catch (e) {
+      usageError(e && e.message ? e.message : String(e));
+    }
+  }
   if (
     args.has('--pdfx') ||
     args.has('--bleed') ||
     args.has('--icc-profile') ||
     args.has('--spot-color') ||
     args.has('--crop-marks') ||
-    args.has('--no-crop-marks')
+    args.has('--no-crop-marks') ||
+    args.has('--impose') ||
+    args.has('--gutter')
   ) {
     opts.print = true;
   }
@@ -679,7 +745,7 @@ function convertOptions() {
   }
   if ((opts.print || args.has('--pdfx') || args.has('--bleed') || args.has('--icc-profile') || args.has('--spot-color')) && !opts.flow) {
     usageError(
-      '--print / PDF/X flags apply to --flow only: the print tail and page boxes land on the finished single print (pass --flow, or --layout flow)'
+      '--print / PDF/X / --impose flags apply to --flow only: the print tail and page boxes land on the finished single print (pass --flow, or --layout flow)'
     );
   }
   if ((opts.einvoice || args.has('--einvoice-xml')) && !opts.flow) {
@@ -697,9 +763,11 @@ function convertOptions() {
       '--pdfa and --tagged cannot combine: one XMP packet cannot carry the attested PDF/A identification and the PDF/UA-1 identifier at the validator build this pipeline is measured against (see SPEC §6); pick one claim'
     );
   }
+  const pdfa4Flag =
+    opts.pdfa4Conformance === '4e' ? '--pdfa4e' : opts.pdfa4Conformance === '4f' ? '--pdfa4f' : '--pdfa4';
   if (opts.pdfa4 && !opts.flow) {
     usageError(
-      '--pdfa4 applies to --flow only: the PDF 2.0 structure and standards tail land on the finished single print (pass --flow, or --layout flow)'
+      `${pdfa4Flag} applies to --flow only: the PDF 2.0 structure and standards tail land on the finished single print (pass --flow, or --layout flow)`
     );
   }
   if (opts.tagged2 && !opts.flow) {
@@ -708,20 +776,28 @@ function convertOptions() {
     );
   }
   if (opts.pdfa && opts.pdfa4) {
-    usageError('--pdfa and --pdfa4 cannot combine: pick one archival claim (PDF/A-2b or PDF/A-4)');
+    usageError(
+      opts.pdfa4Conformance === '4e'
+        ? '--pdfa and --pdfa4e cannot combine: pick one archival claim (PDF/A-2b or PDF/A-4e)'
+        : '--pdfa and --pdfa4 cannot combine: pick one archival claim (PDF/A-2b or PDF/A-4)'
+    );
   }
   if (opts.tagged && opts.tagged2) {
     usageError('--tagged and --tagged2 cannot combine: pick one accessibility claim (PDF/UA-1 or PDF/UA-2)');
   }
   if (opts.pdfa4 && opts.tagged) {
-    usageError('--pdfa4 cannot combine with --tagged (PDF/UA-1): use --tagged2 for the PDF 2.0 accessibility claim');
+    usageError(
+      opts.pdfa4Conformance === '4e'
+        ? '--pdfa4e cannot combine with --tagged (PDF/UA-1): use --tagged2 for the PDF 2.0 accessibility claim'
+        : '--pdfa4 cannot combine with --tagged (PDF/UA-1): use --tagged2 for the PDF 2.0 accessibility claim'
+    );
   }
   if (opts.pdfa && opts.tagged2) {
-    usageError('--pdfa (PDF/A-2b) cannot combine with --tagged2 (PDF/UA-2): use --pdfa4 with --tagged2');
+    usageError('--pdfa (PDF/A-2b) cannot combine with --tagged2 (PDF/UA-2): use --pdfa4/--pdfa4e with --tagged2');
   }
   const attachPaths = args.list('--attach');
   if (attachPaths.length && !opts.pdfa4 && !opts.tagged2) {
-    usageError('--attach requires --pdfa4 or --tagged2 (or profile archive4 / accessible2)');
+    usageError('--attach requires --pdfa4 or --tagged2 (or profile archive4 / archive4e / accessible2)');
   }
   if (attachPaths.length) {
     const MIME_BY_EXT = {
@@ -733,7 +809,15 @@ function convertOptions() {
       '.html': 'text/html',
       '.htm': 'text/html',
       '.mml': 'application/mathml+xml',
+      '.u3d': 'model/u3d',
+      '.prc': 'application/vnd.prc',
+      '.step': 'model/step',
+      '.stp': 'model/step',
+      '.ifc': 'application/x-step',
+      '.glb': 'model/gltf-binary',
+      '.gltf': 'model/gltf+json',
     };
+    const engineeringRelationship = opts.pdfa4Conformance === '4e' ? 'Source' : 'Unspecified';
     opts.attachments = attachPaths.map((p) => {
       if (!fs.existsSync(p) || !fs.statSync(p).isFile()) usageError(`--attach not found: ${p}`);
       const ext = path.extname(p).toLowerCase();
@@ -742,7 +826,7 @@ function convertOptions() {
         data: fs.readFileSync(p).toString('base64'),
         encoding: 'base64',
         mimeType: MIME_BY_EXT[ext] || 'application/octet-stream',
-        afRelationship: 'Unspecified',
+        afRelationship: engineeringRelationship,
       };
     });
   }
@@ -1606,6 +1690,45 @@ if (positionals[0] === 'batch') {
     if (receiptDir) console.error(`colophon batch: receipts in ${receiptDir}`);
   }
   process.exit(summary.ok ? 0 : 1);
+}
+
+// ------------------------------------------------------------- invoice XML
+if (positionals[0] === 'invoice') {
+  const rest = positionals.slice(1);
+  if (rest.length === 0) usageError('colophon invoice needs one invoice data file (.json, .html or .htm)');
+  if (rest.length > 1) usageError(`colophon invoice takes one data file, got ${rest.length}`);
+  const dataPath = rest[0];
+  if (isUrlInput(dataPath)) {
+    usageError(`colophon invoice takes a local invoice data file, not a URL: ${dataPath}`);
+  }
+  if (!fs.existsSync(dataPath)) usageError(`invoice data file not found: ${dataPath}`);
+  if (!fs.statSync(dataPath).isFile()) usageError(`invoice data path is not a file: ${dataPath}`);
+  const outArg = args.value('--out') ?? args.value('-o');
+  let outPath = null;
+  if (outArg !== undefined && outArg !== '-') {
+    if (!String(outArg || '').trim()) usageError('colophon invoice -o expects a file path');
+    outPath = path.resolve(outArg);
+    if (fs.existsSync(outPath) && fs.statSync(outPath).isDirectory()) {
+      usageError(`colophon invoice -o expects a file path, got directory: ${outArg}`);
+    }
+  }
+  let xml;
+  try {
+    const data = loadInvoiceData(dataPath, {
+      conformance: args.value('--einvoice-conformance') ?? undefined,
+    });
+    xml = buildCrossIndustryInvoiceXml(data);
+  } catch (e) {
+    fail(e && e.message ? e.message : String(e));
+  }
+  if (outPath) {
+    fs.mkdirSync(path.dirname(outPath), { recursive: true });
+    fs.writeFileSync(outPath, xml);
+    if (!args.has('--quiet')) console.error(`colophon invoice: wrote ${outPath}`);
+  } else {
+    await writeStdout(xml);
+  }
+  process.exit(0);
 }
 
 // ------------------------------------------------------------- convert

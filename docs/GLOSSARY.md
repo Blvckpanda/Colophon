@@ -92,8 +92,8 @@ attest, with a declared target profile.
 `colophon <version>`.
 
 **Profile** — a contract bundle (`web`, `document`, `accessible`, `archive`,
-`archive4`, `accessible2`) that selects layout/standards flags. Composes with
-presets.
+`archive4`, `archive4e`, `accessible2`, `print`, `einvoice`) that selects
+layout/standards flags. Composes with presets.
 
 **Proof sheet** — a separate one-page PDF generated from a render receipt. It
 never alters the master.
@@ -116,9 +116,10 @@ loopback, link-local, and metadata address ranges by default.
 reduce scale only as much as needed until a section fits on one sheet.
 
 **Standards tail** — the flow-only passes that add tagged metadata, PDF/A-2b
-identification, or the PDF 2.0 pack (PDF/A-4/4f, PDF/UA-2) to a finished print.
-The PDF 2.0 tail also writes the PDF 2.0 header, structure namespace, notes,
-Associated Files, and structure destinations, and invokes the validator gate.
+identification, or the PDF 2.0 pack (PDF/A-4/4f/4e, PDF/UA-2) to a finished
+print. The PDF 2.0 tail also writes the PDF 2.0 header, structure namespace,
+notes, Associated Files, and structure destinations, and invokes the validator
+gate.
 
 **Structure destination / SD** — a `/SD` entry pointing a link, outline item, or
 OpenAction at a target structure element; required for accessible internal
@@ -147,9 +148,11 @@ legacy command alias and in `TYMPAN_*` environment fallbacks.
 Standards tails write deterministic XMP with fixed dates and producer.
 
 **PDF/A** — ISO archival PDF family. Shipped shapes: PDF/A-2b (flow-only,
-measured), PDF/A-4/4f (flow-only, PDF 2.0, validator-gated fail-closed), and
-PDF/A-3b as the archival path of the Factur-X `einvoice` profile. PDF/A-4e is
-planned.
+measured), PDF/A-4/4f/4e (flow-only, PDF 2.0, validator-gated fail-closed),
+and PDF/A-3b as the archival path of the Factur-X `einvoice` profile. PDF/A-4e
+adds engineering content (3D U3D/PRC streams, permitted 3D/RichMedia/Projection
+annotations) and requires pdfaid:conformance `E` with engineering-file
+Associated Files carrying `AFRelationship`.
 
 **PDF/UA** — ISO accessible PDF standard. Shipped shapes: tagged output with the
 PDF/UA-1 identifier and measured residue, and PDF/UA-2 (flow-only, PDF 2.0,

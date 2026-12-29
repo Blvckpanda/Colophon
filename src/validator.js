@@ -1,9 +1,9 @@
 /**
  * validator.js — fail-closed external standards validation (veraPDF CLI).
  *
- * `archive4` (PDF/A-4 / 4f) and `accessible2` (PDF/UA-2) — including their
- * combined claims — are validated against a real veraPDF installation after
- * the artifact's finishing passes. The gate is fail-closed:
+ * `archive4` (PDF/A-4 / 4f / 4e) and `accessible2` (PDF/UA-2) — including
+ * their combined claims — are validated against a real veraPDF installation
+ * after the artifact's finishing passes. The gate is fail-closed:
  *
  *   - the command comes from `options.validatorPath`, then `COLOPHON_VERAPDF`
  *     (legacy `TYMPAN_VERAPDF`), then `verapdf` on PATH;
@@ -53,8 +53,15 @@ export function claimsForPdf2(pdf2) {
   if (!pdf2) return [];
   const claims = [];
   if (pdf2.pdfa4) {
-    const is4f = pdf2.pdfa4Conformance === '4f';
-    claims.push({ claim: is4f ? 'PDF/A-4f' : 'PDF/A-4', flavour: is4f ? '4f' : '4' });
+    const conformance = pdf2.pdfa4Conformance === '4f'
+      ? '4f'
+      : pdf2.pdfa4Conformance === '4e'
+        ? '4e'
+        : '4';
+    claims.push({
+      claim: conformance === '4f' ? 'PDF/A-4f' : conformance === '4e' ? 'PDF/A-4e' : 'PDF/A-4',
+      flavour: conformance,
+    });
   }
   if (pdf2.tagged2) claims.push({ claim: 'PDF/UA-2', flavour: 'ua2' });
   return claims;

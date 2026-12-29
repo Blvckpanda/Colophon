@@ -1,5 +1,5 @@
 /**
- * pdf2.test.mjs — the PDF 2.0 standards pack (PDF/A-4/4f, PDF/UA-2).
+ * pdf2.test.mjs — the PDF 2.0 standards pack (PDF/A-4/4f/4e, PDF/UA-2).
  *
  * Pure tests pin the XMP identifiers, option/attachment validation, header
  * rewrite, XML report parsing, and the fail-closed validator runner. Synthetic
@@ -14,6 +14,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { PDFArray, PDFDict, PDFDocument, PDFName, PDFRef, PDFString } from 'pdf-lib';
 import { buildTaggedXmp, applyStandardsTail, inspectTagged } from '../src/tagged.js';
@@ -21,6 +22,7 @@ import {
   PDF2_NAMESPACE,
   PDF_A4_PART,
   PDF_A4_REV,
+  PDF_A4E_CONFORMANCE,
   PDF_UA2_VERSION,
   PDF_UA2_REV,
   normalizeAttachments,
@@ -30,6 +32,7 @@ import {
   readPdfVersion,
   checkPdf2Structure,
   applyPdf2Destinations,
+  inspectEngineeringContent,
 } from '../src/pdf2.js';
 import {
   parseVersionOutput,
@@ -39,15 +42,18 @@ import {
 } from '../src/validator.js';
 import { convert } from '../src/pipeline.js';
 import { findChromium } from '../src/browser.js';
-import { buildReceipt } from '../src/receipt.js';
+import { buildReceipt, buildProofSheetPdf } from '../src/receipt.js';
 import { buildJsonReport } from '../src/report.js';
+import { extractPages } from '../src/verify.js';
 
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const CLI = path.join(ROOT, 'bin', 'colophon.js');
 const FIXTURES = fileURLToPath(new URL('./fixtures/', import.meta.url));
 const skip = findChromium() ? false : 'Chromium not available';
 
 /* -------------------------------------------------------------- pure XMP */
 
-test('PDF 2.0 XMP: PDF/A-4 vs 4f vs PDF/UA-2 vs combined claims', () => {
+test('PDF 2.0 XMP: PDF/A-4 vs 4f vs 4e vs PDF/UA-2 vs combined claims', () => {
   const a4 = buildTaggedXmp({ pdfa4: true, pdfa4Conformance: '4' });
   assert.ok(a4.includes(`<pdfaid:part>${PDF_A4_PART}</pdfaid:part>`));
   assert.ok(a4.includes(`<pdfaid:rev>${PDF_A4_REV}</pdfaid:rev>`));
@@ -57,6 +63,12 @@ test('PDF 2.0 XMP: PDF/A-4 vs 4f vs PDF/UA-2 vs combined claims', () => {
 
   const a4f = buildTaggedXmp({ pdfa4: true, pdfa4Conformance: '4f' });
   assert.ok(a4f.includes('<pdfaid:conformance>F</pdfaid:conformance>'));
+
+  const a4e = buildTaggedXmp({ pdfa4: true, pdfa4Conformance: '4e' });
+  assert.ok(a4e.includes(`<pdfaid:part>${PDF_A4_PART}</pdfaid:part>`));
+  assert.ok(a4e.includes(`<pdfaid:rev>${PDF_A4_REV}</pdfaid:rev>`));
+  assert.ok(a4e.includes(`<pdfaid:conformance>${PDF_A4E_CONFORMANCE}</pdfaid:conformance>`));
+  assert.ok(!a4e.includes('pdfuaid'), '4e-only packet has no UA claim');
 
   const ua2 = buildTaggedXmp({ tagged2: true });
   assert.ok(ua2.includes(`<pdfuaid:part>${PDF_UA2_VERSION}</pdfuaid:part>`));
@@ -69,11 +81,15 @@ test('PDF 2.0 XMP: PDF/A-4 vs 4f vs PDF/UA-2 vs combined claims', () => {
   assert.ok(combined.includes('<pdfuaid:rev>2024</pdfuaid:rev>'));
   assert.ok(combined.includes('pdfaExtension:schemas'), 'combined packet declares the pdfuaid extension schema');
   assert.ok(combined.includes('http://www.aiim.org/pdfua/ns/id/'));
+
+  const combined4e = buildTaggedXmp({ pdfa4: true, pdfa4Conformance: '4e', tagged2: true });
+  assert.ok(combined4e.includes('<pdfaid:conformance>E</pdfaid:conformance>'));
+  assert.ok(combined4e.includes('pdfaExtension:schemas'));
 });
 
 /* ----------------------------------------------------- options/attachments */
 
-test('normalizePdf2Options: claims, conflicts, 4f selection, attachment rules', () => {
+test('normalizePdf2Options: claims, conflicts, 4f/4e selection, attachment rules', () => {
   assert.deepEqual(normalizePdf2Options({}), {
     pdfa4: false,
     pdfa4Conformance: null,
@@ -90,12 +106,32 @@ test('normalizePdf2Options: claims, conflicts, 4f selection, attachment rules', 
   assert.equal(withFile.attachments[0].mimeType, 'application/octet-stream');
   assert.equal(withFile.attachments[0].afRelationship, 'Unspecified');
 
+  const engineering = normalizePdf2Options({
+    pdfa4: true,
+    pdfa4Conformance: '4e',
+    attachments: [{ name: 'model.step', data: 'ISO-10303-21;', mimeType: 'model/step', afRelationship: 'Source' }],
+  });
+  assert.equal(engineering.pdfa4, true);
+  assert.equal(engineering.pdfa4Conformance, '4e');
+  assert.equal(engineering.attachments.length, 1);
+  assert.equal(engineering.attachments[0].afRelationship, 'Source');
+  assert.equal(normalizePdf2Options({ pdfa4: true, pdfa4Conformance: '4e' }).attachments.length, 0);
+
   assert.throws(() => normalizePdf2Options({ pdfa: true, pdfa4: true }), /pdfa and pdfa4 cannot combine/);
+  assert.throws(
+    () => normalizePdf2Options({ pdfa: true, pdfa4: true, pdfa4Conformance: '4e' }),
+    /pdfa and pdfa4 cannot combine/
+  );
   assert.throws(() => normalizePdf2Options({ tagged: true, tagged2: true }), /tagged and tagged2 cannot combine/);
   assert.throws(() => normalizePdf2Options({ tagged: true, pdfa4: true }), /pdfa4 cannot combine with tagged/);
+  assert.throws(
+    () => normalizePdf2Options({ tagged: true, pdfa4: true, pdfa4Conformance: '4e' }),
+    /pdfa4 cannot combine with tagged/
+  );
   assert.throws(() => normalizePdf2Options({ pdfa: true, tagged2: true }), /pdfa .* cannot combine with tagged2/);
   assert.throws(() => normalizePdf2Options({ pdfa4Conformance: '4f' }), /requires pdfa4/);
-  assert.throws(() => normalizePdf2Options({ pdfa4: true, pdfa4Conformance: '4e' }), /'4' or '4f'/);
+  assert.throws(() => normalizePdf2Options({ pdfa4Conformance: '4e' }), /requires pdfa4/);
+  assert.throws(() => normalizePdf2Options({ pdfa4: true, pdfa4Conformance: '4x' }), /'4', '4e' or '4f'/);
   assert.throws(() => normalizePdf2Options({ attachments: [{ name: 'a.txt', data: 'x' }] }), /require pdfa4 or tagged2/);
   assert.throws(
     () => normalizePdf2Options({ pdfa4: true, pdfa4Conformance: '4', attachments: [{ name: 'a.txt', data: 'x' }] }),
@@ -105,6 +141,9 @@ test('normalizePdf2Options: claims, conflicts, 4f selection, attachment rules', 
   const combined = normalizePdf2Options({ pdfa4: true, tagged2: true });
   assert.equal(combined.pdfa4, true);
   assert.equal(combined.tagged2, true);
+  const combined4e = normalizePdf2Options({ pdfa4: true, pdfa4Conformance: '4e', tagged2: true });
+  assert.equal(combined4e.pdfa4Conformance, '4e');
+  assert.equal(combined4e.tagged2, true);
 });
 
 test('normalizeAttachments: rejects malformed or unsafe attachment entries', () => {
@@ -270,6 +309,31 @@ test('validateWithVeraPdf: pass, fail with exact findings, missing command, vers
     assert.deepEqual(bad.findings[0].contexts, ['root/document[0]']);
     assert.match(bad.error, /PDF\/UA-2/);
 
+    assert.deepEqual(claimsForPdf2({ pdfa4: true, pdfa4Conformance: '4e' }), [
+      { claim: 'PDF/A-4e', flavour: '4e' },
+    ]);
+    assert.deepEqual(
+      claimsForPdf2({ pdfa4: true, pdfa4Conformance: '4e', tagged2: true }).map((c) => c.flavour),
+      ['4e', 'ua2']
+    );
+    const engineeringPass = validateWithVeraPdf(
+      file,
+      claimsForPdf2({ pdfa4: true, pdfa4Conformance: '4e' }),
+      { validatorPath: pass }
+    );
+    assert.equal(engineeringPass.ok, true);
+    assert.deepEqual(engineeringPass.claims.map((c) => [c.claim, c.flavour]), [['PDF/A-4e', '4e']]);
+    const failing4e = writeFakeValidator(dir, 'fail4e.mjs', { failFlavours: ['4e'] });
+    const bad4e = validateWithVeraPdf(
+      file,
+      claimsForPdf2({ pdfa4: true, pdfa4Conformance: '4e' }),
+      { validatorPath: failing4e }
+    );
+    assert.equal(bad4e.ok, false);
+    assert.equal(bad4e.claims[0].claim, 'PDF/A-4e');
+    assert.equal(bad4e.claims[0].flavour, '4e');
+    assert.match(bad4e.error, /PDF\/A-4e/);
+
     const missing = validateWithVeraPdf(file, [{ claim: 'PDF/A-4', flavour: '4' }], {
       validatorPath: path.join(dir, 'no-such-verapdf'),
     });
@@ -398,6 +462,93 @@ test('pdfa4/4f tail: embedded-file rules and preflight', async () => {
   assert.match(text, /\/ModDate\s*\(D:20000101000000Z\)/);
 });
 
+test('pdfa4e tail: conformance E, engineering Associated File relationship and preflight', async () => {
+  const doc = await PDFDocument.create();
+  doc.setTitle('Will be stripped for PDF/A-4e');
+  doc.addPage([595.28, 841.89]);
+  const tail = applyStandardsTail(doc, {
+    pdfa4: true,
+    pdfa4Conformance: '4e',
+    title: 'Synthetic 4e',
+    attachments: normalizeAttachments([
+      {
+        name: 'model.u3d',
+        data: 'model-bytes',
+        mimeType: 'model/u3d',
+        description: 'engineering model',
+        afRelationship: 'Source',
+      },
+    ]),
+  });
+  assert.equal(tail.pdf2.attachments, 1);
+  assert.equal(doc.context.trailerInfo.Info, undefined, 'PDF/A-4e omits trailer /Info without /PieceInfo');
+  const preflight = checkPdf2Structure(doc, { pdfa4: true, pdfa4Conformance: '4e' }, {
+    tail: tail.pdf2,
+    destinations: null,
+  });
+  assert.equal(preflight.ok, true, JSON.stringify(preflight.findings));
+  assert.equal(preflight.structure.embeddedFiles.count, 1);
+  assert.equal(preflight.structure.embeddedFiles.files[0].afRelationship, 'Source');
+  assert.ok(preflight.structure.embeddedFiles.files[0].valid);
+  assert.deepEqual(preflight.structure.engineering, { streams: [], annotations: [], issues: [] });
+
+  const saved = setPdf2Header(await doc.save({ useObjectStreams: false, updateMetadata: false }));
+  const facts = inspectTagged(saved);
+  assert.equal(facts.pdf2Header, true);
+  assert.equal(facts.pdfaid, '4');
+  assert.equal(facts.pdfaRev, '2020');
+  assert.equal(facts.pdfaConformance, 'E');
+  assert.equal(facts.outputIntent, true);
+  assert.equal(facts.embeddedFileCount, 1);
+  assert.ok(facts.afRelationshipCount >= 1);
+  const text = Buffer.from(saved).toString('latin1');
+  assert.match(text, /\/AFRelationship\s*\/Source/);
+  assert.match(text, /\/Subtype\s*\/model#2Fu3d/);
+});
+
+test('pdfa4e preflight: wrong conformance, invalid AFRelationship and illegal engineering content fail', async () => {
+  const wrong = await PDFDocument.create();
+  wrong.addPage([200, 200]);
+  applyStandardsTail(wrong, { pdfa4: true, pdfa4Conformance: '4f', title: 'Wrong conformance' });
+  const wrongPreflight = checkPdf2Structure(wrong, { pdfa4: true, pdfa4Conformance: '4e' }, {});
+  assert.ok(
+    wrongPreflight.findings.some((f) => f.code === 'xmp-pdfa4e-conformance'),
+    JSON.stringify(wrongPreflight.findings)
+  );
+
+  const doc = await PDFDocument.create();
+  const page = doc.addPage([200, 200]);
+  const ctx = doc.context;
+  const tail = applyStandardsTail(doc, {
+    pdfa4: true,
+    pdfa4Conformance: '4e',
+    title: 'Engineering checks',
+    attachments: normalizeAttachments([
+      { name: 'model.step', data: 'ISO-10303-21;', mimeType: 'model/step', afRelationship: 'Source' },
+    ]),
+  });
+  for (const [, obj] of ctx.enumerateIndirectObjects()) {
+    const dict = obj instanceof PDFDict ? obj : obj && obj.dict instanceof PDFDict ? obj.dict : null;
+    if (dict && String(dict.get(PDFName.of('Type'))) === '/Filespec') {
+      dict.set(PDFName.of('AFRelationship'), PDFName.of('Bogus'));
+    }
+  }
+  ctx.register(ctx.obj({ Type: '3D', Subtype: 'Bogus' }));
+  page.node.set(PDFName.of('Annots'), ctx.obj([
+    ctx.register(ctx.obj({ Type: 'Annot', Subtype: 'Sound', Rect: [0, 0, 10, 10] })),
+    ctx.register(ctx.obj({ Type: 'Annot', Subtype: 'Projection', Rect: [0, 0, 10, 10] })),
+  ]));
+  const preflight = checkPdf2Structure(doc, { pdfa4: true, pdfa4Conformance: '4e' }, { tail: tail.pdf2 });
+  const rules = preflight.findings.map((f) => `${f.code}: ${f.description}`).join('\n');
+  assert.equal(preflight.ok, false);
+  assert.match(rules, /invalid AFRelationship \(got Bogus\)/);
+  assert.match(rules, /3D stream Subtype must be U3D or PRC/);
+  assert.match(rules, /annotation subtype Sound is not permitted in PDF\/A-4e/);
+  assert.doesNotMatch(rules, /Projection is not permitted/);
+  assert.ok(preflight.structure.engineering.annotations.includes('Projection'));
+  assert.deepEqual(inspectEngineeringContent(doc).streams, ['Bogus']);
+});
+
 test('inspectFonts: detects unembedded fonts inside Form XObjects', async () => {
   const doc = await PDFDocument.create();
   const page = doc.addPage([200, 200]);
@@ -512,6 +663,134 @@ test('archive4: PDF/A-4 output passes the validator gate; 4f with attachments', 
     assert.ok(valCheck && valCheck.ok === true);
     assert.match(valCheck.detail, /veraPDF 1\.30\.4: PDF\/A-4f compliant/);
     assert.equal(buildJsonReport(a4f, { input: 'tagged.html' }).standardsValidation.ok, true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('archive4e: engineering profile passes the 4e gate and records claim/verdict', { skip }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'colophon-pdf2-a4e-'));
+  try {
+    const validatorPath = writeFakeValidator(dir, 'pass.mjs', {});
+    const src = path.join(dir, 'engineering.html');
+    fs.writeFileSync(
+      src,
+      '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>4e fixture</title>' +
+        '<style>body{font:16px sans-serif;margin:40px}</style></head><body>' +
+        '<h1>Engineering package</h1><p>Drawing and model reference.</p></body></html>'
+    );
+    const a4e = await convert(src, {
+      out: path.join(dir, 'a4e.pdf'),
+      profile: 'archive4e',
+      validatorPath,
+      title: 'Engineering 4e test',
+      attachments: [
+        {
+          name: 'model.step',
+          data: 'ISO-10303-21;',
+          mimeType: 'model/step',
+          description: 'engineering model',
+          afRelationship: 'Source',
+        },
+      ],
+    });
+    assert.equal(a4e.layout, 'flow');
+    assert.equal(a4e.pdfa4.applied, true);
+    assert.equal(a4e.pdfa4.claim, 'PDF/A-4e');
+    assert.equal(a4e.pdfa4.part, '4');
+    assert.equal(a4e.pdfa4.rev, '2020');
+    assert.equal(a4e.pdfa4.conformance, 'E');
+    assert.equal(a4e.pdfa4.flavour, '4e');
+    assert.equal(a4e.verification.ok, true, JSON.stringify(a4e.standardsValidation));
+    assert.equal(a4e.standardsValidation.ok, true);
+    assert.equal(a4e.standardsValidation.validator.name, 'veraPDF');
+    assert.equal(a4e.standardsValidation.validator.version, '1.30.4');
+    assert.deepEqual(
+      a4e.standardsValidation.claims.map((c) => [c.claim, c.flavour]),
+      [['PDF/A-4e', '4e']]
+    );
+    assert.equal(a4e.standardsValidation.structure.engineering.issues.length, 0);
+    const facts = inspectTagged(fs.readFileSync(a4e.master));
+    assert.equal(facts.pdf2Header, true);
+    assert.equal(facts.pdfaid, '4');
+    assert.equal(facts.pdfaRev, '2020');
+    assert.equal(facts.pdfaConformance, 'E');
+    assert.equal(facts.outputIntent, true);
+    assert.ok(facts.embeddedFileCount >= 1);
+    assert.ok(facts.afRelationshipCount >= 1);
+    const text = fs.readFileSync(a4e.master).toString('latin1');
+    assert.match(text, /\/AFRelationship\s*\/Source/);
+
+    const receipt = buildReceipt(a4e, { input: 'engineering.html' });
+    assert.equal(receipt.status, 'passed');
+    assert.equal(receipt.standards.pdfa4.claim, 'PDF/A-4e');
+    assert.equal(receipt.standards.pdfa4.applied, true);
+    assert.equal(receipt.standards.pdfa4.conformance, 'E');
+    assert.equal(receipt.standards.pdfa4.flavour, '4e');
+    const pdfa4Check = receipt.checks.find((c) => c.id === 'pdfa4');
+    assert.ok(pdfa4Check && pdfa4Check.ok === true);
+    assert.match(pdfa4Check.detail, /PDF\/A-4e identified/);
+    const valCheck = receipt.checks.find((c) => c.id === 'standards-validation');
+    assert.ok(valCheck && valCheck.ok === true);
+    assert.match(valCheck.detail, /veraPDF 1\.30\.4: PDF\/A-4e compliant/);
+    assert.equal(buildJsonReport(a4e, { input: 'engineering.html' }).standardsValidation.ok, true);
+
+    const proofBytes = await buildProofSheetPdf(receipt);
+    const proof = path.join(dir, 'a4e-proof.pdf');
+    fs.writeFileSync(proof, proofBytes);
+    const proofText = (await extractPages(proof)).join(' ');
+    assert.match(proofText, /PDF\/A-4e output/);
+    assert.match(proofText, /veraPDF 1\.30\.4: PDF\/A-4e compliant/);
+
+    const modelPath = path.join(dir, 'part.step');
+    fs.writeFileSync(modelPath, 'ISO-10303-21;');
+    const cli = spawnSync(
+      process.execPath,
+      [
+        CLI,
+        src,
+        '--flow',
+        '--pdfa4e',
+        '--attach',
+        modelPath,
+        '--validator',
+        validatorPath,
+        '--title',
+        'CLI 4e',
+        '-o',
+        path.join(dir, 'cli-a4e.pdf'),
+      ],
+      { encoding: 'utf8' }
+    );
+    assert.equal(cli.status, 0, cli.stderr);
+    const cliFacts = inspectTagged(fs.readFileSync(path.join(dir, 'cli-a4e.pdf')));
+    assert.equal(cliFacts.pdfaConformance, 'E');
+    assert.ok(cliFacts.embeddedFileCount >= 1);
+    assert.match(fs.readFileSync(path.join(dir, 'cli-a4e.pdf')).toString('latin1'), /\/AFRelationship\s*\/Source/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('archive4e validator gate is fail-closed: 4e non-compliance fails verification', { skip }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'colophon-pdf2-gate4e-'));
+  try {
+    const failing = writeFakeValidator(dir, 'fail4e.mjs', { failFlavours: ['4e'] });
+    const bad = await convert(path.join(FIXTURES, 'tagged.html'), {
+      out: path.join(dir, 'bad4e.pdf'),
+      profile: 'archive4e',
+      validatorPath: failing,
+      title: 'Failing 4e gate',
+    });
+    assert.equal(bad.verification.ok, false);
+    assert.equal(bad.standardsValidation.ok, false);
+    assert.equal(bad.standardsValidation.claims[0].claim, 'PDF/A-4e');
+    assert.equal(bad.standardsValidation.claims[0].flavour, '4e');
+    assert.match(bad.standardsValidation.error, /PDF\/A-4e/);
+    const receipt = buildReceipt(bad, { input: 'tagged.html' });
+    assert.equal(receipt.status, 'failed');
+    assert.equal(receipt.standards.pdfa4.claim, 'PDF/A-4e');
+    assert.equal(receipt.checks.find((c) => c.id === 'standards-validation').ok, false);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -60,8 +60,9 @@ invariants that bind them.
 | `src/browser.js` | Chromium discovery (`COLOPHON_CHROMIUM` / legacy / Playwright cache) and launch options | Download browsers |
 | `src/tagged.js` | XMP builder, tagged output inspection, PDF/A-2b tail, PDF/UA-1 identifier, PDF 2.0 XMP selection | Decide whether an artifact passes an external validator |
 | `src/pdf2.js` | PDF 2.0 pack: source feature collection (in-page), attachment/embedded-file rules, structure namespace/Document root, FENote notes, MathML Associated Files, structure destinations, structural preflight | Trust a validator verdict or mutate layout |
-| `src/print.js` | Print profile (PDF/X-4/X-6): option validation, ICC header validation, GTS_PDFX output intent, PDF/X XMP, bleed/trim/crop boxes, DeviceCMYK crop marks, spot-color Separation rewrite, structural preflight | Claim PDF/X compliance without the preflight/validator gate |
+| `src/print.js` | Print profile (PDF/X-4/X-6): option validation, ICC header validation, GTS_PDFX output intent, PDF/X XMP, bleed/trim/crop boxes, DeviceCMYK crop marks, spot-color Separation rewrite, prepress imposition (fixed N-up grids, saddle-stitch booklets, gutter, pagination/signature math, placement plan), structural preflight | Claim PDF/X compliance without the preflight/validator gate |
 | `src/einvoice.js` | E-invoice profile (Factur-X/ZUGFeRD): CII XML validation and conformance inference, PDF/A-3b + Factur-X extension-schema XMP, embedded Alternative XML tail, structural preflight | Trust unvalidated XML or skip the external gates |
+| `src/invoice.js` | Factur-X CII XML authoring from JSON or HTML invoice data at `MINIMUM`/`EN 16931`: data-attribute/table parsing, required seller/buyer/line/tax/total validation, deterministic totals/VAT arithmetic, XML escaping/rendering | Launch a browser, skip validation, or emit XML outside the two supported levels |
 | `src/validator.js` | Fail-closed external validator gates: veraPDF runner (version check, per-flavour validation, exact XML findings), Mustangproject Factur-X runner/parser, optional external PDF/X validator, availability probes | Claim compliance without a validator pass |
 | `src/finalize.js` | Deterministic metadata, content `/ID`, outline writer, stream dedupe, final save | Depend on wall-clock time |
 | `src/verify.js` | Probe matcher, output verification, page-budget enforcement | Mutate documents |
@@ -76,7 +77,8 @@ invariants that bind them.
 | `src/golden.js` | Page fingerprints, baseline compare, raster harness, diff images | Need a server or port |
 | `src/inspector.js` | Page-layout inspector model and trace: in-page element/box collection, page/margin boxes, break decisions, source-to-page mapping, overflow/clipping overlays, predicted tags/reading order, linked findings | Measure differently from the printer or add a layout engine |
 | `src/preview.js` | Sheet preview HTML, page inspector UI, and local measurement server (sheets and `/trace`) | Promise the initial shrink estimate is final |
-| `src/ui/server.js` | Token-gated local UI, SSE stream, page inspector and trace routes | Listen on non-loopback addresses |
+| `src/ui/server.js` | Token-gated local UI: single convert + inspector/trace, batch conversion screen and routes, SSE stream | Listen on non-loopback addresses |
+| `src/ui/batch.js` | Local UI batch jobs: request validation via the records parsers, queued per-record `convertMany()` on `createJobQueue()`, per-record receipts, stored ZIP downloads | Add a layout engine or expose server paths in snapshots |
 | `src/serve.js` | HTTP API, per-tenant jobs, queue, TTL, auth, metering, durable state wiring | Accept server paths from callers |
 | `src/serve-state.js` | Durable key store, job journal, meter (atomic JSON files) | Provide multi-machine coordination |
 | `src/toc.js` | Deterministic Contents HTML/CSS and page estimate | Decide page numbers itself |
@@ -105,7 +107,8 @@ In `convert(inputPath, raw)`:
 3. Print and e-invoice validation runs before any browser launch: option/XML/
    ICC/spot-color validation and claim conflicts (`print` vs `pdfa`/`tagged`/
    `attachments`/`einvoice`; `einvoice` vs `pdfa`/`tagged`/`attachments`) throw,
-   and both profiles require flow.
+   and both profiles require flow. `invoiceData` is validated and converted to
+   CII XML by `src/invoice.js` before the einvoice contract is checked.
 4. Existing validations run: PDF 1.7 `pdfa` + `tagged` refusal, PDF 2.0
    claim conflicts (`pdfa4`/`tagged2` composition, attachment rules, explicit
    `4f` conformance), output directory existence, empty watermark refusal.
@@ -192,20 +195,27 @@ output-affecting options. Exact scope and caveats are in
   (456 bytes, CC0, vendored verbatim), and pdfaid XMP. One packet carries one
   PDF 1.7 claim; `tagged` and `pdfa` are refused together.
 - `pdfa4`/`tagged2`: the PDF 2.0 pack. `tagged.js` writes the deterministic
-  XMP identification; `pdf2.js` attaches files with the F/UF/AFRelationship/
-  EF/Params rules, embeds MathML Associated Files, normalises the structure
-  tree to one Document root in `http://iso.org/pdf2/ssn` with `FENote` notes,
-  and adds `/SD` structure destinations to internal links, OpenAction and
-  outline items. `finalize.js` rewrites the header to `%PDF-2.0` and runs the
-  structural preflight; `validator.js` runs veraPDF flavours `4`/`4f`/`ua2`
-  fail-closed and the pipeline records name/version/findings in
-  `result.standardsValidation`. Combined `pdfa4` + `tagged2` requires both
-  validator runs to pass.
+  XMP identification (including pdfaid:conformance `E` for 4e); `pdf2.js`
+  attaches files with the F/UF/AFRelationship/EF/Params rules, embeds MathML
+  Associated Files, normalises the structure tree to one Document root in
+  `http://iso.org/pdf2/ssn` with `FENote` notes, adds `/SD` structure
+  destinations to internal links, OpenAction and outline items, and for 4e
+  inspects engineering content (3D stream U3D/PRC subtypes, Annex B annotation
+  types, valid Associated File relationships). `finalize.js` rewrites the
+  header to `%PDF-2.0` and runs the structural preflight; `validator.js` runs
+  veraPDF flavours `4`/`4f`/`4e`/`ua2` fail-closed and the pipeline records
+  name/version/findings in `result.standardsValidation`. Combined
+  `pdfa4`/`pdfa4e` + `tagged2` requires both validator runs to pass.
 - `print`: `src/print.js` writes the deterministic PDF/X XMP
   (`pdfxid:GTS_PDFXVersion`, `pdf:Trapped`, title), the `GTS_PDFX` output
   intent with the embedded ICC profile, expanded MediaBox with TrimBox/BleedBox/
   CropBox, background-matched RGB bleed fill, DeviceCMYK crop marks, and
-  optional Separation spot-color resources/content rewrites. `finalize.js`
+  optional Separation spot-color resources/content rewrites. Optional prepress
+  imposition (`impose`/`gutter`) runs first: `planImposition()` computes the
+  fixed N-up or saddle-stitch sheet math and page order; source pages become
+  Form XObjects drawn 1:1 on press sheets; per-placement crop ticks, coherent
+  sheet boxes, plan validation in preflight, and `result.print.imposition` /
+  receipt record follow. `finalize.js`
   writes `%PDF-1.6` (X-4, ISO 15930-7) or `%PDF-2.0` (X-6) and records the
   structural preflight; the pipeline runs an optional external PDF/X validator
   fail-closed and records both in
@@ -213,9 +223,12 @@ output-affecting options. Exact scope and caveats are in
 - `einvoice`: `src/einvoice.js` embeds the CII XML via `addEmbeddedFile`
   (`/AFRelationship /Alternative`, `.xml` name), writes PDF/A-3b + Factur-X
   extension-schema XMP and the sRGB `GTS_PDFA1` intent, and runs its structural
-  preflight. The pipeline also runs veraPDF flavour `3b` and Mustangproject
-  Factur-X validation, both mandatory and fail-closed, recording the Factur-X
-  result in `standardsValidation.additionalValidators`.
+  preflight. `src/invoice.js` can author that CII XML from JSON or HTML invoice
+  data at `MINIMUM` or `EN 16931` (seller/buyer/line/tax/total validation,
+  deterministic totals/VAT arithmetic); the inferred conformance and guideline
+  are recorded in the result and receipt. The pipeline also runs veraPDF flavour
+  `3b` and Mustangproject Factur-X validation, both mandatory and fail-closed,
+  recording the Factur-X result in `standardsValidation.additionalValidators`.
 
 `src/serve.js` allows `maxPages` in job options (so jobs get the bounded
 shrink/reflow fit plan; `fit.alternateTemplate` is not exposed); standards flags
@@ -298,9 +311,19 @@ reading-order view, and lint findings linked to their DOM nodes. The preview
 page overlays those boxes on the sheets and can export the trace; `--trace
 <file>` writes it to disk on each refresh. `colophon-ui` is a token-gated
 localhost page with file watching, conversion, a PDF pane, and the same
-inspector model served at `/inspector` and `/trace`. The inspector currently
-models the section-layout sheet previews; its tag view is the source reading
-order with predicted PDF tags, not a second structure-tree writer.
+inspector model served at `/inspector` and `/trace`. It also hosts a
+variable-data **batch screen**: template and optional CSV/JSON drop zones,
+profile chips and an optional page budget, a records list with queued /
+converting / passed / failed pills, page thumbnails, receipt status, and inline
+Open PDF / View receipt / Retry actions, distinct empty/loading/error states,
+and a sticky summary bar with pass/fail/skip counts and a ZIP Download all.
+Requests hit token-gated `/batch` routes in `src/ui/server.js`; `src/ui/batch.js`
+validates and renders records with the same `src/records.js` parsers, then runs
+one record per `createJobQueue()` job through `convertMany()` on one warm
+browser (no new layout engine) and writes PDFs/receipts only in the session
+work dir. The inspector currently models the section-layout sheet previews; its
+tag view is the source reading order with predicted PDF tags, not a second
+structure-tree writer.
 
 ## 8. Invariants and hard rules
 
@@ -319,7 +342,7 @@ order with predicted PDF tags, not a second structure-tree writer.
 6. **`pdfjs-dist` stays 3.11.174.** Newer builds throw in text extraction; it
    is loaded lazily through `createRequire` legacy build.
 7. **No silent conformance.** `--tagged` and `--pdfa` are refused together;
-   the PDF 2.0 pair (`pdfa4` + `tagged2`) is allowed only when both external
+   the PDF 2.0 pair (`pdfa4`/`pdfa4e` + `tagged2`) is allowed only when both external
    validations pass; unsupported flag/mode combinations exit with a usage
    error; validator residue is documented.
 8. **A failed stamp fails the conversion.** An unstamped file that looks
@@ -392,8 +415,8 @@ receipt layers. See [ROADMAP.md](ROADMAP.md) and ADR-0002.
   multi-machine scheduling, plans, audit logs, and per-tenant fair-share are
   not implemented.
 - `--tagged` and `--pdfa` cannot combine at the pinned PDF 1.7 validator
-  build; the PDF 2.0 combined claim (`pdfa4` + `tagged2`) is allowed only with
-  both validator runs passing.
+  build; the PDF 2.0 combined claim (`pdfa4`/`pdfa4e` + `tagged2`) is allowed
+  only with both validator runs passing.
 - Section mode's merged pages share no single structure tree; tagged output is
   flow-only.
 - Reading-order authoring is still planned; the page-layout inspector, `lint`,

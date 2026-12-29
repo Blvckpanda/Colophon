@@ -34,7 +34,8 @@ policy check:
 images that the gate refuses are read by Node and inlined as data URIs
 (extension- and size-capped). Reads are confined by real path to the source
 document's own directory (no `..` or symlink escapes). Inlining is disabled for
-URL inputs, capture replay, `colophon serve`, and pasted HTML in the local UI.
+URL inputs, capture replay, `colophon serve`, pasted HTML, and uploaded batch
+templates in the local UI.
 No general `file://` access is granted; other assets stay blocked and show up
 as findings.
 
@@ -101,9 +102,11 @@ wall-clock limits remain operator responsibilities.
 - The Dockerfile runs as the Playwright image's non-root user.
 - The local preview server binds to `127.0.0.1`; the local UI binds to
   loopback and requires a per-session token (carried in the URL) on every route
-  (including `/inspector` and `/trace`) and validates the Host header. The
-  inspector trace contains source element selectors/text snippets and layout
-  boxes for local diagnosis; treat an exported trace like the source document.
+  (including `/inspector`, `/trace`, and the `/batch` routes) and validates the
+  Host header. The inspector trace contains source element selectors/text
+  snippets and layout boxes for local diagnosis; treat an exported trace like
+  the source document. Batch uploads and their PDFs/receipts stay in the
+  session temp work dir; snapshots expose URLs and counts, never server paths.
 - `colophon serve` is intended to sit behind a reverse proxy for TLS,
   connection limits, request logging, and rate limiting.
 

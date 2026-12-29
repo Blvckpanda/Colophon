@@ -1,5 +1,5 @@
 /**
- * profiles.js — `--profile web|document|accessible|archive|archive4|accessible2|print|einvoice`.
+ * profiles.js — `--profile web|document|accessible|archive|archive4|archive4e|accessible2|print|einvoice`.
  *
  * A profile is a CONTRACT about what kind of PDF the caller needs, not a
  * layout style. It bundles only the flags that define that contract:
@@ -10,6 +10,8 @@
  *   archive      flowing, PDF/A-2b-shaped output
  *   accessible2  flowing, PDF/UA-2 (PDF 2.0) — validator-gated, fail-closed
  *   archive4     flowing, PDF/A-4 / 4f (PDF 2.0) — validator-gated, fail-closed
+ *   archive4e    flowing, PDF/A-4e engineering (PDF 2.0) — validator-gated,
+ *                fail-closed (pdfaid:conformance E, engineering Associated Files)
  *   print        flowing, PDF/X-4 print output: bleed, crop marks, GTS_PDFX
  *                output intent, spot colors, preflight (PDF/X-6 via --pdfx)
  *   einvoice     flowing, Factur-X / ZUGFeRD e-invoice on the PDF/A-3b
@@ -22,8 +24,9 @@
  * `accessible` and `archive` are separate profiles on purpose: at the pinned
  * Chromium/validator build the two PDF 1.7 identification claims cannot share
  * one XMP packet, so silently combining them would promise a PDF that no
- * longer passes either claim. The PDF 2.0 pair (`archive4` + `tagged2`) may
- * combine; the conversion only passes its gate when both validators pass.
+ * longer passes either claim. The PDF 2.0 pair (`archive4`/`archive4e` +
+ * `tagged2`) may combine; the conversion only passes its gate when both
+ * validators pass.
  * `print` and `einvoice` are separate standards contracts too (PDF/X vs
  * Factur-X PDF/A-3b) and cannot share one output.
  */
@@ -34,6 +37,7 @@ export const PROFILES = {
   accessible: { flow: true, tagged: true },
   archive: { flow: true, pdfa: true },
   archive4: { flow: true, pdfa4: true },
+  archive4e: { flow: true, pdfa4: true, pdfa4Conformance: '4e' },
   accessible2: { flow: true, tagged2: true },
   print: { flow: true, print: true, pdfx: 'X-4', bleed: 0.125, cropMarks: true },
   einvoice: { flow: true, einvoice: true },

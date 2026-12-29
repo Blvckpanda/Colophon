@@ -107,8 +107,8 @@ These are different layers and must not be confused.
 standard.
 
 **Profile** — a contract about the PDF:
-`web`, `document`, `accessible`, `archive`, `archive4`, `accessible2`, `print`,
-`einvoice`.
+`web`, `document`, `accessible`, `archive`, `archive4`, `archive4e`,
+`accessible2`, `print`, `einvoice`.
 Profiles set only the flags that define the contract and compose with presets.
 Explicit flags always win.
 
@@ -119,15 +119,16 @@ Explicit flags always win.
 | `accessible` | `flow`, `tagged` | Tagged output with deterministic `/Lang`, title-bar preference, XMP, PDF/UA-1 identifier |
 | `archive` | `flow`, `pdfa` | PDF/A-2b-shaped output with sRGB OutputIntent and pdfaid XMP |
 | `archive4` | `flow`, `pdfa4` | PDF 2.0 PDF/A-4 / 4f output, validated by veraPDF (fail-closed) |
+| `archive4e` | `flow`, `pdfa4`, `pdfa4Conformance: '4e'` | PDF 2.0 PDF/A-4e engineering output (conformance E, engineering-file Associated Files with `AFRelationship`, 3D/annotation rules), validated by veraPDF flavour `4e` (fail-closed) |
 | `accessible2` | `flow`, `tagged2` | PDF 2.0 PDF/UA-2 output (Document namespace, notes, Associated Files, structure destinations, MathML), validated by veraPDF (fail-closed) |
-| `print` | `flow`, `print`, `pdfx: 'X-4'`, `bleed: 0.125`, `cropMarks: true` | PDF/X-4/X-6 print output: GTS_PDFX output intent with validated ICC, bleed/trim/crop boxes, DeviceCMYK crop marks, spot-color Separation rewrite, structural preflight, optional external PDF/X validator |
-| `einvoice` | `flow`, `einvoice` | Factur-X/ZUGFeRD on the PDF/A-3b archival path: embedded CII XML with `/AFRelationship /Alternative`, Factur-X extension-schema XMP, preflight, and mandatory veraPDF `3b` + Mustangproject gates |
+| `print` | `flow`, `print`, `pdfx: 'X-4'`, `bleed: 0.125`, `cropMarks: true` | PDF/X-4/X-6 print output: GTS_PDFX output intent with validated ICC, bleed/trim/crop boxes, DeviceCMYK crop marks, spot-color Separation rewrite, optional prepress imposition (N-up grids/booklets, gutter, plans), structural preflight, optional external PDF/X validator |
+| `einvoice` | `flow`, `einvoice` | Factur-X/ZUGFeRD on the PDF/A-3b archival path: embedded CII XML (supplied XML or authored from structured JSON/HTML invoice data at `MINIMUM` or `EN 16931`) with `/AFRelationship /Alternative`, Factur-X extension-schema XMP, preflight, and mandatory veraPDF `3b` + Mustangproject gates |
 
 `accessible` and `archive` are separate profiles because the pinned PDF 1.7
 validator model rejects a single XMP packet carrying both the PDF/A-2
 identification and the PDF/UA-1 identifier (measured; see
-[STANDARDS.md](STANDARDS.md)). The PDF 2.0 pair (`archive4` + `tagged2`) may
-combine, and passes only when both validator runs pass.
+[STANDARDS.md](STANDARDS.md)). The PDF 2.0 pair (`archive4`/`archive4e` +
+`tagged2`) may combine, and passes only when both validator runs pass.
 
 > Shipped (0.10.0): `src/profiles.js`, `--profile`.
 
@@ -230,34 +231,42 @@ means one structure tree and one finished document:
 - **PDF/A-2b** (`--pdfa`): adds a `GTS_PDFA1` OutputIntent bound to the
   vendored 456-byte sRGB profile and a deterministic XMP packet with
   `pdfaid:part 2`, `conformance B`.
-- **PDF 2.0 pack** (`--pdfa4` / `--tagged2`, profiles `archive4` /
-  `accessible2`): writes `%PDF-2.0`; PDF/A-4/4f XMP (`part 4`, `rev 2020`,
-  `conformance F` for 4f), OutputIntent, embedded-font preflight and
-  embedded-file rules; or PDF/UA-2 XMP (`pdfuaid:part 2`, `rev 2024`), a single
+- **PDF 2.0 pack** (`--pdfa4`/`--pdfa4f`/`--pdfa4e` / `--tagged2`, profiles
+  `archive4`/`archive4e` / `accessible2`): writes `%PDF-2.0`; PDF/A-4/4f/4e XMP
+  (`part 4`, `rev 2020`, `conformance F` for 4f / `E` for 4e), OutputIntent,
+  embedded-font preflight, embedded-file rules, and for 4e engineering-file
+  Associated Files with `AFRelationship`, 3D stream U3D/PRC and Annex B
+  annotation checks; or PDF/UA-2 XMP (`pdfuaid:part 2`, `rev 2024`), a single
   Document root in the PDF 2.0 namespace, `FENote` notes, Associated Files
   (MathML where the source provides it), and structure destinations (`/SD`).
   An external veraPDF gate is **fail-closed** and its name, version, and exact
-  findings land in the receipt; combined PDF/A-4 + PDF/UA-2 claims pass only
+  findings land in the receipt; combined PDF/A-4/4e + PDF/UA-2 claims pass only
   when both validator runs pass.
 - **Print (PDF/X)** (`--profile print` / `--print`, `--pdfx X-4|X-6`): writes
   PDF/X XMP (`pdfxid:GTS_PDFXVersion`, `pdf:Trapped`, title), a `GTS_PDFX`
   output intent bound to a validated ICC profile (vendored sRGB or
   `--icc-profile`), expanded MediaBox with TrimBox/BleedBox/CropBox, DeviceCMYK
-  crop marks, background-matched RGB bleed fill, and optional Separation spot-color resources with
-  exact-RGB content rewriting. Built-in preflight errors fail verification;
+  crop marks, background-matched RGB bleed fill, optional Separation spot-color resources with
+  exact-RGB content rewriting, and optional prepress imposition (`--impose`,
+  `--gutter`: fixed N-up grids or saddle-stitch booklets placing trim-size pages
+  on press sheets with per-page crop ticks). Built-in preflight errors fail verification;
   warnings (DeviceRGB content, transparency, unused spot colors, CMYK intent
   with RGB content) are recorded. An optional external PDF/X validator is
   fail-closed when configured.
-- **E-invoice (Factur-X)** (`--profile einvoice --einvoice-xml <file>`): on the
+- **E-invoice (Factur-X)** (`--profile einvoice --einvoice-xml <file>` or
+  `--invoice-data <file>`): on the
   PDF/A-3b archival path, embeds the CII XML as `factur-x.xml` with
   `/AFRelationship /Alternative`, writes PDF/A-3b + Factur-X extension-schema
   XMP and an sRGB `GTS_PDFA1` intent, and runs both veraPDF `3b` and
-  Mustangproject Factur-X validation fail-closed.
+  Mustangproject Factur-X validation fail-closed. Structured JSON or HTML
+  invoice data can author the CII XML at `MINIMUM` or `EN 16931` with required
+  seller, buyer, line, tax and total validation; the inferred conformance and
+  guideline are recorded in the result and receipt.
 
 The measured validator results and the honest limits are in
-[STANDARDS.md](STANDARDS.md). Print preflight and both e-invoice validator
-results are recorded in results, receipts, and proof sheets; PDF/A-4e remains
-roadmap work.
+[STANDARDS.md](STANDARDS.md). Print preflight, PDF/A-4e claim and verdict, and
+both e-invoice validator results are recorded in results, receipts, and proof
+sheets.
 
 ## 9. Render receipt and proof sheet
 
@@ -324,6 +333,22 @@ models the section-layout sheet previews.
 > preview/UI inspector views, `/trace` and `/inspector` local routes. See
 > [CLI.md](CLI.md) and [API.md](API.md).
 
+### 9.3 Local UI batch conversion screen
+
+`colophon-ui` adds a full-screen variable-data batch view behind its token-gated
+local server: template and optional CSV/JSON drop zones, profile chips and a
+page budget, a records list with page thumbnails, queued/converting/passed/failed
+pills, page and receipt status, and Open PDF / View receipt / Retry actions,
+distinct empty/loading/error states, and a sticky summary bar with pass/fail/skip
+counts and ZIP Download all. The browser uploads file contents; the server
+validates with the same `src/records.js` parsers and runs each record through
+`convertMany()` on one warm browser via the existing `createJobQueue()` worker
+pool. No new layout engine is introduced.
+
+> Implemented in the 0.10.0 line (verification pending): `src/ui/server.js`,
+> `src/ui/batch.js`, `test/ui-batch.test.mjs`; see [API.md](API.md) for the
+> local batch routes.
+
 ## 10. Security and trust boundaries
 
 The working rule is: **an HTML document is untrusted input, even when a human
@@ -354,15 +379,17 @@ See [SECURITY.md](SECURITY.md) for the full model and its current limits.
 | Size audit, minify, stamp, split | Shipped | `src/bytes.js`, `src/minify.js`, `src/stamp.js`, `src/split.js` |
 | Visual golden regression | Shipped | `src/golden.js` |
 | Preview and local UI | Shipped | `src/preview.js`, `src/inspector.js`, `src/ui/server.js` |
+| Local UI batch conversion screen | Implemented (0.10.0 line; verification pending) | `src/ui/server.js`, `src/ui/batch.js`, `test/ui-batch.test.mjs` |
 | Page-layout inspector + trace | Shipped (0.10.0 line) | `src/inspector.js`, `src/preview.js`, `src/ui/server.js` |
 | HTTP service + durable single-machine state | Shipped (spike with seams) | `src/serve.js`, `src/serve-state.js` |
 | Render receipt + proof sheet | Shipped (0.10.0) | `src/receipt.js` |
 | Deterministic metadata | Shipped | `src/finalize.js` |
 | Security request gate | Shipped | `src/security.js`, `src/assets.js` |
-| PDF/A-4/4f and PDF/UA-2 (validator-gated) | Shipped (0.10.0 line) | `src/pdf2.js`, `src/validator.js`, `src/tagged.js` |
+| PDF/A-4/4f/4e and PDF/UA-2 (validator-gated) | Shipped (0.10.0 line) | `src/pdf2.js`, `src/validator.js`, `src/tagged.js` |
 | Print (PDF/X-4/X-6) and e-invoice (Factur-X/PDF/A-3b) profiles | Implemented (0.10.0 line; verification pending) | `src/print.js`, `src/einvoice.js`, `src/validator.js` |
+| Factur-X XML authoring from invoice data (MINIMUM/EN 16931) | Implemented (0.10.0 line; verification pending) | `src/invoice.js`, `test/invoice.test.mjs` |
+| Prepress imposition (N-up grids, saddle-stitch booklets) | Implemented (0.10.0 line; verification pending) | `src/print.js`, `test/imposition.test.mjs` |
 | Variable-data batch conversion (CSV/JSON records) | Implemented (0.10.0 line; verification pending) | `src/records.js` |
-| PDF/A-4e | Planned | [ROADMAP.md](ROADMAP.md) |
 | Capture bundle and replay | Shipped (0.10.0 line) | [BUNDLE.md](BUNDLE.md) |
 | Paged Media Acid Test | Implemented (0.10.0 line; verification pending) | `src/acid-corpus.js`, `src/acid.js`, [ACID.md](ACID.md) |
 

@@ -99,12 +99,13 @@ env compatibility.
   `3b` + Mustangproject gates. Tails, preflight, and validator results are
   recorded in results, receipts, and proof sheets; the Acid Test runs active
   `standards-pdfx4` and `standards-facturx` cases.
-- **PDF 2.0 standards pack:** PDF/A-4/4f and PDF/UA-2 tails (PDF 2.0 header,
-  XMP, output intent, embedded-file rules, Document namespace, FENote,
-  Associated Files, structure destinations, MathML where the source provides
-  it), validated with a named external validator whose version and exact
-  findings are recorded in the receipt; combined PDF/A-4 + PDF/UA-2 claims
-  pass only when both validator runs pass.
+- **PDF 2.0 standards pack:** PDF/A-4/4f/4e and PDF/UA-2 tails (PDF 2.0 header,
+  XMP, output intent, embedded-file rules, engineering-file Associated Files
+  with `AFRelationship` and 3D/annotation rules for 4e, Document namespace,
+  FENote, Associated Files, structure destinations, MathML where the source
+  provides it), validated with a named external validator whose version and
+  exact findings are recorded in the receipt; combined PDF/A-4/4e + PDF/UA-2
+  claims pass only when both validator runs pass.
 - **Verification:** page invariants, probes, blank/clipped/overflow checks,
   bounded page-budget fitting (shrink/reflow/alternate template).
 - **Page-layout inspector:** `colophon preview` and `colophon-ui` expose page

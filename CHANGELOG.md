@@ -14,6 +14,65 @@ use the former name and are kept as history. Migration map:
 [docs/MIGRATION.md](docs/MIGRATION.md).
 
 ### Added
+- **PDF/A-4e engineering profile** (`src/pdf2.js`, `src/tagged.js`,
+  `src/validator.js`, `src/profiles.js`, `src/receipt.js`, CLI `--pdfa4e`,
+  profile `archive4e`, `pdfa4Conformance: '4e'`): adds PDF/A-4e identification
+  (`pdfaid:part 4`, `rev 2020`, `conformance E`), embedded-font preflight,
+  engineering-file Associated Files with the required `AFRelationship` plus
+  F/UF/EF/MIME subtype, 3D stream U3D/PRC and Annex B annotation-type
+  preflight, and a fail-closed veraPDF `4e` gate. The result, receipt
+  (`standards.pdfa4.claim`/`conformance`/`flavour`, `checks[id=pdfa4]`, and
+  `standardsValidation`), proof sheet, and JSON report record the claim and
+  validator verdict. `--pdfa4e` refuses incompatible PDF/A-2b, PDF/UA-1,
+  print/e-invoice and conflicting 4f claims; `archive4e`/`--pdfa4e` may combine
+  with `--tagged2` when both gates pass. Engineering CLI attachments use
+  `/AFRelationship /Source`. Tests: `test/pdf2.test.mjs`,
+  `test/profiles.test.mjs`, `test/cli-contracts.test.mjs`,
+  `test/cache-key.test.mjs`; docs/CLI/API/PROFILES/STANDARDS/RECEIPT/TESTING/
+  DETERMINISM/CONCEPTS/ARCHITECTURE updated.
+- **Factur-X XML authoring from invoice data** (`src/invoice.js`, CLI
+  `colophon invoice <data.json|data.html>` and conversion `--invoice-data
+  <file>`, library `invoiceData` option plus `buildCrossIndustryInvoiceXml`,
+  `normalizeInvoiceData`, `parseInvoiceJson`, `parseInvoiceHtml`,
+  `loadInvoiceData`): JSON objects or HTML `data-invoice` attributes and a
+  `data-invoice-lines` table author a CII `CrossIndustryInvoice` XML document at
+  the `MINIMUM` or `EN 16931` profile level. Required seller, buyer, line, tax
+  and total fields are validated with clear field-path errors, line totals/VAT
+  groups/header totals are computed with deterministic cent rounding, supplied
+  `lineTotal`/`taxes`/`totals` assertions are checked, and XML escaping is
+  applied. Generated XML passes through the existing einvoice profile (inferred
+  conformance/guideline recorded in result and receipt, including
+  `standards.einvoice.xmlGuideline`); `invoiceData` enters `hashInput()` and
+  the bundle option allowlist. Tests: `test/invoice.test.mjs`; docs/CLI/API/
+  PROFILES/STANDARDS/RECEIPT/DETERMINISM/BUNDLE/TESTING updated.
+- **Prepress imposition for print** (`src/print.js`, CLI `--impose
+  <COLSxROWS|booklet>` and `--gutter <inches>`, library `impose`/`gutter`):
+  fixed N-up grids (sides 1..4, row-major from top-left; blank slots recorded)
+  and saddle-stitch booklet spreads (source page count must be a multiple of 4,
+  enforced with `foldedSheets = pages / 4`, `sheets = pages / 2`, front/back
+  page order). Source pages are placed 1:1 at trim size as Form XObjects on
+  press sheets; each press sheet preserves coherent MediaBox, BleedBox, and
+  TrimBox geometry with configurable gutter, bleed, existing sheet crop marks,
+  and per-placement crop ticks. Spot-color rewriting reaches imposed forms,
+  preflight validates plan arithmetic/order and press-sheet boxes, and the
+  plan is recorded in `result.print.imposition`, the receipt
+  (`standards.print.imposition` + `imposition` check), proof sheet checks, and
+  JSON reports. Imposition enters `hashInput()` and the bundle option
+  allowlist. Tests: `test/imposition.test.mjs`, `test/cache-key.test.mjs`;
+  docs/CLI/API/PROFILES/STANDARDS/RECEIPT/DETERMINISM/BUNDLE/TESTING updated.
+- **Local UI batch conversion screen** (`colophon-ui`, `src/ui/server.js`,
+  `src/ui/batch.js`): a full-screen batch view with template and optional
+  CSV/JSON drop zones, profile chips, an optional page budget, and a records
+  list showing page thumbnails, record labels, queued/converting/passed/failed
+  pills, page count, receipt status, and Open PDF / View receipt / Retry
+  actions. Distinct empty, loading and error states; sticky bottom summary bar
+  with pass/fail/skip counts and Download all as a deterministic ZIP; narrow
+  screens stack the setup cards and collapse rows to two lines. Token-gated
+  `/batch` routes reuse the `src/records.js` parsers for fail-loud validation
+  and run one record per `convertMany()` job on the existing
+  `createJobQueue()` worker pool (no new layout engine); without a data file the
+  template converts once as-is. Tests: `test/ui-batch.test.mjs`; docs/API/
+  ARCHITECTURE/CONCEPTS/DEPLOYMENT/TESTING/CLI/README updated.
 - **Variable-data batch conversion** (`src/records.js`, CLI `colophon batch
   <template> --data <file>`, library `convertRecords(templatePath, dataPath,
   options)`): renders one HTML template once per record from a `.csv` (header

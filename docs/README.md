@@ -32,7 +32,7 @@ the code is the source of truth — fix the prose and add a test or a docs check
 | [SETUP.md](SETUP.md) | How do I install, run from source, and verify my environment? |
 | [CLI.md](CLI.md) | Every command, flag (including preview `--trace`), exit code, and environment variable. |
 | [API.md](API.md) | How do I call Colophon from JavaScript, TypeScript, or HTTP? |
-| [PROFILES.md](PROFILES.md) | What do the profiles (`web`, `document`, `accessible`, `archive`, `archive4`, `accessible2`, `print`, `einvoice`) promise? |
+| [PROFILES.md](PROFILES.md) | What do the profiles (`web`, `document`, `accessible`, `archive`, `archive4`, `archive4e`, `accessible2`, `print`, `einvoice`) promise? |
 | [RECEIPT.md](RECEIPT.md) | What is in a render receipt, and what does the proof sheet prove? |
 | [BUNDLE.md](BUNDLE.md) | What is in a capture bundle, how does replay work, and what does it guarantee? |
 

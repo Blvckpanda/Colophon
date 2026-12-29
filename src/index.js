@@ -37,6 +37,7 @@ export {
   PDF_A4_PART,
   PDF_A4_REV,
   PDF_A4F_CONFORMANCE,
+  PDF_A4E_CONFORMANCE,
   PDF_UA2_VERSION,
   PDF_UA2_REV,
   AF_RELATIONSHIPS,
@@ -48,6 +49,7 @@ export {
   setPdf2Header,
   applyPdf2Tail,
   applyPdf2Destinations,
+  inspectEngineeringContent,
   checkPdf2Structure,
 } from './pdf2.js';
 export {
@@ -70,6 +72,9 @@ export {
   rewriteSpotColors,
   applyPrintTail,
   checkPrintStructure,
+  normalizeImposeOption,
+  planImposition,
+  validateImpositionPlan,
 } from './print.js';
 export {
   FACTURX_FILENAME,
@@ -87,6 +92,18 @@ export {
   applyEinvoiceTail,
   checkEinvoiceStructure,
 } from './einvoice.js';
+export {
+  FACTURX_MINIMUM_GUIDELINE,
+  FACTURX_EN16931_GUIDELINE,
+  INVOICE_AUTHORING_LEVELS,
+  MAX_INVOICE_SOURCE_BYTES,
+  parseInvoiceJson,
+  parseInvoiceHtml,
+  parseInvoiceSource,
+  normalizeInvoiceData,
+  loadInvoiceData,
+  buildCrossIndustryInvoiceXml,
+} from './invoice.js';
 export {
   VALIDATOR_NAME,
   FACTURX_VALIDATOR_NAME,

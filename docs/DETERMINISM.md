@@ -40,7 +40,7 @@ It does **not** mean:
    the standards tails have no random IDs or wall-clock dates. `--minify`
    keeps `/Type /Metadata` XMP streams uncompressed and preserves PDF headers
    `>= 1.5`; `--watermark` preserves non-1.7 PDF headers (such as `%PDF-1.6`
-   and `%PDF-2.0`). PDF/A-4 and PDF/X-6 omit trailer `/Info` without
+   and `%PDF-2.0`). PDF/A-4/4f/4e and PDF/X-6 omit trailer `/Info` without
    `/PieceInfo` (per ISO 19005-4 §6.1.3 / ISO 15930-9).
 
 The content hash is computed by `hashInput()` over the source bytes (or URL
@@ -50,9 +50,10 @@ includes layout, page, email, outline, title/author/subject, wait options, fill
 policy, TOC, the finishing flags (`tagged`, `pdfa`, `minify`, `watermark`),
 PDF 2.0 claims (`pdfa4`, `pdfa4Conformance`, `tagged2`) and embedded
 attachment data, print/e-invoice options (`print`, `pdfx`, `bleed`,
-`cropMarks`, ICC profile data/name, spot colors, `einvoice`, `einvoiceXml`,
-file name, conformance, version), and — when set — the page budget and fit
-options, because
+`cropMarks`, ICC profile data/name, spot colors, `impose`, `gutter`,
+`einvoice`, `einvoiceXml`, structured `invoiceData` canonicalized to its
+generated XML, file name, conformance, version), and — when set —
+the page budget and fit options, because
 these can change the scale, layout, template, or bytes. A run without these
 options keeps the same digest as before.
 

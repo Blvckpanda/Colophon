@@ -90,20 +90,21 @@ await writeProofSheet(result, { input: 'statement.html' }, 'dist/statement-proof
 | Section/sheet layout with closed-loop shrink-to-fit, prelude cover, footer merge, background fidelity | Default / `--layout deck` |
 | Flow layout, auto chooser, fill policies, page numbers, running footer, TOC, outline mapping | `--flow`, `--layout auto`, `--fill`, `--toc`, `--page-footer`, `--outline` |
 | Presets: `deck`, `report`, `book`, `invoice`, `contract` | `--preset` |
-| Contract profiles: `web`, `document`, `accessible`, `archive`, `archive4`, `accessible2`, `print`, `einvoice` | `--profile` |
-| PDF 2.0 standards pack: PDF/A-4 / PDF/A-4f and PDF/UA-2 profiles with validator-backed fail-closed gates; validator version and exact findings recorded in the receipt | `--profile archive4`, `--profile accessible2`, `--pdfa4`, `--pdfa4f`, `--tagged2`, `--attach`, `--validator` |
-| Print PDF/X-4/X-6 profile: `GTS_PDFX` output intent with ICC validation, bleed/trim/crop boxes, DeviceCMYK crop marks, spot-color Separation rewrite, built-in preflight with recorded warnings, optional external PDF/X validator | `--profile print`, `--print`, `--pdfx`, `--bleed`, `--crop-marks`, `--icc-profile`, `--spot-color`, `--pdfx-validator` |
-| E-invoice Factur-X/ZUGFeRD profile: embedded CII XML (`/AFRelationship /Alternative`) on the PDF/A-3b archival path with Factur-X extension-schema XMP and fail-closed veraPDF `3b` + Mustangproject gates | `--profile einvoice`, `--einvoice-xml`, `--einvoice-conformance`, `--facturx-validator` |
+| Contract profiles: `web`, `document`, `accessible`, `archive`, `archive4`, `archive4e`, `accessible2`, `print`, `einvoice` | `--profile` |
+| PDF 2.0 standards pack: PDF/A-4 / PDF/A-4f / PDF/A-4e and PDF/UA-2 profiles with validator-backed fail-closed gates; validator version and exact findings recorded in the receipt | `--profile archive4`, `--profile archive4e`, `--profile accessible2`, `--pdfa4`, `--pdfa4f`, `--pdfa4e`, `--tagged2`, `--attach`, `--validator` |
+| Print PDF/X-4/X-6 profile: `GTS_PDFX` output intent with ICC validation, bleed/trim/crop boxes, DeviceCMYK crop marks, spot-color Separation rewrite, prepress imposition (fixed N-up grids, saddle-stitch booklets, gutter, crop ticks), built-in preflight with recorded warnings, optional external PDF/X validator | `--profile print`, `--print`, `--pdfx`, `--bleed`, `--crop-marks`, `--icc-profile`, `--spot-color`, `--impose`, `--gutter`, `--pdfx-validator` |
+| E-invoice Factur-X/ZUGFeRD profile: embedded CII XML (`/AFRelationship /Alternative`) on the PDF/A-3b archival path with Factur-X extension-schema XMP and fail-closed veraPDF `3b` + Mustangproject gates; structured JSON/HTML invoice data can author the CII XML at the `MINIMUM` or `EN 16931` level with validated seller, buyer, line, tax and total fields | `--profile einvoice`, `--einvoice-xml`, `--invoice-data`, `--einvoice-conformance`, `--facturx-validator`, `colophon invoice` |
 | Page-budget fitting: bounded shrink ladder (floor 90%), reflow to flow, optional alternate template/slot; result/receipt/proof record the chosen strategy and scale | `--max-pages`, `--fit-template`, `--fit-slot` |
 | Deterministic render receipt + separate proof sheet | `--receipt`, `--proof` |
 | Capture bundle + deterministic offline replay (snapshot, assets, options, engine pins, tamper check) | `colophon bundle`, `colophon replay`, `bundle()`, `replay()` |
 | Tagged output (PDF/UA-1-shaped, flow-only) and PDF/A-2b-shaped output (flow-only) | `--tagged`, `--pdfa` (one claim per artifact) |
 | Lint + source accessibility audit; byte audit; pixel-golden regression | `colophon lint`, `lint --a11y`, `colophon bytes`, `colophon test` |
-| Live page-layout inspector + sheet preview and local UI | `colophon preview`, `colophon-ui` |
+| Live page-layout inspector + sheet preview and local UI (single convert, page inspector, batch screen) | `colophon preview`, `colophon-ui` |
 | Finishing: deterministic minify, watermark, split | `--minify`, `--watermark`, `--split` |
 | Email-optimized variant | `--email` |
 | Batch: files, URLs, stdin, globs, stdout through one warm browser | multiple inputs / `-o` |
 | Variable-data batch conversion: one HTML template + CSV/JSON data file → one PDF per record, per-record receipts/proofs and page-budget fit, 500-record cap | `colophon batch <template> --data <file>`, `convertRecords()` |
+| Local UI batch screen: template + optional CSV/JSON drop zones, profile chips and page budget, per-record status/PDF/receipt inspection and retry, ZIP Download all | `colophon-ui` |
 | HTTP service with per-tenant keys, queue, TTL, optional durable state, Dockerfile | `colophon serve` |
 | 52-document corpus benchmark | `npm run corpus` |
 | Paged Media Acid Test: public versioned 30-case corpus + per-engine/profile scorecards with pinned environment and honest pass/fail/skip reasons | `colophon acid`, `--scorecard-dir`, `--emit` |
@@ -114,24 +115,23 @@ fails); PDF/A-2b is **fully compliant** on artifacts tried. No external
 validator runs inside conversion for the PDF 1.7 profiles, and `--tagged` +
 `--pdfa` cannot combine at the pinned validator model.
 
-The **PDF 2.0 pack** (`--profile archive4` / `--profile accessible2`, or the
-explicit `--pdfa4` / `--tagged2` flags) is different: it writes a PDF 2.0
-header and the PDF/A-4/4f or PDF/UA-2 tail, then runs **veraPDF** (flavour
-`4`, `4f`, or `ua2`) as a fail-closed gate and records the validator version
-and exact findings in the receipt. `archive4` + `tagged2` is the allowed
-combined claim, and passes only when both validator runs pass. Install a
-veraPDF CLI and point `COLOPHON_VERAPDF` / `--validator` at it; conversion
-fails verification if the validator is missing or non-compliant. The **print**
-profile produces PDF/X-4 (or `X-6` with `--pdfx`) output with its built-in
-structural preflight (warnings like uncovered DeviceRGB content, transparency
-or unused spot colors are recorded in the receipt), and an optional external
-PDF/X validator can be wired through `--pdfx-validator` /
-`COLOPHON_PDFX_VALIDATOR`. The **einvoice** profile embeds a CII
-`CrossIndustryInvoice` XML as `factur-x.xml` on the PDF/A-3b archival path and
-is gated fail-closed by both veraPDF flavour `3b` and Mustangproject
-(`--facturx-validator` / `COLOPHON_MUSTANG`). PDF/A-4e remains on the
-[roadmap](docs/ROADMAP.md). Read [STANDARDS.md](docs/STANDARDS.md) before
-making a compliance claim.
+The **PDF 2.0 pack** (`--profile archive4` / `--profile archive4e` /
+`--profile accessible2`, or the explicit `--pdfa4` / `--pdfa4e` / `--tagged2`
+flags) is different: it writes a PDF 2.0 header and the PDF/A-4/4f/4e or
+PDF/UA-2 tail, then runs **veraPDF** (flavour `4`, `4f`, `4e`, or `ua2`) as a
+fail-closed gate and records the validator version and exact findings in the
+receipt. `archive4`/`archive4e` + `tagged2` is the allowed combined claim, and
+passes only when both validator runs pass. Install a veraPDF CLI and point
+`COLOPHON_VERAPDF` / `--validator` at it; conversion fails verification if the
+validator is missing or non-compliant. The **print** profile produces PDF/X-4
+(or `X-6` with `--pdfx`) output with its built-in structural preflight
+(warnings like uncovered DeviceRGB content, transparency or unused spot colors
+are recorded in the receipt), and an optional external PDF/X validator can be
+wired through `--pdfx-validator` / `COLOPHON_PDFX_VALIDATOR`. The **einvoice**
+profile embeds a CII `CrossIndustryInvoice` XML as `factur-x.xml` on the
+PDF/A-3b archival path and is gated fail-closed by both veraPDF flavour `3b`
+and Mustangproject (`--facturx-validator` / `COLOPHON_MUSTANG`). Read
+[STANDARDS.md](docs/STANDARDS.md) before making a compliance claim.
 
 ## Paged Media Acid Test
 

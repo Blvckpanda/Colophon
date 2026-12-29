@@ -60,11 +60,13 @@ import {
   PDF_A4_PART,
   PDF_A4_REV,
   PDF_A4F_CONFORMANCE,
+  PDF_A4E_CONFORMANCE,
   collectPdf2SourceInPage,
   normalizePdf2Options,
 } from './pdf2.js';
-import { normalizePrintOptions } from './print.js';
+import { normalizePrintOptions, normalizeImposeOption, PRINT_DEFAULT_GUTTER_IN } from './print.js';
 import { normalizeEinvoiceOptions } from './einvoice.js';
+import { buildCrossIndustryInvoiceXml } from './invoice.js';
 import { validateWithVeraPdf, validateWithFacturx, validateWithPdfx, claimsForPdf2 } from './validator.js';
 import {
   FIT_FLOOR,
@@ -705,31 +707,66 @@ export function hashInput(inputPath, options) {
     options.cropMarks != null ||
     options.iccProfile != null ||
     options.iccProfileName != null ||
+    options.impose != null ||
+    options.gutter != null ||
     (Array.isArray(options.spotColors) && options.spotColors.length) ||
     options.einvoice ||
     options.einvoiceXml != null ||
+    options.invoiceData != null ||
     options.einvoiceFileName != null ||
     options.einvoiceConformance != null ||
     options.einvoiceVersion != null
   ) {
     const spots = Array.isArray(options.spotColors) ? options.spotColors : options.spotColors != null ? [options.spotColors] : [];
-    h.update(
-      'print-einvoice\0' +
-        JSON.stringify({
-          print: !!options.print,
-          pdfx: options.pdfx ?? null,
-          bleed: options.bleed ?? null,
-          cropMarks: options.cropMarks ?? null,
-          iccProfile: options.iccProfile ?? null,
-          iccProfileName: options.iccProfileName ?? null,
-          spotColors: spots,
-          einvoice: !!options.einvoice,
-          einvoiceXml: options.einvoiceXml ?? null,
-          einvoiceFileName: options.einvoiceFileName ?? null,
-          einvoiceConformance: options.einvoiceConformance ?? null,
-          einvoiceVersion: options.einvoiceVersion ?? null,
-        })
-    );
+    let imposeHash = null;
+    let gutterHash = null;
+    if (options.impose != null || options.gutter != null) {
+      try {
+        const normalized = normalizeImposeOption(options.impose);
+        if (normalized) {
+          imposeHash = normalized;
+          let g = options.gutter == null ? PRINT_DEFAULT_GUTTER_IN : options.gutter;
+          if (typeof g === 'string') g = g.trim() ? Number(g) : g;
+          gutterHash = typeof g === 'number' && Number.isFinite(g) ? Math.round(g * 10000) / 10000 : g;
+        } else {
+          gutterHash = options.gutter ?? null;
+        }
+      } catch {
+        imposeHash = options.impose ?? null;
+        gutterHash = options.gutter ?? null;
+      }
+    }
+    const printPayload = {
+      print: !!options.print,
+      pdfx: options.pdfx ?? null,
+      bleed: options.bleed ?? null,
+      cropMarks: options.cropMarks ?? null,
+      iccProfile: options.iccProfile ?? null,
+      iccProfileName: options.iccProfileName ?? null,
+      spotColors: spots,
+      einvoice: !!options.einvoice,
+      einvoiceXml: (() => {
+        if (options.einvoiceXml != null) return options.einvoiceXml;
+        if (options.invoiceData == null) return null;
+        try {
+          return buildCrossIndustryInvoiceXml(options.invoiceData, {
+            conformance: options.einvoiceConformance ?? undefined,
+          });
+        } catch {
+          return options.invoiceData;
+        }
+      })(),
+      einvoiceFileName: options.einvoiceFileName ?? null,
+      einvoiceConformance: options.einvoiceConformance ?? null,
+      einvoiceVersion: options.einvoiceVersion ?? null,
+    };
+    // Only present when imposition is asked for, so existing print/einvoice
+    // digests stay byte-identical for runs that do not impose.
+    if (imposeHash != null || gutterHash != null) {
+      printPayload.impose = imposeHash;
+      printPayload.gutter = gutterHash;
+    }
+    h.update('print-einvoice\0' + JSON.stringify(printPayload));
   }
   return h.digest('hex').slice(0, 16);
 }
@@ -812,6 +849,18 @@ export async function convert(inputPath, raw = {}) {
   // furniture (book/contract/invoice) without either silently winning.
   let options = raw.preset ? applyPreset(raw.preset, raw) : raw;
   options = applyProfile(options.profile, options);
+  // Structured invoice data authors the CII XML before the einvoice contract
+  // is validated, so the generated XML goes through the same inference,
+  // preflight and receipt path as a caller-supplied --einvoice-xml.
+  if (options.invoiceData != null) {
+    if (options.einvoiceXml != null) {
+      throw new Error('invoiceData cannot combine with einvoiceXml: provide structured invoice data or XML, not both');
+    }
+    const invoiceXml = buildCrossIndustryInvoiceXml(options.invoiceData, {
+      conformance: options.einvoiceConformance ?? undefined,
+    });
+    options = { ...options, einvoice: true, einvoiceXml: invoiceXml };
+  }
   // Print (PDF/X) and e-invoice (Factur-X PDF/A-3b) contracts are validated
   // before any render work: bad options, bad ICC/XML, and conflicting claims
   // must fail as usage errors, not after a browser run.
@@ -1335,6 +1384,21 @@ export async function convert(inputPath, raw = {}) {
           fillPolicy,
           sizeBytes: fs.statSync(outputs.master).size,
         }), options.maxPages);
+        if (printFinal && printFinal.imposition) {
+          const imp = printFinal.imposition;
+          verification = {
+            ...verification,
+            sourcePages: verification.pages,
+            pages: imp.sheets,
+            imposition: {
+              mode: imp.mode,
+              sourcePages: imp.sourcePages,
+              sheets: imp.sheets,
+              foldedSheets: imp.foldedSheets,
+              blankSlots: imp.blankSlots,
+            },
+          };
+        }
         let standardsValidation = null;
         const standardsClaims = claimsForPdf2(pdf2);
         if (standardsClaims.length) {
@@ -1489,10 +1553,19 @@ export async function convert(inputPath, raw = {}) {
             ? {
                 pdfa4: {
                   applied: true,
+                  claim: pdf2.pdfa4Conformance === '4f'
+                    ? 'PDF/A-4f'
+                    : pdf2.pdfa4Conformance === '4e'
+                      ? 'PDF/A-4e'
+                      : 'PDF/A-4',
                   profile: 'sRGB',
                   part: PDF_A4_PART,
                   rev: PDF_A4_REV,
-                  conformance: pdf2.pdfa4Conformance === '4f' ? PDF_A4F_CONFORMANCE : null,
+                  conformance: pdf2.pdfa4Conformance === '4f'
+                    ? PDF_A4F_CONFORMANCE
+                    : pdf2.pdfa4Conformance === '4e'
+                      ? PDF_A4E_CONFORMANCE
+                      : null,
                   flavour: pdf2.pdfa4Conformance,
                 },
               }
@@ -1519,8 +1592,9 @@ export async function convert(inputPath, raw = {}) {
         );
       }
       if (options.pdfa4 || options.tagged2) {
+        const archiveFlag = options.pdfa4Conformance === '4e' ? '--pdfa4e' : '--pdfa4';
         throw new Error(
-          '--pdfa4 and --tagged2 apply to --flow only: the PDF 2.0 structure and standards tail land on the finished single print. Pass --flow (or --layout flow).'
+          `${archiveFlag} and --tagged2 apply to --flow only: the PDF 2.0 structure and standards tail land on the finished single print. Pass --flow (or --layout flow).`
         );
       }
       if (printSpec.print || einvoiceSpec.einvoice) {
