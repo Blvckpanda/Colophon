@@ -121,8 +121,8 @@ export function openServeState(dir) {
       // Persist the transcript the API needs to rebuild itself after a
       // restart, minus what no file should hold: no tenant HTML payload
       // (lives under payloads/), no progress transcript.
-      const { htmlPath, pdfPath, progress, ...persisted } = job;
-      void htmlPath; void pdfPath; void progress;
+      const { htmlPath, pdfPath, receiptPath, proofPath, progress, ...persisted } = job;
+      void htmlPath; void pdfPath; void receiptPath; void proofPath; void progress;
       atomicWrite(this.jobFile(job.id), JSON.stringify(persisted, null, 2) + '\n');
     },
 

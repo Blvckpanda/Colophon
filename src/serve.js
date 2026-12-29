@@ -38,6 +38,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { convert, resolveGeometry } from './pipeline.js';
 import { env } from './brand.js';
+import { buildReceipt, buildProofSheetPdf, sha256Hex } from './receipt.js';
 import { formatQualityLine } from './metrics.js';
 import { applyProfile, PROFILE_NAMES } from './profiles.js';
 import { normalizePdf2Options } from './pdf2.js';
@@ -60,6 +61,8 @@ export const MAX_BODY_BYTES = 2 * 1024 * 1024;
 export const MAX_JOBS_PER_TENANT = 16;
 /** How long a finished job and its PDF stay available (ms). */
 export const DEFAULT_TTL_MS = 15 * 60 * 1000;
+/** Most concurrent SSE event streams one tenant may hold open. */
+export const MAX_EVENT_STREAMS_PER_TENANT = 4;
 
 /** Design options a client may set. Anything else is dropped, never honored. */
 export const ALLOWED_JOB_OPTIONS = [
@@ -286,6 +289,14 @@ function validateOptions(options) {
   // the converter uses, so bad claims/attachments/headers fail as 400s.
   try {
     const effective = applyProfile(out.profile, out);
+    if (effective.pageFooter != null) {
+      if (typeof effective.pageFooter !== 'string' || !effective.pageFooter.trim()) {
+        return { ok: false, error: 'pageFooter must be a non-empty string' };
+      }
+      if (effective.flow !== true) {
+        return { ok: false, error: 'pageFooter applies to flow layout only (pass flow: true or a flow profile)' };
+      }
+    }
     const headerSkipFirst = effective.pageHeaderSkipFirst ?? false;
     if (effective.pageHeader != null) {
       if (typeof effective.pageHeader !== 'string' || !effective.pageHeader.trim()) {
@@ -339,6 +350,8 @@ export function publicJob(job, baseUrl = '') {
   if (job.status === 'done') {
     out.pdfUrl = `${baseUrl}/v1/jobs/${job.id}/pdf`;
   }
+  if (job.receiptPath) out.receiptUrl = `${baseUrl}/v1/jobs/${job.id}/receipt`;
+  if (job.proofPath) out.proofUrl = `${baseUrl}/v1/jobs/${job.id}/proof`;
   if (job.progress && job.progress.length) out.progress = job.progress.slice(-5);
   return out;
 }
@@ -616,6 +629,7 @@ function buildServeJobReport(result, sizeBytes, fallbackProfile = null) {
  *   concurrency?: number          jobs in flight (default COLOPHON_SERVE_CONCURRENCY or 2)
  *   ttlMs?: number                retention for finished jobs
  *   maxJobsPerTenant?: number
+ *   maxEventStreamsPerTenant?: number  open SSE streams allowed per tenant (default 4)
  *   convertImpl?: Function        injected for tests (default: the real convert)
  *   workdir?: string              where result PDFs live
  *   stateDir?: string             opt-in durable state (keys, job journal, meter)
@@ -651,6 +665,11 @@ export async function createServeServer(options = {}) {
   const ttlMs = options.ttlMs ?? DEFAULT_TTL_MS;
   const maxJobsPerTenant = options.maxJobsPerTenant ?? MAX_JOBS_PER_TENANT;
   const maxBody = options.maxBodyBytes ?? MAX_BODY_BYTES;
+  const requestedEventStreams = Number(options.maxEventStreamsPerTenant ?? MAX_EVENT_STREAMS_PER_TENANT);
+  const maxEventStreamsPerTenant =
+    Number.isFinite(requestedEventStreams) && requestedEventStreams >= 1
+      ? Math.floor(requestedEventStreams)
+      : MAX_EVENT_STREAMS_PER_TENANT;
   const convertImpl = options.convertImpl || convert;
   const serverValidators = configuredServerValidators(options);
   // With a state dir the payloads ARE the durable store: submitted HTML and
@@ -668,6 +687,117 @@ export async function createServeServer(options = {}) {
     if (state) state.saveMeter(meter);
   };
 
+  // SSE event streams: tenant-bounded, job-scoped, closed on job deletion,
+  // TTL expiry, terminal status, and server shutdown. Event payloads use the
+  // public job view and stored progress event names only (never server paths).
+  const activeStreams = new Set();
+  const streamsByJob = new Map();
+  const streamCountByTenant = new Map();
+
+  const writeSse = (res, event, data) => {
+    if (res.writableEnded || res.destroyed) return false;
+    res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    return true;
+  };
+
+  const removeStream = (entry) => {
+    if (entry.closed) return;
+    entry.closed = true;
+    activeStreams.delete(entry);
+    const set = streamsByJob.get(entry.jobId);
+    if (set) {
+      set.delete(entry);
+      if (!set.size) streamsByJob.delete(entry.jobId);
+    }
+    const count = (streamCountByTenant.get(entry.tenant) || 1) - 1;
+    if (count > 0) streamCountByTenant.set(entry.tenant, count);
+    else streamCountByTenant.delete(entry.tenant);
+  };
+
+  const openJobEvents = (job, res) => {
+    const terminal = job.status === 'done' || job.status === 'failed';
+    const entry = {
+      jobId: job.id,
+      tenant: job.tenant,
+      res,
+      closed: false,
+      write(event, data) {
+        if (this.closed) return false;
+        return writeSse(res, event, data);
+      },
+      end() {
+        if (!res.writableEnded && !res.destroyed) res.end();
+        removeStream(entry);
+      },
+    };
+    activeStreams.add(entry);
+    streamCountByTenant.set(job.tenant, (streamCountByTenant.get(job.tenant) || 0) + 1);
+    if (!terminal) {
+      let set = streamsByJob.get(job.id);
+      if (!set) {
+        set = new Set();
+        streamsByJob.set(job.id, set);
+      }
+      set.add(entry);
+    }
+    const cleanup = () => removeStream(entry);
+    res.on('close', cleanup);
+    res.writeHead(200, {
+      'content-type': 'text/event-stream',
+      'cache-control': 'no-cache',
+      connection: 'keep-alive',
+      'x-accel-buffering': 'no',
+    });
+    res.flushHeaders?.();
+    entry.write('status', publicJob(job, ''));
+    for (const progressEvent of job.progress.slice(-5)) {
+      entry.write('progress', { id: job.id, event: progressEvent, status: job.status });
+    }
+    if (terminal) {
+      entry.write(job.status === 'done' ? 'done' : 'failed', publicJob(job, ''));
+      entry.end();
+    }
+  };
+
+  const broadcastProgress = (job, event) => {
+    const text = typeof event === 'string' ? event : String(event);
+    job.progress.push(text);
+    const set = streamsByJob.get(job.id);
+    if (!set || !set.size) return;
+    const payload = { id: job.id, event: text, status: job.status };
+    for (const entry of [...set]) entry.write('progress', payload);
+  };
+
+  const broadcastStatus = (job) => {
+    const set = streamsByJob.get(job.id);
+    if (!set || !set.size) return;
+    const payload = publicJob(job, '');
+    for (const entry of [...set]) entry.write('status', payload);
+    if (job.status === 'done' || job.status === 'failed') {
+      const terminal = job.status === 'done' ? 'done' : 'failed';
+      for (const entry of [...set]) {
+        entry.write(terminal, payload);
+        entry.end();
+      }
+    }
+  };
+
+  const closeJobStreams = (jobId, reason) => {
+    const set = streamsByJob.get(jobId);
+    if (!set || !set.size) return;
+    for (const entry of [...set]) {
+      entry.write('closed', { id: jobId, reason });
+      entry.end();
+    }
+  };
+
+  const closeAllStreams = (reason) => {
+    for (const entry of [...activeStreams]) {
+      entry.write('closed', { id: entry.jobId, reason });
+      entry.end();
+    }
+  };
+
   const runJob = async (job) => {
     const out = path.join(workdir, `${job.id}.pdf`);
     const input = job.input.kind === 'html' ? job.htmlPath : job.input.value;
@@ -682,7 +812,7 @@ export async function createServeServer(options = {}) {
         offline: !!options.offline,
         _noLocalAssets: true,
         verify: true,
-        onProgress: (event) => job.progress.push(event),
+        onProgress: (event) => broadcastProgress(job, event),
       });
     } catch (e) {
       throw new Error(redactText(e && e.message ? e.message : String(e), validatorSecrets));
@@ -693,14 +823,54 @@ export async function createServeServer(options = {}) {
     } catch {
       stats = null;
     }
+    if (stats) job.pdfPath = out;
+    // The receipt and proof sheet are generated from the finished artifact
+    // BEFORE any verification throw, so a failed-verification job still has
+    // its evidence available through /receipt and /proof. Both are redacted
+    // before the proof is built so no server path enters either artifact.
+    let artifacts = null;
+    let artifactError = null;
+    if (stats) {
+      try {
+        const receiptResult = result && typeof result === 'object'
+          ? { ...result, master: result.master || out }
+          : { master: out };
+        const builtReceipt = buildReceipt(receiptResult, {
+          input: job.input && typeof job.input.value === 'string' ? job.input.value : null,
+        });
+        const receipt = redactServerPaths(builtReceipt, validatorSecrets);
+        const receiptText = JSON.stringify(receipt, null, 2) + '\n';
+        const proofBytes = await buildProofSheetPdf(receipt);
+        const receiptPath = path.join(workdir, `${job.id}.receipt.json`);
+        const proofPath = path.join(workdir, `${job.id}.proof.pdf`);
+        fs.writeFileSync(receiptPath, receiptText);
+        fs.writeFileSync(proofPath, proofBytes);
+        job.receiptPath = receiptPath;
+        job.proofPath = proofPath;
+        artifacts = {
+          pdf: {
+            sha256: receipt.output.sha256,
+            bytes: receipt.output.bytes,
+            pages: receipt.output.pages,
+          },
+          receipt: { sha256: sha256Hex(receiptText), bytes: Buffer.byteLength(receiptText) },
+          proof: { sha256: sha256Hex(proofBytes), bytes: proofBytes.length },
+        };
+      } catch (e) {
+        artifactError = redactText(e && e.message ? e.message : String(e), validatorSecrets);
+      }
+    }
     const report = redactServerPaths(
-      buildServeJobReport(result, stats ? stats.size : null, job.options.profile || null),
+      {
+        ...buildServeJobReport(result, stats ? stats.size : null, job.options.profile || null),
+        ...(artifacts ? { artifacts } : {}),
+        ...(artifactError ? { artifactsError: artifactError } : {}),
+      },
       validatorSecrets
     );
     // Record the report before any failure throw: a failed standards gate or
     // verification still has to expose its claims/verdict through GET /jobs/:id.
     job.report = report;
-    if (stats) job.pdfPath = out;
     // A job that converts but fails its own verification is a FAILED job: the
     // API's contract is a verified PDF, not merely a PDF.
     if (result.verification && result.verification.ok === false) {
@@ -733,6 +903,7 @@ export async function createServeServer(options = {}) {
         meterPersist();
       }
       if (state) state.saveJob(job);
+      broadcastStatus(job);
     },
   });
 
@@ -741,7 +912,7 @@ export async function createServeServer(options = {}) {
   // idempotent for its inputs), and fail honestly what lost its bytes.
   if (state) {
     for (const persisted of state.loadJobs()) {
-      const job = { ...persisted, progress: [], htmlPath: null, pdfPath: null };
+      const job = { ...persisted, progress: [], htmlPath: null, pdfPath: null, receiptPath: null, proofPath: null };
       if (job.input && job.input.kind === 'html') {
         if (state.payloadExists(job.id, 'html')) job.htmlPath = state.payloadPath(job.id, 'html');
         else if (job.status === 'queued' || job.status === 'running') {
@@ -751,13 +922,17 @@ export async function createServeServer(options = {}) {
           state.saveJob(job);
         }
       }
-      if (job.status === 'done') {
-        if (state.payloadExists(job.id, 'pdf')) job.pdfPath = state.payloadPath(job.id, 'pdf');
-        else {
-          job.status = 'failed';
-          job.error = job.error || 'result lost on restart (the PDF was not on disk)';
-          state.saveJob(job);
-        }
+      if (state.payloadExists(job.id, 'pdf')) job.pdfPath = state.payloadPath(job.id, 'pdf');
+      if (job.status === 'done' && !job.pdfPath) {
+        job.status = 'failed';
+        job.error = job.error || 'result lost on restart (the PDF was not on disk)';
+        state.saveJob(job);
+      }
+      // Receipt/proof files restore with the artifact they describe; a failed
+      // verification job keeps its PDF (and evidence) across a restart.
+      if (job.pdfPath && (job.status === 'done' || job.status === 'failed')) {
+        if (state.payloadExists(job.id, 'receipt.json')) job.receiptPath = state.payloadPath(job.id, 'receipt.json');
+        if (state.payloadExists(job.id, 'proof.pdf')) job.proofPath = state.payloadPath(job.id, 'proof.pdf');
       }
       jobs.set(job.id, job);
     }
@@ -770,13 +945,18 @@ export async function createServeServer(options = {}) {
   }
 
   const countFor = (tenant) => [...jobs.values()].filter((j) => j.tenant === tenant).length;
+  const removeJobFiles = (job) => {
+    for (const file of [job.pdfPath, job.htmlPath, job.receiptPath, job.proofPath]) {
+      if (file && fs.existsSync(file)) fs.rmSync(file, { force: true });
+    }
+  };
   const sweep = () => {
     const now = Date.now();
     for (const [id, job] of jobs) {
       if (!job.finishedAt) continue;
       if (now - Date.parse(job.finishedAt) < ttlMs) continue;
-      if (job.pdfPath && fs.existsSync(job.pdfPath)) fs.rmSync(job.pdfPath, { force: true });
-      if (job.htmlPath && fs.existsSync(job.htmlPath)) fs.rmSync(job.htmlPath, { force: true });
+      closeJobStreams(id, 'expired');
+      removeJobFiles(job);
       jobs.delete(id);
       if (state) state.dropJob(id);
     }
@@ -835,7 +1015,7 @@ export async function createServeServer(options = {}) {
         return;
       }
       if (!route.startsWith('/v1/')) {
-        json(res, 404, { error: 'not found', hint: 'GET /healthz, GET /v1/me, POST /v1/jobs, GET /v1/jobs/:id, GET /v1/jobs/:id/pdf' });
+        json(res, 404, { error: 'not found', hint: 'GET /healthz, GET /v1/me, POST /v1/jobs, GET /v1/jobs/:id, GET /v1/jobs/:id/pdf, GET /v1/jobs/:id/receipt, GET /v1/jobs/:id/proof, GET /v1/jobs/:id/events' });
         return;
       }
 
@@ -897,6 +1077,9 @@ export async function createServeServer(options = {}) {
           options: valid.options,
           progress: [],
           htmlPath: null,
+          pdfPath: null,
+          receiptPath: null,
+          proofPath: null,
         };
         if (valid.input.kind === 'html') {
           // Materialize the submitted HTML in the server's own workdir: the
@@ -921,7 +1104,7 @@ export async function createServeServer(options = {}) {
         return;
       }
 
-      const match = /^\/v1\/jobs\/([^/]+)(\/pdf)?$/.exec(route);
+      const match = /^\/v1\/jobs\/([^/]+)(\/(pdf|receipt|proof|events))?$/.exec(route);
       if (match) {
         const job = jobs.get(match[1]);
         // 404 rather than 403 for another tenant's job: whether an id exists is
@@ -930,18 +1113,49 @@ export async function createServeServer(options = {}) {
           json(res, 404, { error: 'no such job' });
           return;
         }
-        if (match[2]) {
+        const resource = match[2] ? match[2].slice(1) : null;
+        if (resource) {
           if (req.method !== 'GET') {
             json(res, 405, { error: 'use GET' });
             return;
           }
-          if (job.status !== 'done' || !job.pdfPath) {
+          if (resource === 'events') {
+            if ((streamCountByTenant.get(auth.tenant) || 0) >= maxEventStreamsPerTenant) {
+              json(res, 429, {
+                error: `too many open event streams for this tenant (${maxEventStreamsPerTenant})`,
+                hint: 'close an existing stream or retry shortly',
+              });
+              return;
+            }
+            openJobEvents(job, res);
+            return;
+          }
+          if (resource === 'pdf') {
+            if (job.status !== 'done' || !job.pdfPath) {
+              json(res, 409, { error: `job is ${job.status}`, status: job.status });
+              return;
+            }
+            const bytes = fs.readFileSync(job.pdfPath);
+            res.writeHead(200, {
+              'content-type': 'application/pdf',
+              'content-length': bytes.length,
+              'cache-control': 'no-store',
+            });
+            res.end(bytes);
+            return;
+          }
+          // Receipt and proof exist for a finished artifact, including a
+          // failed-verification job; queued/running or a conversion error with
+          // no artifact answers 409 like the PDF route.
+          const artifactPath = resource === 'receipt' ? job.receiptPath : job.proofPath;
+          const finished = job.status === 'done' || job.status === 'failed';
+          if (!finished || !artifactPath || !fs.existsSync(artifactPath)) {
             json(res, 409, { error: `job is ${job.status}`, status: job.status });
             return;
           }
-          const bytes = fs.readFileSync(job.pdfPath);
+          const bytes = fs.readFileSync(artifactPath);
           res.writeHead(200, {
-            'content-type': 'application/pdf',
+            'content-type': resource === 'receipt' ? 'application/json; charset=utf-8' : 'application/pdf',
             'content-length': bytes.length,
             'cache-control': 'no-store',
           });
@@ -953,8 +1167,8 @@ export async function createServeServer(options = {}) {
           return;
         }
         if (req.method === 'DELETE') {
-          if (job.pdfPath && fs.existsSync(job.pdfPath)) fs.rmSync(job.pdfPath, { force: true });
-          if (job.htmlPath && fs.existsSync(job.htmlPath)) fs.rmSync(job.htmlPath, { force: true });
+          closeJobStreams(job.id, 'deleted');
+          removeJobFiles(job);
           jobs.delete(job.id);
           if (state) state.dropJob(job.id);
           json(res, 200, { id: job.id, deleted: true });
@@ -966,7 +1180,7 @@ export async function createServeServer(options = {}) {
 
       json(res, 404, {
         error: 'not found',
-        hint: 'GET /v1/me, POST /v1/jobs, GET /v1/jobs/:id, GET /v1/jobs/:id/pdf',
+        hint: 'GET /v1/me, POST /v1/jobs, GET /v1/jobs/:id, GET /v1/jobs/:id/pdf, GET /v1/jobs/:id/receipt, GET /v1/jobs/:id/proof, GET /v1/jobs/:id/events',
       });
     } catch (e) {
       const status = e && e.status ? e.status : 500;
@@ -991,7 +1205,11 @@ export async function createServeServer(options = {}) {
     async close() {
       clearInterval(sweeper);
       queue.stop();
-      await new Promise((resolve) => server.close(resolve));
+      closeAllStreams('server-close');
+      await new Promise((resolve) => {
+        server.close(resolve);
+        server.closeIdleConnections?.();
+      });
       // A temp workdir is the server's to clean; an operator-named state dir is
       // NOT: its journal is what makes the next start a restart, not a reset.
       if (ownsWorkdir) fs.rmSync(workdir, { recursive: true, force: true });
@@ -1011,6 +1229,7 @@ export function servePolicy(options = {}) {
     ttlMs: options.ttlMs ?? DEFAULT_TTL_MS,
     maxJobsPerTenant: options.maxJobsPerTenant ?? MAX_JOBS_PER_TENANT,
     maxBodyBytes: options.maxBodyBytes ?? MAX_BODY_BYTES,
+    maxEventStreamsPerTenant: options.maxEventStreamsPerTenant ?? MAX_EVENT_STREAMS_PER_TENANT,
     offline: !!options.offline,
     stateDir: options.stateDir ?? null,
   };

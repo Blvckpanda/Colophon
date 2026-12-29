@@ -66,7 +66,8 @@ Options:
                        micro-scale ladder, reported), or loose (keep-together
                        wins, gaps accepted)
   --toc                Generate a Contents page with per-section sheet numbers
-  --page-footer <t>   With --flow: static running footer in the bottom margin
+  --page-footer <t>   With --flow: running footer in the bottom margin; supports
+                       {page}, {pages}, and {title} placeholders
   --page-header <t>   With --flow: running header in the top margin; supports
                        {page}, {pages}, and {title} placeholders
   --skip-first-page-header
@@ -878,7 +879,9 @@ function convertOptions() {
     usageError(`--fill ${opts.fill} applies to --flow only (section mode never flows)`);
   }
   if (args.has('--page-footer')) {
-    opts.pageFooter = args.value('--page-footer');
+    const footer = args.value('--page-footer');
+    if (!String(footer || '').trim()) usageError('--page-footer expects a non-empty string');
+    opts.pageFooter = footer;
   }
   if ((opts.pageFooter || opts.footerFromTitle) && !opts.flow) {
     usageError('--page-footer (and a preset running footer) applies to --flow only');

@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { convert, resolveGeometry } from '../src/pipeline.js';
 import { findChromium } from '../src/browser.js';
 import { extractPages } from '../src/verify.js';
-import { analyzeFlowPdf, flowCss, buildFlowDocument, verifyFlow, mapSectionsToPages, flowOutlineEntries, resolvePageHeader } from '../src/flow.js';
+import { analyzeFlowPdf, flowCss, buildFlowDocument, verifyFlow, mapSectionsToPages, flowOutlineEntries, resolvePageHeader, resolvePageFooter } from '../src/flow.js';
 import { buildTocHtml, estimateTocPages, escapeHtml } from '../src/toc.js';
 import { applyPreset, PRESET_NAMES, PRESETS, presetDefaults } from '../src/presets.js';
 import { PDFDocument, PDFName } from 'pdf-lib';
@@ -52,6 +52,35 @@ test('a preset running footer resolves from the document title at run time', asy
   );
   assert.ok(pages[0].includes('1 /'), 'contract also carries page numbers');
   assert.equal(r.pageFooter, 'flow prose');
+});
+
+test('a running footer prints {page}, {pages}, and {title} placeholders in the bottom margin', async (t) => {
+  if (!findChromium()) return t.skip('Chromium not available');
+  const src = path.join(OUT, 'footer-flow.html');
+  const paragraphs = Array.from(
+    { length: 80 },
+    (_, i) => `<p>Running footer flow line ${i + 1} keeps this document on several sheets.</p>`
+  ).join('');
+  fs.writeFileSync(
+    src,
+    '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Annual Report</title>' +
+      '<style>body{font:14px sans-serif;margin:0}main{max-width:698px;margin:0 auto}p{margin:0 0 10px}</style>' +
+      `</head><body><main>${paragraphs}</main></body></html>`
+  );
+  const r = await convert(src, {
+    out: out('footer-placeholders.pdf'),
+    flow: true,
+    pageFooter: 'RUNNING-FOOT {page} / {pages} {title}',
+  });
+  assert.equal(r.pageFooter, 'RUNNING-FOOT {page} / {pages} Annual Report');
+  assert.equal(r.flow.pageFooter, r.pageFooter);
+  const pages = await extractPages(r.master);
+  assert.ok(pages.length >= 2, `footer fixture must span multiple sheets (got ${pages.length})`);
+  for (let i = 0; i < pages.length; i++) {
+    assert.ok(pages[i].includes('RUNNING-FOOT'), `footer missing from sheet ${i + 1}`);
+    assert.ok(pages[i].includes(`${i + 1} / ${pages.length}`), `page counter missing from footer on sheet ${i + 1}`);
+    assert.ok(pages[i].includes('Annual Report'), `title placeholder missing from footer on sheet ${i + 1}`);
+  }
 });
 
 test('a running header prints placeholders in the top margin and can skip page 1', async (t) => {
@@ -211,6 +240,38 @@ test('page header: title resolves while page counters stay engine placeholders; 
   assert.ok(dollarDoc.includes(dollarBody), 'buildFlowDocument must not expand $& in bodyHtml');
   assert.equal((dollarDoc.match(/<main>/g) || []).length, 1, 'bodyHtml $& must not duplicate <main>');
   assert.equal((dollarDoc.match(/<\/head>/g) || []).length, 1, 'header $& must not duplicate </head>');
+});
+
+test('page footer: title resolves while page counters stay engine placeholders', () => {
+  assert.equal(
+    resolvePageFooter('ACME {title} — {page} / {pages}', 'Annual Report'),
+    'ACME Annual Report — {page} / {pages}'
+  );
+  assert.equal(resolvePageFooter('Static', 'Ignored'), 'Static');
+  assert.equal(resolvePageFooter(null, 'Ignored'), null);
+  const css = flowCss({
+    pageFooter: 'ACME {title} — {page} of {pages}',
+    pageHeaderTitle: 'Annual Report',
+  });
+  assert.match(css, /@bottom-left \{ content: /);
+  assert.match(css, /counter\(page\)/);
+  assert.match(css, /counter\(pages\)/);
+  assert.match(css, /"Annual Report"/);
+  assert.doesNotMatch(css, /\{title\}/);
+  const viaTitle = flowCss({ pageFooter: 'Foot {title} {page}', title: 'Doc Title' });
+  assert.match(viaTitle, /"Doc Title"/);
+  assert.doesNotMatch(viaTitle, /\{title\}/);
+});
+
+test('page footer options are flow-only and must be non-empty', async () => {
+  await assert.rejects(
+    () => convert(fixture('flow-prose.html'), { out: out('footer-no-flow.pdf'), pageFooter: 'Footer {page}' }),
+    /pageFooter applies to --flow only/
+  );
+  await assert.rejects(
+    () => convert(fixture('flow-prose.html'), { out: out('footer-empty.pdf'), flow: true, pageFooter: '   ' }),
+    /pageFooter must be a non-empty string/
+  );
 });
 
 test('page header options are flow-only and skip-first requires a header', async () => {

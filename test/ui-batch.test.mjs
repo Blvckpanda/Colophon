@@ -12,10 +12,15 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import {
   validateBatchRequest,
   buildStoredZip,
   safeBatchBase,
+  batchDownloadEntries,
+  batchDownloadManifest,
+  batchDownloadPackage,
+  batchRecordVerification,
 } from '../src/ui/batch.js';
 import { createUiServer } from '../src/ui/server.js';
 import { PROFILE_NAMES } from '../src/profiles.js';
@@ -100,6 +105,43 @@ test('ui batch: validateBatchRequest accepts template-only and CSV/JSON data', (
   assert.match(json.spec.records[1].html, /Grace — 20/);
 });
 
+test('ui batch: snapshot record verification summarizes receipt checks and statuses', () => {
+  const passed = batchRecordVerification({
+    status: 'passed',
+    receipt: { status: 'passed', checks: [{ ok: true }, { ok: true }, { ok: false }] },
+  });
+  assert.deepEqual(passed, {
+    ok: true,
+    status: 'passed',
+    passed: 2,
+    failed: 1,
+    total: 3,
+    summary: 'Verification passed (2 passed, 1 failed)',
+  });
+  const failed = batchRecordVerification({ status: 'failed', error: 'verification failed', receipt: null });
+  assert.deepEqual(failed, {
+    ok: false,
+    status: 'failed',
+    passed: 0,
+    failed: 0,
+    total: 0,
+    summary: 'verification failed',
+  });
+  const queued = batchRecordVerification({ status: 'queued' });
+  assert.deepEqual(queued, {
+    ok: false,
+    status: 'queued',
+    passed: 0,
+    failed: 0,
+    total: 0,
+    summary: 'Queued',
+  });
+  const converting = batchRecordVerification({ status: 'converting' });
+  assert.equal(converting.summary, 'Converting');
+  const noReceiptPassed = batchRecordVerification({ status: 'passed' });
+  assert.equal(noReceiptPassed.summary, 'Verification passed');
+});
+
 test('ui batch: validateBatchRequest fails loudly on bad input', () => {
   const good = { template: { name: 't.html', html: '<p>{{name}}</p>' } };
   const cases = [
@@ -151,6 +193,145 @@ test('ui batch: output names are safe and the stored ZIP is deterministic and pa
   assert.equal(utf8Zip.readUInt16LE(6), 0x0800, 'non-ASCII entry sets UTF-8 flag bit 11');
 });
 
+test('ui batch: download entries include existing receipts and proof sheets with PDF-only fallback', () => {
+  const files = new Map([
+    ['/batch/invoice-001.pdf', Buffer.from('%PDF-1')],
+    ['/batch/invoice-001.receipt.json', Buffer.from('{"receiptId":"rcpt_1"}')],
+    ['/batch/invoice-001-proof.pdf', Buffer.from('%PDF-proof-1')],
+    ['/batch/invoice-002.pdf', Buffer.from('%PDF-2')],
+    ['/batch/invoice-003.receipt.json', Buffer.from('{"receiptId":"rcpt_3"}')],
+    ['/batch/invoice-003-proof.pdf', Buffer.from('%PDF-proof-3')],
+    ['/batch/invoice-004.pdf', Buffer.from('%PDF-4')],
+    ['/batch/invoice-004.receipt.json', Buffer.from('{"receiptId":"rcpt_4"}')],
+  ]);
+  const io = {
+    existsSync: (p) => files.has(p),
+    readFileSync: (p) => files.get(p),
+  };
+  const batch = {
+    template: { name: 'invoice.html' },
+    options: { profile: 'document', maxPages: 2 },
+    records: [
+      {
+        index: 1,
+        label: 'invoice.html#001',
+        status: 'passed',
+        receiptId: 'rcpt_1',
+        pdfReady: true,
+        pdfPath: '/batch/invoice-001.pdf',
+        receiptReady: true,
+        receiptPath: '/batch/invoice-001.receipt.json',
+        proofReady: true,
+        proofPath: '/batch/invoice-001-proof.pdf',
+      },
+      {
+        index: 2,
+        label: 'invoice.html#002',
+        status: 'passed',
+        receiptId: 'rcpt_2',
+        pdfReady: true,
+        pdfPath: '/batch/invoice-002.pdf',
+        receiptReady: false,
+        receiptPath: '/batch/invoice-002.receipt.json',
+        proofReady: false,
+        proofPath: '/batch/invoice-002-proof.pdf',
+      },
+      {
+        index: 3,
+        label: 'invoice.html#003',
+        status: 'failed',
+        receiptId: 'rcpt_3',
+        pdfReady: false,
+        pdfPath: '/batch/invoice-003.pdf',
+        receiptReady: true,
+        receiptPath: '/batch/invoice-003.receipt.json',
+        proofReady: true,
+        proofPath: '/batch/invoice-003-proof.pdf',
+      },
+      {
+        index: 4,
+        label: 'invoice.html#004',
+        status: 'failed',
+        receiptId: 'rcpt_4',
+        pdfReady: true,
+        pdfPath: '/batch/invoice-004.pdf',
+        receiptReady: true,
+        receiptPath: '/batch/invoice-004.receipt.json',
+        proofReady: true,
+        proofPath: '/batch/invoice-004-proof.pdf',
+      },
+    ],
+  };
+  const entries = batchDownloadEntries(batch, io);
+  assert.deepEqual(entries.map((e) => e.name), [
+    'invoice-001.pdf',
+    'invoice-001.receipt.json',
+    'invoice-001-proof.pdf',
+    'invoice-002.pdf',
+    'invoice-004.pdf',
+    'invoice-004.receipt.json',
+  ]);
+  assert.deepEqual(entries.map((e) => e.data.toString()), [
+    '%PDF-1',
+    '{"receiptId":"rcpt_1"}',
+    '%PDF-proof-1',
+    '%PDF-2',
+    '%PDF-4',
+    '{"receiptId":"rcpt_4"}',
+  ]);
+  for (const entry of entries) {
+    assert.ok(!/[\\/]|\.\./.test(entry.name), `safe entry name ${entry.name}`);
+  }
+
+  const pkg = batchDownloadPackage(batch, io);
+  assert.equal(pkg.ok, true);
+  assert.deepEqual(pkg.entries.map((e) => e.name), [
+    'invoice-001.pdf',
+    'invoice-001.receipt.json',
+    'invoice-001-proof.pdf',
+    'invoice-002.pdf',
+    'invoice-004.pdf',
+    'invoice-004.receipt.json',
+    'manifest.json',
+  ]);
+  const zip = buildStoredZip(pkg.entries);
+  const parsed = readStoredZip(zip);
+  assert.deepEqual(parsed.map((e) => e.name), pkg.entries.map((e) => e.name));
+  const manifest = JSON.parse(parsed[parsed.length - 1].data.toString('utf8'));
+  assert.equal(parsed[parsed.length - 1].data.toString('utf8'), JSON.stringify(pkg.manifest, null, 2) + '\n');
+  assert.equal(manifest.schema, 'colophon-batch-manifest');
+  assert.equal(manifest.schemaVersion, '1.0');
+  assert.equal(manifest.template, 'invoice.html');
+  assert.equal(manifest.profile, 'document');
+  assert.equal(manifest.maxPages, 2);
+  assert.deepEqual(manifest.records, [
+    { index: 1, label: 'invoice.html#001', status: 'passed', receiptId: 'rcpt_1' },
+    { index: 2, label: 'invoice.html#002', status: 'passed', receiptId: 'rcpt_2' },
+    { index: 4, label: 'invoice.html#004', status: 'failed', receiptId: 'rcpt_4' },
+  ]);
+  assert.deepEqual(manifest.files.map((f) => f.name), [
+    'invoice-001.pdf',
+    'invoice-001.receipt.json',
+    'invoice-001-proof.pdf',
+    'invoice-002.pdf',
+    'invoice-004.pdf',
+    'invoice-004.receipt.json',
+  ]);
+  assert.deepEqual(manifest.files.map((f) => f.kind), ['pdf', 'receipt', 'proof', 'pdf', 'pdf', 'receipt']);
+  assert.deepEqual(manifest.files.map((f) => f.recordIndex), [1, 1, 1, 2, 4, 4]);
+  for (let i = 0; i < manifest.files.length; i++) {
+    const file = manifest.files[i];
+    assert.equal(file.bytes, parsed[i].data.length);
+    assert.equal(file.sha256, crypto.createHash('sha256').update(parsed[i].data).digest('hex'));
+  }
+  const pkgAgain = batchDownloadPackage(batch, io);
+  assert.deepEqual(pkgAgain.manifest, manifest);
+  assert.equal(buildStoredZip(pkgAgain.entries).equals(zip), true, 'manifest and archive bytes are deterministic');
+  assert.deepEqual(batchDownloadManifest(batch, entries), manifest);
+  assert.deepEqual(batchDownloadEntries({ records: [] }, io), []);
+  assert.deepEqual(batchDownloadPackage({ records: [] }, io), { ok: false, entries: [], manifest: null });
+});
+
 /* ---------------------------------------------------------------- HTTP/UI */
 
 test('ui batch: page carries the batch screen contract without external scripts', async () => {
@@ -184,7 +365,19 @@ test('ui batch: page carries the batch screen contract without external scripts'
       'status-pill',
       'Open PDF',
       'View receipt',
+      'Proof sheet',
       'Retry',
+      'Details',
+      'Hide details',
+      'record-detail',
+      'record-detail-error',
+      'renderRowDetails',
+      'batchDetailLine',
+      'Verification',
+      'Output size',
+      'Receipt status',
+      'Receipt id',
+      'Not available',
       'Download all',
       'No batch yet',
     ]) {
@@ -211,6 +404,7 @@ test('ui batch: every batch route requires the token and validation errors are l
       ['GET', '/batch/abc/download'],
       ['GET', '/batch/abc/records/1/pdf'],
       ['GET', '/batch/abc/records/1/receipt'],
+      ['GET', '/batch/abc/records/1/proof'],
       ['POST', '/batch/abc/records/1/retry'],
     ]) {
       const res = await fetch(url + path, { method, headers: { connection: 'close' } });
@@ -327,10 +521,18 @@ test('ui batch: real records convert, serve PDFs/receipts, zip, retry and fail h
       assert.match(rec.receiptId, /^rcpt_[0-9a-f]{24}$/);
       assert.equal(rec.hasPdf, true);
       assert.equal(rec.hasReceipt, true);
+      assert.equal(rec.hasProof, true);
       assert.ok(rec.bytes > 0);
       assert.equal(rec.error, null);
       assert.equal(rec.pdfUrl, `/batch/${id}/records/${rec.index}/pdf`);
       assert.equal(rec.receiptUrl, `/batch/${id}/records/${rec.index}/receipt`);
+      assert.equal(rec.proofUrl, `/batch/${id}/records/${rec.index}/proof`);
+      assert.equal(rec.verification.ok, true);
+      assert.equal(rec.verification.status, 'passed');
+      assert.ok(rec.verification.passed > 0);
+      assert.equal(rec.verification.failed, 0);
+      assert.ok(rec.verification.total >= rec.verification.passed);
+      assert.match(rec.verification.summary, /Verification passed/);
     }
 
     const pdfRes = await fetch(`${url}${done.records[0].pdfUrl}?key=${TOKEN}`);
@@ -350,13 +552,78 @@ test('ui batch: real records convert, serve PDFs/receipts, zip, retry and fail h
     assert.equal(recJson.receipt.output.file, 'invoice-001.pdf');
     assert.equal(recJson.receipt.receiptId, done.records[0].receiptId);
 
+    const proofRes = await fetch(`${url}${done.records[0].proofUrl}?key=${TOKEN}`);
+    assert.equal(proofRes.status, 200);
+    assert.match(proofRes.headers.get('content-type'), /application\/pdf/);
+    assert.match(proofRes.headers.get('content-disposition'), /inline; filename="invoice-001-proof\.pdf"/);
+    const proofBytes = Buffer.from(await proofRes.arrayBuffer());
+    assert.equal(proofBytes.subarray(0, 5).toString(), '%PDF-');
+    assert.ok(proofBytes.length > 100);
+    const proofAgain = Buffer.from(
+      await (await fetch(`${url}${done.records[0].proofUrl}?key=${TOKEN}`)).arrayBuffer()
+    );
+    assert.equal(Buffer.compare(proofAgain, proofBytes), 0, 'proof sheet is deterministic');
+
     const zipRes = await fetch(`${url}${done.downloadUrl}?key=${TOKEN}`);
     assert.equal(zipRes.status, 200);
     assert.match(zipRes.headers.get('content-type'), /application\/zip/);
     assert.match(zipRes.headers.get('content-disposition'), /attachment; filename="invoice-batch\.zip"/);
-    const zipEntries = readStoredZip(Buffer.from(await zipRes.arrayBuffer()));
-    assert.deepEqual(zipEntries.map((e) => e.name), ['invoice-001.pdf', 'invoice-002.pdf']);
+    const zipBytes = Buffer.from(await zipRes.arrayBuffer());
+    const zipEntries = readStoredZip(zipBytes);
+    assert.deepEqual(zipEntries.map((e) => e.name), [
+      'invoice-001.pdf',
+      'invoice-001.receipt.json',
+      'invoice-001-proof.pdf',
+      'invoice-002.pdf',
+      'invoice-002.receipt.json',
+      'invoice-002-proof.pdf',
+      'manifest.json',
+    ]);
+    for (const entry of zipEntries) {
+      assert.ok(!/[\\/]|\.\./.test(entry.name), `safe ZIP entry name ${entry.name}`);
+    }
     assert.equal(zipEntries[0].data.equals(pdfBytes), true);
+    assert.deepEqual(JSON.parse(zipEntries[1].data.toString('utf8')), recJson.receipt);
+    assert.equal(zipEntries[2].data.equals(proofBytes), true);
+    const rec2 = done.records[1];
+    const rec2Json = await (await fetch(`${url}${rec2.receiptUrl}?key=${TOKEN}`)).json();
+    assert.deepEqual(JSON.parse(zipEntries[4].data.toString('utf8')), rec2Json.receipt);
+    const proof2 = Buffer.from(await (await fetch(`${url}${rec2.proofUrl}?key=${TOKEN}`)).arrayBuffer());
+    assert.equal(zipEntries[5].data.equals(proof2), true);
+    assert.equal(zipEntries[3].data.subarray(0, 5).toString(), '%PDF-');
+    const manifest = JSON.parse(zipEntries[6].data.toString('utf8'));
+    assert.equal(manifest.schema, 'colophon-batch-manifest');
+    assert.equal(manifest.schemaVersion, '1.0');
+    assert.equal(manifest.template, 'invoice.html');
+    assert.equal(manifest.profile, 'web');
+    assert.equal(manifest.maxPages, null);
+    assert.deepEqual(manifest.records, [
+      { index: 1, label: 'invoice.html#001', status: 'passed', receiptId: done.records[0].receiptId },
+      { index: 2, label: 'invoice.html#002', status: 'passed', receiptId: done.records[1].receiptId },
+    ]);
+    assert.deepEqual(
+      manifest.files.map((f) => f.name),
+      zipEntries.slice(0, -1).map((e) => e.name)
+    );
+    assert.deepEqual(
+      manifest.files.map((f) => f.kind),
+      ['pdf', 'receipt', 'proof', 'pdf', 'receipt', 'proof']
+    );
+    assert.deepEqual(
+      manifest.files.map((f) => f.recordIndex),
+      [1, 1, 1, 2, 2, 2]
+    );
+    for (let i = 0; i < manifest.files.length; i++) {
+      assert.equal(manifest.files[i].bytes, zipEntries[i].data.length);
+      assert.equal(
+        manifest.files[i].sha256,
+        crypto.createHash('sha256').update(zipEntries[i].data).digest('hex')
+      );
+    }
+    const zipAgain = Buffer.from(
+      await (await fetch(`${url}${done.downloadUrl}?key=${TOKEN}`)).arrayBuffer()
+    );
+    assert.equal(zipAgain.equals(zipBytes), true, 'batch ZIP is deterministic');
 
     const missingRecord = await fetch(`${url}/batch/${id}/records/99/pdf?key=${TOKEN}`);
     assert.equal(missingRecord.status, 404);
@@ -403,8 +670,37 @@ test('ui batch: real records convert, serve PDFs/receipts, zip, retry and fail h
     assert.match(failedRec.error, /einvoice requires einvoiceXml/);
     assert.equal(failedRec.hasPdf, false);
     assert.equal(failedRec.hasReceipt, false);
+    assert.equal(failedRec.hasProof, false);
+    assert.equal(failedRec.proofUrl, null);
     assert.equal(failedRec.receiptStatus, null);
+    assert.equal(failedRec.verification.ok, false);
+    assert.equal(failedRec.verification.status, 'failed');
+    assert.equal(failedRec.verification.total, 0);
+    assert.match(failedRec.verification.summary, /einvoice requires einvoiceXml/);
     assert.equal((await fetch(`${url}/batch/${failedDone.id}/records/1/pdf?key=${TOKEN}`)).status, 404);
+    assert.equal((await fetch(`${url}/batch/${failedDone.id}/records/1/proof?key=${TOKEN}`)).status, 404);
+    const failedZip = await fetch(`${url}/batch/${failedDone.id}/download?key=${TOKEN}`);
+    assert.equal(failedZip.status, 404);
+    assert.deepEqual(await failedZip.json(), { ok: false, error: 'no PDFs ready to download' });
+
+    // Retry failed re-queues the failed batch record through the history action.
+    const retryFailed = await postJson('/history/retry-failed', {});
+    assert.equal(retryFailed.status, 200, JSON.stringify(retryFailed.body));
+    assert.equal(retryFailed.body.ok, true);
+    assert.ok(retryFailed.body.retried >= 1);
+    const failedAgain = await waitBatch(failedDone.id);
+    assert.equal(failedAgain.records[0].status, 'failed');
+    const historyAfterRetry = await (await fetch(`${url}/history?key=${TOKEN}`)).json();
+    assert.ok(historyAfterRetry.history.some((entry) => entry.kind === 'batch' && entry.status === 'failed'));
+
+    // Clear history removes the session batches and their artifacts.
+    const clearRes = await fetch(`${url}/history?key=${TOKEN}`, { method: 'DELETE' });
+    assert.equal(clearRes.status, 200);
+    const cleared = await clearRes.json();
+    assert.equal(cleared.ok, true);
+    assert.ok(cleared.cleared >= 1);
+    assert.deepEqual(cleared.history, []);
+    assert.equal((await fetch(`${url}/batch/${id}?key=${TOKEN}`)).status, 404);
   } finally {
     await closeUi(server);
   }

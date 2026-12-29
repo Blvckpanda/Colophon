@@ -21,8 +21,8 @@ Legacy `TYMPAN_KEYS` is still read as a fallback; `COLOPHON_KEYS` wins.
 | **Results** | PDFs + submitted HTML in a temp dir, deleted with the job; with `--state-dir` they live under `payloads/` and survive | Object storage with lifecycle rules |
 | **Retention** | TTL (default 15 min) swept by a timer; `DELETE /v1/jobs/:id` releases early; the journal row is dropped with the bytes | Configurable per-plan retention, audited |
 | **Quota/billing** | Per-tenant job ceiling plus a meter (submitted/succeeded/failed, pages, bytes, convert ms), persisted with `--state-dir`, reported on `/v1/me` | Plans, invoices, rate limits, fair-share |
-| **Observability** | `/healthz`, startup line, job progress | Request logs, metrics, traces |
-| **Receipts/proofs** | Not exposed through the HTTP job API; use the CLI/library | Job receipts/proofs as downloadable artifacts |
+| **Observability** | `/healthz`, startup line, job progress, and `GET /v1/jobs/:id/events` SSE stream (`status`, `progress`, terminal `done`/`failed`, `closed`) | Request logs, metrics, traces |
+| **Receipts/proofs** | Finished jobs expose deterministic receipt JSON and one-page proof sheets at `GET /v1/jobs/:id/receipt` and `GET /v1/jobs/:id/proof` (including failed-verification jobs); artifacts are tenant-isolated, redacted of server paths, kept with the job through TTL/DELETE and durable restarts, and the job report records their SHA-256/byte hashes | Signed receipts, external timestamping |
 | **Standards contracts** | Contract profiles, PDF 2.0 claims, and attachments may be requested as job options; clients cannot supply validator paths. The server owns `--validator` / `--facturx-validator` / `--pdfx-validator` (and their env fallbacks), runs the same fail-closed standards gate as the CLI/library, and records claim/verdict data in each job report (including failed gates). `maxPages` is accepted and jobs get the bounded shrink/reflow fit plan | Purchase orders / receipt artifacts, per-plan validator quotas |
 
 It is a spike with production-shaped seams; those seams show where a paid
@@ -54,7 +54,7 @@ write atomic (`.tmp` + rename):
 ```
 <state-dir>/tenants.json    SHA-256 digests + tenant names — never plaintext keys
 <state-dir>/jobs/<id>.json  one journal row per accepted job; no payload, no paths
-<state-dir>/payloads/       submitted HTML and finished PDFs (<id>.html, <id>.pdf)
+<state-dir>/payloads/       submitted HTML, finished PDFs, receipt JSON, and proof sheets (<id>.html, <id>.pdf, <id>.receipt.json, <id>.proof.pdf)
 <state-dir>/meter.json      per-tenant counters, rewritten on every job finish
 ```
 
@@ -89,8 +89,11 @@ the project does not already ship.
 | `GET /healthz` | no | `{ ok, queued, active, jobs }` — for a load balancer |
 | `GET /v1/me` | yes | tenant, live job count, ceiling, concurrency, retention, meter |
 | `POST /v1/jobs` | yes | `{ html \| url, options? }` → `202 { id, status, ... }` |
-| `GET /v1/jobs/:id` | yes | status, report (pages, bytes, fill line), `pdfUrl` |
+| `GET /v1/jobs/:id` | yes | status, report (pages, bytes, fill line, artifact hashes), `pdfUrl`, `receiptUrl`, `proofUrl` |
 | `GET /v1/jobs/:id/pdf` | yes | the PDF (`application/pdf`), or `409` while not done |
+| `GET /v1/jobs/:id/receipt` | yes | the deterministic receipt JSON for a finished job (including failed verification), or `409` while not ready |
+| `GET /v1/jobs/:id/proof` | yes | the one-page proof sheet PDF for a finished job (including failed verification), or `409` while not ready |
+| `GET /v1/jobs/:id/events` | yes | Server-Sent Events stream: immediate status/progress snapshot, then status/progress updates and a terminal `done`/`failed` event, or `closed` on DELETE/TTL; `429` when the tenant's open-stream limit is reached |
 | `DELETE /v1/jobs/:id` | yes | release the job and its bytes early |
 
 `options` may set a documented allowlist of design values:
@@ -98,6 +101,8 @@ the project does not already ship.
 `probe`, `outline`, `title`, `author`, `subject`, `teaser`, `waitFor`,
 `waitTimeout`, `targetFill`, `flow`, `pageNumbers`, `layout`, `fill`, `toc`,
 `pageFooter`, `pageHeader`, `pageHeaderSkipFirst`, `preset`, and `maxPages`.
+The running header/footer options accept `{page}`, `{pages}`, and `{title}`
+placeholders.
 Contract options are also accepted: `profile` (any of `web`, `document`,
 `accessible`, `archive`, `archive4`, `archive4e`, `accessible2`, `print`,
 `einvoice`), the PDF 2.0 claims `pdfa4`, `pdfa4Conformance` (`4`/`4e`/`4f`),
@@ -106,8 +111,9 @@ description?, afRelationship? }` objects as the library; validated before
 queueing, including against the profile's claim defaults). For the `einvoice`
 profile the optional `einvoiceXml` / `invoiceData` / `einvoiceConformance`
 inputs are accepted as well. Unknown design options are dropped; a bad
-`profile`, malformed claims/attachments, or a conflicting contract is a `400`
-before a job is queued.
+`profile`, malformed claims/attachments, invalid `pageHeader`/`pageFooter`
+options (empty values, non-flow use, or skip-first without a header), or a
+conflicting contract is a `400` before a job is queued.
 
 **Validator paths are server-owned.** A client that sends `validatorPath`,
 `facturxValidatorPath`, `pdfxValidatorPath`, or `mustangPath` in `options` gets
@@ -126,20 +132,51 @@ tenant cannot ask for a page Chromium would have to scale down.
 
 A job report carries `profile`, the applied `standards` tails (`tagged`, `pdfa`,
 `pdfa4`, `tagged2`, `print`, `einvoice`), `standardsValidation` (the full
-fail-closed gate record), `claims`, and a compact `verdict` (`ok`, `validator`,
-`claims`, `findings`, `error`). A standards-gate failure makes the job
-**failed** and keeps the report available through `GET /v1/jobs/:id`; the PDF
-route still returns `409` for a failed job. The job error names the failed
+fail-closed gate record), `claims`, a compact `verdict` (`ok`, `validator`,
+`claims`, `findings`, `error`), and `artifacts` (`pdf`, `receipt`, and `proof`
+SHA-256 and byte sizes, with the PDF page count). A standards-gate failure
+makes the job **failed** and keeps the report available through
+`GET /v1/jobs/:id`; the receipt and proof sheet routes still return that
+failed-verification job's evidence (with status `failed`), while the PDF route
+returns `409` for a failed job. Finished job responses include `receiptUrl` and
+`proofUrl`, and the receipt and proof sheet are redacted of server
+validator/workdir paths before they are stored. The job error names the failed
 claim/verdict, not a server path.
 
 Status codes: `400` bad request (including "never a server file path", bad
 profile/claims/attachments, and client-supplied validator paths), `401`
-missing/invalid key, `404` unknown route or another tenant's job, `405` wrong
-method, `409` PDF requested before the job is done, `413` body over the limit
-(2 MB), `429` tenant over its job ceiling, `503` the queue is full.
+missing/invalid key, `404` unknown route, another tenant's job, or a deleted or
+expired job, `405` wrong method, `409` PDF/receipt/proof requested before the
+required artifact is ready (including `/pdf` for a failed job), `413` body over
+the limit (2 MB), `429` tenant over its job ceiling or open SSE-stream limit,
+`503` the queue is full.
 
 A job that converts but fails its own verification is reported **failed**: the
 contract is a verified PDF, not merely a PDF.
+
+### Job progress over Server-Sent Events
+
+`GET /v1/jobs/:id/events` (authenticated and tenant-isolated like the other job
+routes; another tenant's id is `404`) returns `text/event-stream`. On connect it
+immediately sends an `event: status` carrying the public job view (including any
+current status, report, artifact URLs, and the last progress entries), plus
+`event: progress` events for retained progress entries. While the job runs it
+streams:
+
+| Event | Data | When |
+|---|---|---|
+| `status` | public job view (`publicJob`) | immediately, and on every status change |
+| `progress` | `{ id, event, status }` (stored progress event name, never raw converter payload) | on each new progress event |
+| `done` / `failed` | final public job view | when the job reaches a terminal status; the stream then closes |
+| `closed` | `{ id, reason }` (`deleted`, `expired`, `server-close`) | when DELETE, TTL expiry, or shutdown ends the stream |
+
+A stream opened after the job already finished receives the snapshot and its
+terminal event and closes immediately. Open streams close when their job is
+deleted or expires, and event payloads carry the public job view only, so
+server validator/workdir paths never appear. Open streams are bounded per
+tenant (default `4`, `createServeServer({ maxEventStreamsPerTenant })`; also in
+`servePolicy()`); exceeding the bound returns `429` before the stream opens, and
+a client disconnect releases its slot.
 
 ## Docker
 
@@ -192,7 +229,8 @@ Legacy `TYMPAN_*` names are still read as fallbacks.
    tenant submitting hostile HTML or URLs.
 6. Per-job resource limits / process isolation beyond the current single Node
    process, and reverse-proxy timeouts.
-7. Receipts and proof sheets for hosted jobs (job reports already carry standards
-   claims/verdicts).
+7. ~~Receipts and proof sheets for hosted jobs~~ — shipped as
+   `GET /v1/jobs/:id/receipt` and `GET /v1/jobs/:id/proof`; job reports carry
+   artifact hashes and claim/verdicts.
 8. A pricing question answered with the corpus numbers ([BENCHMARKS.md](BENCHMARKS.md)):
    what a page costs in CPU time and bytes, measured, not guessed.

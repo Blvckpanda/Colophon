@@ -346,9 +346,15 @@ models the section-layout sheet previews.
 `colophon-ui` adds a full-screen variable-data batch view behind its token-gated
 local server: template and optional CSV/JSON drop zones, profile chips and a
 page budget, a records list with page thumbnails, queued/converting/passed/failed
-pills, page and receipt status, and Open PDF / View receipt / Retry actions,
-distinct empty/loading/error states, and a sticky summary bar with pass/fail/skip
-counts and ZIP Download all. The browser uploads file contents; the server
+pills, page and receipt status, and Open PDF / View receipt / Proof sheet / Retry
+actions, distinct empty/loading/error states, and a sticky summary bar with
+pass/fail/skip counts and ZIP Download all (each ready record's PDF with its
+receipt JSON and proof sheet PDF beside it; PDF-only fallback and failed records
+omitted; a deterministic `manifest.json` last with template/options, included
+record metadata, and artifact bytes/SHA-256 hashes). Each record row can expand
+a Details panel showing its verification summary, output size, pages/checks,
+receipt status/id, proof sheet availability, and error. The
+browser uploads file contents; the server
 validates with the same `src/records.js` parsers and runs each record through
 `convertMany()` on one warm browser via the existing `createJobQueue()` worker
 pool. No new layout engine is introduced.
@@ -356,6 +362,68 @@ pool. No new layout engine is introduced.
 > Implemented in the 0.10.0 line (verification pending): `src/ui/server.js`,
 > `src/ui/batch.js`, `test/ui-batch.test.mjs`; see [API.md](API.md) for the
 > local batch routes.
+
+### 9.4 Local UI conversion history screen
+
+`colophon-ui` keeps an in-session conversion history of completed single
+conversions and finished batch records, newest first, backed by the local
+server's session store and token-gated `/history` routes. The History screen
+shows a full-width header with product mark and connection status, All / Passed
+/ Failed filter chips and a search field, then a single-column card list where
+each row has a document icon, source name, profile badge, relative time, page
+count, verification status pill, and Open PDF / View receipt / Proof sheet /
+Retry actions. Rows expand to show the verification summary and output size.
+Empty, loading, and error states are distinct, and on narrow screens each row
+collapses to two lines with the actions in a bottom row. Single conversions and
+batch records write deterministic receipts and proof sheets beside their
+session history PDF copies so View receipt and Proof sheet work; a Retry failed
+action re-runs every failed single conversion and failed batch record, a Clear
+history button with an in-page confirmation removes all session history entries
+and their PDF/receipt/proof copies, and Export JSON downloads the current
+filtered/search view as a deterministic `colophon-history.json`. No new layout
+engine is introduced.
+
+> Implemented in the 0.10.0 line (verification pending): `src/ui/server.js`,
+> `test/ui-history.test.mjs`; see [API.md](API.md) for the local history routes.
+
+### 9.5 Local UI saved templates screen
+
+`colophon-ui` adds a Saved templates screen backed by the session store and
+token-gated `/templates` routes. Save current template captures the HTML
+template, profile, and page budget currently loaded in the batch setup under a
+name; the screen lists saved templates newest first with a document icon,
+template name, profile badge, page-budget summary, size hint, and Use in batch /
+Edit / Preview / Delete actions, expanding each row to preview the first lines
+of HTML. New template and Edit open the full Template editor screen, which has a
+two-column workspace with a large monospace HTML editor and live character/line
+count on the left and name, profile, and page-budget settings on the right,
+inline validation errors, Save template and Cancel actions, a saved-status
+message, distinct loading/load-error states, and narrow stacking with a sticky
+bottom save/cancel bar; the editor also scans the HTML live for `{{field}}`
+placeholders and lists unique field names with occurrence counts plus inline
+warnings for empty or malformed placeholder names. Use in batch forwards the
+current editor HTML, name, profile, and page budget to the batch setup through
+the existing loading hook without saving first, closes the editor, and focuses
+Batch conversion. The editor also keeps a Revision history panel listing up to
+five previous versions with timestamps and a Restore action that updates the
+template through `PUT /templates/:id` while keeping the current version in
+history; deleting a template clears its revisions. Saving a draft creates through
+`POST /templates`, while
+editing updates in place through `PUT /templates/:id` with save validation,
+preserving the id, creation timestamp, and list position while updating
+`updatedAt`, byte size, preview, and the visible list. Import JSON validates
+every template from a local templates JSON file, adds valid entries in file
+order above existing templates, and reports failed entries loudly; Export JSON
+downloads all saved templates with names, profiles, page budgets, and HTML as a
+deterministic `colophon-templates.json`. Use in batch fills the batch setup with
+the saved template, profile, and budget through the existing loading hook.
+Empty, loading, and error states are distinct, and on narrow screens rows
+collapse to two lines with the actions in a bottom row. Templates live in
+session memory; no new layout engine is introduced.
+
+> Implemented in the 0.10.0 line (verification pending): `src/ui/server.js`,
+> `test/ui-templates.test.mjs`; see [API.md](API.md) for the local template
+> routes.
 
 ## 10. Security and trust boundaries
 
@@ -391,6 +459,9 @@ See [SECURITY.md](SECURITY.md) for the full model and its current limits.
 | Visual golden regression | Shipped | `src/golden.js` |
 | Preview and local UI | Shipped | `src/preview.js`, `src/inspector.js`, `src/ui/server.js` |
 | Local UI batch conversion screen | Implemented (0.10.0 line; verification pending) | `src/ui/server.js`, `src/ui/batch.js`, `test/ui-batch.test.mjs` |
+| Local UI conversion history screen | Implemented (0.10.0 line; verification pending) | `src/ui/server.js`, `test/ui-history.test.mjs` |
+| Local UI saved templates screen | Implemented (0.10.0 line; verification pending) | `src/ui/server.js`, `test/ui-templates.test.mjs` |
+| Local UI template editor screen | Implemented (0.10.0 line; verification pending) | `src/ui/server.js`, `test/ui-templates.test.mjs` |
 | Page-layout inspector + trace | Shipped (0.10.0 line) | `src/inspector.js`, `src/preview.js`, `src/ui/server.js` |
 | HTTP service + durable single-machine state | Shipped (spike with seams) | `src/serve.js`, `src/serve-state.js` |
 | Render receipt + proof sheet | Shipped (0.10.0) | `src/receipt.js` |

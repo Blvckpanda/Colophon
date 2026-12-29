@@ -55,6 +55,22 @@ test('CLI: unknown profile is a usage error (exit 2)', () => {
   });
 });
 
+test('CLI: running page footer is flow-only and validates its value', () => {
+  withInput((dir, file) => {
+    const noFlow = run([file, '--page-footer', 'Footer {page}'], dir);
+    assert.equal(noFlow.status, 2);
+    assert.match(noFlow.stderr, /--page-footer \(and a preset running footer\) applies to --flow only/);
+
+    const missing = run([file, '--flow', '--page-footer'], dir);
+    assert.equal(missing.status, 2);
+    assert.match(missing.stderr, /missing value for --page-footer/);
+
+    const empty = run([file, '--flow', '--page-footer='], dir);
+    assert.equal(empty.status, 2);
+    assert.match(empty.stderr, /--page-footer expects a non-empty string/);
+  });
+});
+
 test('CLI: running page header is flow-only and validates value and skip flag', () => {
   withInput((dir, file) => {
     const noFlow = run([file, '--page-header', 'Header {page}'], dir);

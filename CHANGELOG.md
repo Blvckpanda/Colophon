@@ -14,6 +14,88 @@ use the former name and are kept as history. Migration map:
 [docs/MIGRATION.md](docs/MIGRATION.md).
 
 ### Added
+- **Batch screen expandable record details** (`colophon-ui`, `src/ui/batch.js`,
+  `src/ui/server.js`): each batch record row now has a Details toggle expanding
+  an inline panel with verification summary, output size, pages/checks, receipt
+  status/id, proof sheet availability, and error, mirroring the History detail
+  panel while preserving existing row actions and the narrow two-line layout;
+  batch snapshots expose a per-record `verification` summary object
+  (`ok`, `status`, `passed`, `failed`, `total`, `summary`). Tests:
+  `test/ui-batch.test.mjs`; docs/API/CLI/CONCEPTS/ARCHITECTURE/TESTING/PROGRESS/
+  ROADMAP updated.
+- **Saved template revision history** (`colophon-ui`, `src/ui/server.js`): each
+  successful `/templates/:id` update now archives the replaced version (name,
+  HTML, profile, page budget, bytes, preview, and original `updatedAt`) into a
+  newest-first revision list capped at five; template snapshots expose
+  `revisions`, the Template editor shows a Revision history panel with
+  timestamp and Restore actions that update through `PUT /templates/:id` while
+  keeping the current version in history, failed updates leave revisions
+  untouched, list order/validation are preserved, and deleting a template clears
+  its revisions. Tests: `test/ui-templates.test.mjs`;
+  docs/API/CLI/CONCEPTS/ARCHITECTURE/TESTING/PROGRESS/ROADMAP updated.
+- **Template editor Use in batch** (`colophon-ui`, `src/ui/server.js`): the
+  Template editor adds a Use in batch action that forwards the current HTML,
+  name, profile, and page budget through the existing
+  `colophonUi.loadBatchTemplate` hook without requiring a save first, validates
+  non-empty HTML and a positive integer page budget (with a `template.html` name
+  fallback), closes the editor, opens Batch conversion, and focuses its run
+  action; Save template and Cancel are unchanged. Tests:
+  `test/ui-templates.test.mjs`;
+  docs/API/CLI/CONCEPTS/ARCHITECTURE/TESTING/PROGRESS/ROADMAP updated.
+- **Template editor placeholder detection** (`colophon-ui`, `src/ui/server.js`):
+  the Template editor now scans its HTML live for `{{field}}` placeholders and
+  shows a list of unique field names with occurrence counts plus inline warnings
+  for empty or malformed placeholder names, updating as the user types while
+  save/cancel behavior stays unchanged; the detection helper is pure and shared
+  with the embedded page script. Tests: `test/ui-templates.test.mjs`;
+  docs/API/CLI/CONCEPTS/ARCHITECTURE/TESTING/PROGRESS/ROADMAP updated.
+- **Batch ZIP manifest** (`colophon-ui`, `src/ui/batch.js`): batch Download all
+  ZIP archives now end with a deterministic `manifest.json` (schema
+  `colophon-batch-manifest`, version `1.0`) listing `template`, `profile`,
+  `maxPages`, included records (`index`, `label`, `status`, `receiptId`), and
+  every included PDF, receipt JSON, and proof sheet with `name`, `kind`,
+  `recordIndex`, byte size, and SHA-256 hash; existing entry names/order, the
+  PDF-only fallback, and failed-record omissions are preserved, and repeated
+  downloads remain byte-identical. Tests: `test/ui-batch.test.mjs`;
+  docs/API/CLI/CONCEPTS/ARCHITECTURE/TESTING/PROGRESS/ROADMAP updated.
+- **Local UI template editor screen** (`colophon-ui`, `src/ui/server.js`): a
+  full-screen Template editor opens blank from New template or prefilled from a
+  saved template's Edit action through token-gated `/templates` routes, with a
+  brand/connection header, a two-column workspace pairing a large monospace HTML
+  editor and live character/line count with name, profile chips, and page-budget
+  settings, inline validation errors, Save template (POST for drafts, PUT for
+  saved templates) and Cancel actions, a saved-status message, distinct
+  loading/load-error states, and a narrow stacked layout with a sticky bottom
+  save/cancel bar; Saved templates refreshes after saves and existing batch
+  setup loading hooks are reused. Tests: `test/ui-templates.test.mjs`;
+  docs/API/CLI/CONCEPTS/ARCHITECTURE/TESTING/PROGRESS/ROADMAP updated.
+- **Batch ZIP receipts and proof sheets** (`colophon-ui`, `src/ui/batch.js`):
+  the batch Download all ZIP now includes each ready record's receipt JSON and
+  one-page proof sheet PDF beside its PDF in deterministic per-record order with
+  safe basenames and only artifacts that exist; records without a ready PDF are
+  omitted, the PDF-only fallback and existing UI summary behavior are preserved,
+  and repeated downloads remain byte-identical. Tests: `test/ui-batch.test.mjs`;
+  docs/API/CLI/CONCEPTS/ARCHITECTURE/TESTING/PROGRESS/ROADMAP updated.
+- **Local UI saved template export and import** (`colophon-ui`,
+  `src/ui/server.js`): the Saved templates toolbar adds Export JSON, which
+  downloads all saved templates as `colophon-templates.json` through
+  token-gated `GET /templates/export` with deterministic `{ name, profile,
+  maxPages, html }` entries in newest-first order, and Import JSON, which reads
+  a local JSON file and posts it to `POST /templates/import`; every entry is
+  validated with the save rules, valid entries are added in file order above
+  existing templates, invalid or over-limit entries are reported in `failures`
+  and inline in the screen, and exported files round-trip byte-identically.
+  Tests: `test/ui-templates.test.mjs`;
+  docs/API/CLI/CONCEPTS/ARCHITECTURE/TESTING/PROGRESS/ROADMAP updated.
+- **Local UI saved template editing** (`colophon-ui`, `src/ui/server.js`): each
+  Saved templates row now has an Edit action that opens a prefilled editor for
+  the template name, HTML, profile, and page budget, and saving updates
+  the template in place through token-gated `PUT`/`PATCH /templates/:id` with
+  the same validation as save, preserving `id`, `createdAt`, and list order
+  while updating `bytes`, preview, and a strictly advancing `updatedAt`; the
+  list and preview refresh after saving and validation/error states show inline
+  without changing the stored template. Tests: `test/ui-templates.test.mjs`;
+  docs/API/CLI/CONCEPTS/ARCHITECTURE/TESTING/PROGRESS/ROADMAP updated.
 - **Contract profiles, PDF 2.0 claims, and attachments over HTTP**
   (`src/serve.js`, CLI `colophon serve` flags `--validator`,
   `--facturx-validator`, `--pdfx-validator`): job `options` now accept contract `profile` values,
@@ -29,6 +111,91 @@ use the former name and are kept as history. Migration map:
   jobs keep their report available through `GET /v1/jobs/:id`. Tests:
   `test/serve.test.mjs`; docs/SERVE/CLI/API/ARCHITECTURE/SECURITY/DEPLOYMENT/
   TESTING/PROGRESS/ROADMAP updated.
+- **Local UI saved templates screen** (`colophon-ui`, `src/ui/server.js`,
+  `src/ui/batch.js`): token-gated `/templates` session-store routes save named
+  HTML templates with their default profile and page budget, list them newest
+  first with byte sizes and first-lines previews, retrieve one, and delete
+  them. The Saved templates screen has the brand header and connection status,
+  Save current template (capturing the batch setup), search, a single-column
+  card list with document icon, name, profile badge, page-budget summary, size
+  hint, Use in batch / Preview / Delete actions, expandable HTML preview,
+  distinct empty/loading/error states, and narrow rows collapsing to two lines
+  with actions in a bottom row; Use in batch fills the batch setup with the
+  template, profile, and budget. Tests: `test/ui-templates.test.mjs`;
+  docs/API/CLI/CONCEPTS/ARCHITECTURE/SECURITY/TESTING/PROGRESS/ROADMAP updated.
+- **Local UI history JSON export** (`colophon-ui`, `src/ui/server.js`): the
+  History screen adds an Export JSON action that downloads the current
+  All/Passed/Failed filter and search view through the token-gated
+  `GET /history/export` route as `colophon-history.json` (source, profile,
+  status, pages, bytes, timestamps, receipt id, verification summary, and
+  artifact URLs), with deterministic filename and body for the same view and a
+  400 for invalid filters. Tests: `test/ui-history.test.mjs`;
+  docs/API/CLI/CONCEPTS/TESTING/PROGRESS/ROADMAP updated.
+- **Local UI clear history and retry failed actions** (`colophon-ui`,
+  `src/ui/server.js`, `src/ui/batch.js`): the History screen adds a Retry failed
+  action that re-runs every failed single conversion sequentially and
+  re-queues every failed batch record through `POST /history/retry-failed`,
+  plus a Clear history button with an in-page confirmation panel that clears
+  all session history entries, batches, and their PDF/receipt/proof copies via
+  `DELETE /history`. Buttons disable when there is nothing to do, and
+  empty/loading/error states update through both actions. Tests:
+  `test/ui-history.test.mjs`, `test/ui-batch.test.mjs`; docs/API/CLI/CONCEPTS/
+  TESTING/PROGRESS/ROADMAP updated.
+- **Local UI proof sheet downloads** (`colophon-ui`, `src/ui/server.js`,
+  `src/ui/batch.js`): single conversions and batch records now generate
+  deterministic one-page proof sheet PDFs beside their session receipts, served
+  through token-gated `/history/:id/proof` and
+  `/batch/:id/records/:n/proof` routes with `proofUrl`/`hasProof` metadata, and
+  the History and batch screens expose Proof sheet actions (disabled when no
+  receipt exists). Retry and failure cleanup remove stale proof files. Tests:
+  `test/ui-history.test.mjs`, `test/ui-batch.test.mjs`; docs/API/CLI/CONCEPTS/
+  ARCHITECTURE/SECURITY/RECEIPT/TESTING/PROGRESS/ROADMAP updated.
+- **Local UI conversion history screen** (`colophon-ui`, `src/ui/server.js`):
+  session-store history routes (`GET /history`, `GET /history/:id/pdf`,
+  `GET /history/:id/receipt`, `POST /history/:id/retry`) backed by completed
+  single conversions and finished batch records, newest first, with source
+  name, profile badge, page count, verification status pill, and Open PDF /
+  View receipt / Retry actions. Rows expand to show the verification summary and
+  output size; All/Passed/Failed filters, search, and distinct
+  empty/loading/error states are included, and narrow-screen rows collapse to
+  two lines with actions in a bottom row. Single conversions write
+  deterministic receipts beside their session history PDF copy, retries update
+  entries in place, and snapshots expose URLs/counts rather than paths. Tests:
+  `test/ui-history.test.mjs`; docs/API/CLI/CONCEPTS/ARCHITECTURE/SECURITY/
+  TESTING/PROGRESS/ROADMAP updated.
+- **HTTP job progress over SSE** (`src/serve.js`): authenticated,
+  tenant-isolated `GET /v1/jobs/:id/events` sends the current public job status
+  and retained progress immediately, then streams `status`, `progress`, and
+  terminal `done`/`failed` events until completion or disconnect; DELETE, TTL
+  expiry, and server shutdown emit `closed` and end the stream. Open streams are
+  bounded per tenant (`maxEventStreamsPerTenant`, default 4; `429` over the
+  bound), a disconnect frees its slot, and event payloads use the public job
+  view and stored progress event names only (no server validator/workdir
+  paths). Tests: `test/serve.test.mjs`; docs/SERVE/API/DEPLOYMENT/SECURITY/
+  TESTING/PROGRESS/ROADMAP updated.
+- **HTTP job receipts and proof sheets** (`src/serve.js`, `src/serve-state.js`):
+  finished jobs now serve their deterministic receipt JSON at
+  `GET /v1/jobs/:id/receipt` and one-page proof sheet at
+  `GET /v1/jobs/:id/proof`, including failed-verification jobs. Both routes are
+  authenticated and tenant-isolated (404 for another tenant), artifacts follow
+  the job TTL/`DELETE` lifetime and restore with durable state, server
+  validator/workdir paths are redacted before the proof is built, and job
+  reports record `artifacts` SHA-256/byte hashes plus the existing
+  claim/verdict data. Job responses include `receiptUrl`/`proofUrl`; `/pdf`
+  remains `409` for failed jobs. Tests: `test/serve.test.mjs`,
+  `test/serve-state.test.mjs`; docs/SERVE/API/DEPLOYMENT/SECURITY/RECEIPT/
+  TESTING/PROGRESS/ROADMAP updated.
+- **Running footer placeholders** (`src/flow.js`, `src/pipeline.js`, CLI
+  `--page-footer <text>`, library `pageFooter`): the flow-only bottom-margin
+  footer now accepts the same `{page}`, `{pages}`, and `{title}` placeholders as
+  the running header (`{title}` resolves from `title` or the source `<title>`;
+  `{page}`/`{pages}` become print-engine page counters). Empty values, non-flow
+  use, and library misuse fail clearly; the resolved footer template is
+  recorded in the result, JSON report, receipt, and proof sheet, and footer
+  options enter the content digest and bundle/serve allowlists. Tests:
+  `test/w3.test.mjs`, `test/cli-contracts.test.mjs`, `test/cache-key.test.mjs`,
+  `test/receipt.test.mjs`, `test/serve.test.mjs`; docs/CLI/API/RECEIPT/SERVE/
+  TESTING/DETERMINISM/ARCHITECTURE/ROADMAP updated.
 - **Running page headers** (`src/flow.js`, `src/pipeline.js`, CLI
   `--page-header <text>` / `--skip-first-page-header`, library `pageHeader` /
   `pageHeaderSkipFirst`): flow-only top-margin header rendered by the print

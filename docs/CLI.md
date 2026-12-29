@@ -73,7 +73,7 @@ machine-readable report as the only **stdout** content.
 | `--fill <balanced\|tight\|loose>` | `balanced` | Flow-only fill policy; `tight` tries the bounded 1 / 0.98 / 0.97 ladder |
 | `--page-numbers` | off | Flow-only `n / total` page numbers in the bottom margin |
 | `--toc` | off | Generate a Contents page with sheet numbers |
-| `--page-footer <text>` | none | Flow-only static running footer in the bottom margin |
+| `--page-footer <text>` | none | Flow-only running footer in the bottom margin; supports `{page}`, `{pages}`, and `{title}` placeholders (`{title}` uses `--title` or the source `<title>`; page placeholders are print-engine counters) |
 | `--page-header <text>` | none | Flow-only running header in the top margin; supports `{page}`, `{pages}`, and `{title}` placeholders (`{title}` uses `--title` or the source `<title>`; page placeholders are print-engine counters) |
 | `--skip-first-page-header` | off | With `--flow --page-header`: omit the running header on page 1 |
 | `--preset <deck\|report\|book\|invoice\|contract>` | none | Document-furniture defaults; explicit flags win |
@@ -189,6 +189,13 @@ invocation. See [BUNDLE.md](BUNDLE.md) for the format, guarantees and limits.
   errors (exit 2) when misused. The resolved header (with `{title}`
   substituted; `{page}`/`{pages}` retained as per-page tokens) and skip flag
   are recorded in the result, receipt, proof sheet, and JSON report.
+- `--page-footer <text>` applies to `--flow` only, requires a non-empty value,
+  and accepts the same `{page}`, `{pages}`, and `{title}` placeholders
+  (`{title}` resolves from `--title` or the source `<title>`; `{page}`/`{pages}`
+  become print-engine page counters in the bottom margin). The resolved footer
+  (with `{title}` substituted; `{page}`/`{pages}` retained as per-page tokens)
+  is recorded in the result, receipt, proof sheet, and JSON report; footer
+  options enter the content digest and bundle/serve allowlists.
 - `--email` is section-mode only; flow profiles (`document`, `accessible`,
   `archive`, `archive4`, `archive4e`, `accessible2`) conflict with `--email` unless the
   user overrides the flags.
@@ -495,12 +502,102 @@ tokenized URL. It keeps single conversion, the PDF pane, and the Page inspector
   converts once as-is);
 - profile chips and an optional page budget;
 - record rows with a page thumbnail, record label, queued/converting/passed/failed
-  pill, page count, receipt status, and Open PDF / View receipt / Retry actions;
+  pill, page count, receipt status, and Open PDF / View receipt / Proof sheet /
+  Retry / Details actions;
+- a Details toggle on each record row that expands an inline panel with the
+  verification summary, output size, pages/checks, receipt status and id, proof
+  sheet availability, and any error;
 - distinct empty, loading, and error states;
-- a sticky summary bar with pass/fail/skip counts and Download all (a ZIP of the
-  produced PDFs);
+- a sticky summary bar with pass/fail/skip counts and Download all (a ZIP with
+  each ready record's PDF, receipt JSON, and proof sheet PDF beside it, with a
+  PDF-only fallback when receipts or proofs are unavailable, plus a deterministic
+  `manifest.json` last listing template/options, included record metadata, and
+  every included artifact with byte size and SHA-256);
 - responsive layout: setup cards stack and rows collapse to two lines on narrow
   screens.
+
+It also includes a **History** screen listing recent local conversions newest
+first from the session store, including completed single conversions and
+finished batch records:
+
+- full-width header with product mark and connection status, plus All / Passed /
+  Failed filter chips and a search field;
+- a single-column card list with document icon, source name, profile badge,
+  relative time, page count, verification status pill, and Open PDF / View
+  receipt / Proof sheet / Retry actions;
+- expandable details showing the verification summary and output size;
+- an Export JSON action that downloads the current filtered/search history view
+  as `colophon-history.json` through the token-gated `/history/export` route;
+- a Retry failed action that re-runs every failed conversion and failed batch
+  record, and a Clear history button with an in-page confirmation that removes
+  all session history entries and their PDF/receipt/proof copies;
+- distinct empty, loading, and error states;
+- narrow-screen rows that collapse to two lines with the actions in a bottom
+  row.
+
+The browser talks only to the token-gated `/history` routes (`GET /history`,
+`GET /history/export`, `/history/:id/pdf`, `/history/:id/receipt`,
+`/history/:id/proof`, `POST /history/:id/retry`, `DELETE /history`,
+`POST /history/retry-failed`);
+the single conversion path also writes a deterministic receipt and proof sheet
+beside its session PDF for the View receipt and Proof sheet actions. No new
+layout engine is introduced.
+
+It also includes a **Saved templates** screen backed by token-gated
+`/templates` session-store routes:
+
+- a full-width header with product mark and connection status, a Save current
+  template action that captures the template, profile, and page budget loaded
+  in the batch setup, a New template action, and a search field;
+- Import JSON and Export JSON actions in the toolbar: Import JSON reads a
+  local JSON file, validates every template, adds valid entries in file order
+  and reports failures loudly inline; Export JSON downloads all saved templates
+  as `colophon-templates.json` with their names, profiles, page budgets, and
+  HTML, or is disabled when there are none;
+- a single-column card list where each row shows a document icon, template
+  name, profile badge, page-budget summary, a size hint, and Use in batch /
+  Edit / Preview / Delete actions; rows expand to preview the first lines of
+  HTML;
+- distinct empty, loading, and error states;
+- narrow-screen rows that collapse to two lines with the actions in a bottom
+  row.
+
+It also includes a full-screen **Template editor** for editing a saved template
+or drafting a new one through the existing `/templates` routes:
+
+- a full-width header with product mark and connection status;
+- a two-column workspace with a large monospace HTML editor and live
+  character/line count on the left and template settings (name, profile chips,
+  page budget) on the right;
+- a live placeholder scan under the editor listing unique `{{field}}` names
+  with occurrence counts and inline warnings for empty or malformed placeholder
+  names;
+- a Revision history panel listing up to five previous versions with name,
+  settings, and timestamp plus a Restore action that updates the template in
+  memory through `PUT /templates/:id` while keeping the current version in
+  history;
+- inline validation errors, Save template, Use in batch, and Cancel actions,
+  and a saved-status message after saving;
+- Use in batch loads the current editor HTML, name, profile, and page budget
+  into the batch setup through the existing `colophonUi.loadBatchTemplate` hook
+  without requiring a save first, closes the editor, and focuses Batch
+  conversion (non-empty HTML and a positive integer page budget are validated);
+- distinct loading and load-error states when fetching a saved template for
+  editing;
+- narrow screens that stack the editor above the settings with a sticky bottom
+  save/cancel bar.
+
+Use in batch loads the saved template, profile, and page budget into the batch
+setup. Editing updates the template in place with the same validation as save,
+preserving its id, creation timestamp, and list position while updating its
+`updatedAt` timestamp and archiving up to five previous revisions (newest
+first); restoring a revision goes through the same update route and keeps the
+current version in history, and deleting a template clears its revisions.
+Drafting a new template creates it through
+`POST /templates`. Templates live in the session store only (no files written,
+no new layout engine); routes are `GET /templates`, `POST /templates`,
+`GET /templates/:id`, `PUT /templates/:id`, `PATCH /templates/:id`,
+`DELETE /templates/:id`, `GET /templates/export`, and `POST /templates/import`.
 
 The browser uploads the chosen file contents as JSON; `/batch` routes in
 `src/ui/server.js` validate with the same CSV/JSON parsers and `{{field}}`

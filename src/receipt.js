@@ -248,6 +248,13 @@ export function buildReceipt(result, meta = {}) {
       detail: `running header "${result.pageHeader}"${result.pageHeaderSkipFirst ? ', first page skipped' : ''}`,
     });
   }
+  if (typeof result.pageFooter === 'string' && result.pageFooter.trim()) {
+    checks.push({
+      id: 'page-footer',
+      ok: true,
+      detail: `running footer "${result.pageFooter}"`,
+    });
+  }
   if (result.tagged && result.tagged.applied) {
     checks.push({
       id: 'tagged',
@@ -432,6 +439,7 @@ export function buildReceipt(result, meta = {}) {
     layout,
     pageHeader: typeof result.pageHeader === 'string' ? result.pageHeader : null,
     pageHeaderSkipFirst: result.pageHeaderSkipFirst === true,
+    pageFooter: typeof result.pageFooter === 'string' ? result.pageFooter : null,
     input: {
       label: meta.input ?? null,
       contentHash,
@@ -1159,6 +1167,16 @@ export async function buildProofSheetPdf(receipt) {
     }
     y -= shownHeader.length * 10 + 5;
   }
+  if (receipt.pageFooter != null) {
+    page.drawText('RUNNING FOOTER', { x: M, y, size: 6.6, font: bold, color: MUTED });
+    const footerText = safeText(receipt.pageFooter);
+    const footerLines = wrapText(footerText, helv, 8.2, contentW - 104, 2);
+    const shownFooter = footerLines.length ? footerLines : ['-'];
+    for (let i = 0; i < shownFooter.length; i++) {
+      page.drawText(shownFooter[i], { x: M + 104, y: y - i * 10, size: 8.2, font: helv, color: INK });
+    }
+    y -= shownFooter.length * 10 + 5;
+  }
   const hashBlock = (label, value) => {
     const v = safeText(value || 'not recorded');
     page.drawText(label, { x: M, y, size: 6.6, font: bold, color: MUTED });
@@ -1179,6 +1197,7 @@ export async function buildProofSheetPdf(receipt) {
     'page-budget': 'Page budget',
     'fit-plan': 'Fit plan',
     'page-header': 'Running header',
+    'page-footer': 'Running footer',
     tagged: 'Tagged output',
     pdfa: 'Archive output',
     pdfa4: 'PDF/A-4 output',

@@ -77,8 +77,8 @@ invariants that bind them.
 | `src/golden.js` | Page fingerprints, baseline compare, raster harness, diff images | Need a server or port |
 | `src/inspector.js` | Page-layout inspector model and trace: in-page element/box collection, page/margin boxes, break decisions, source-to-page mapping, overflow/clipping overlays, predicted tags/reading order, linked findings | Measure differently from the printer or add a layout engine |
 | `src/preview.js` | Sheet preview HTML, page inspector UI, and local measurement server (sheets and `/trace`) | Promise the initial shrink estimate is final |
-| `src/ui/server.js` | Token-gated local UI: single convert + inspector/trace, batch conversion screen and routes, SSE stream | Listen on non-loopback addresses |
-| `src/ui/batch.js` | Local UI batch jobs: request validation via the records parsers, queued per-record `convertMany()` on `createJobQueue()`, per-record receipts, stored ZIP downloads | Add a layout engine or expose server paths in snapshots |
+| `src/ui/server.js` | Token-gated local UI: single convert + inspector/trace, batch conversion screen and routes, conversion history screen and routes, saved templates and template editor screens and routes, SSE stream | Listen on non-loopback addresses |
+| `src/ui/batch.js` | Local UI batch jobs: request validation via the records parsers, queued per-record `convertMany()` on `createJobQueue()`, per-record receipts, stored ZIP downloads with deterministic artifact manifests | Add a layout engine or expose server paths in snapshots |
 | `src/serve.js` | HTTP API, per-tenant jobs, queue, TTL, auth, metering, durable state wiring, contract/PDF 2.0 job options with server-owned validator paths | Accept server paths or client validator commands |
 | `src/serve-state.js` | Durable key store, job journal, meter (atomic JSON files) | Provide multi-machine coordination |
 | `src/toc.js` | Deterministic Contents HTML/CSS and page estimate | Decide page numbers itself |
@@ -134,8 +134,8 @@ In `convert(inputPath, raw)`:
 ### 3.3 Layout branching
 
 - **Flow** (`useFlow`): build a flow document with page numbers/footer/header/fill CSS
-  (the running header/optional skip-first rule is resolved in Node and printed
-  via the top-margin box),
+  (header and footer `{title}` placeholders are resolved in Node, `{page}`/`{pages}`
+  become print-engine counters, and the optional skip-first rule suppresses the header),
   print it once (or try the bounded tight candidates 1, 0.98, 0.97; with
   `maxPages`, run the bounded fit plan: baseline → readable shrink ladder down
   to 0.9 → optional alternate template), analyze the resulting PDF pages,
@@ -328,15 +328,44 @@ inspector model served at `/inspector` and `/trace`. It also hosts a
 variable-data **batch screen**: template and optional CSV/JSON drop zones,
 profile chips and an optional page budget, a records list with queued /
 converting / passed / failed pills, page thumbnails, receipt status, and inline
-Open PDF / View receipt / Retry actions, distinct empty/loading/error states,
-and a sticky summary bar with pass/fail/skip counts and a ZIP Download all.
+Open PDF / View receipt / Proof sheet / Retry / Details actions, distinct empty/loading/error states,
+and a sticky summary bar with pass/fail/skip counts and a ZIP Download all
+containing each ready record's PDF, receipt JSON, and proof sheet PDF with a
+PDF-only fallback and failed records omitted, plus a last `manifest.json` listing
+template/options, included record metadata, and artifact bytes/SHA-256 hashes.
+Each record's Details toggle expands an inline verification/output/receipt/proof
+panel mirroring the History detail view without changing the row actions or
+narrow two-line layout.
 Requests hit token-gated `/batch` routes in `src/ui/server.js`; `src/ui/batch.js`
 validates and renders records with the same `src/records.js` parsers, then runs
 one record per `createJobQueue()` job through `convertMany()` on one warm
-browser (no new layout engine) and writes PDFs/receipts only in the session
-work dir. The inspector currently models the section-layout sheet previews; its
-tag view is the source reading order with predicted PDF tags, not a second
-structure-tree writer.
+browser (no new layout engine) and writes PDFs, receipts, and proof sheets
+only in the session work dir. Completed single conversions and finished batch records are recorded
+in the session history and served through token-gated `/history` routes
+(`GET /history`, `/history/:id/pdf`, `/history/:id/receipt`,
+`/history/:id/proof`, `POST /history/:id/retry`); the History screen lists them
+newest first with filters/search, expandable verification summary and output
+size, and Open PDF / View receipt / Proof sheet / Retry actions, with no new
+layout engine. Deterministic proof sheets are written beside session receipts
+and served from batch/history proof routes. Saved templates live in session
+memory behind token-gated `/templates` routes (`GET /templates`,
+`POST /templates`, `GET /templates/:id`, `PUT /templates/:id`,
+`PATCH /templates/:id`, `DELETE /templates/:id`, `GET /templates/export`,
+`POST /templates/import`); Save current template captures the batch setup's
+HTML, profile, and page budget, the Template editor screen drafts new templates
+through `POST /templates` or edits saved ones in place through
+`GET`/`PUT /templates/:id` with a monospace HTML editor, live counts, a live
+`{{field}}` placeholder scan with occurrence counts and malformed/empty-name
+warnings, settings, inline validation, saved status, a Use in batch handoff
+through `colophonUi.loadBatchTemplate`, a Revision history panel (last five
+previous versions with timestamps and Restore through the same `PUT` route while
+keeping the current version), and loading/error states,
+Export/Import JSON
+round-trip all templates with validation and loud failure reporting, and Use in
+batch loads one back into the batch setup through the existing loading hook,
+with no new layout engine. The inspector currently
+models the section-layout sheet previews; its tag view is the source reading
+order with predicted PDF tags, not a second structure-tree writer.
 
 ## 8. Invariants and hard rules
 

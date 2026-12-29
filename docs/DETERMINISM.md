@@ -48,7 +48,7 @@ string) plus output-affecting options. It is not a security hash of everything
 in the universe; it is an identity input for the PDF metadata and receipt. It
 includes layout, page, email, outline, title/author/subject, wait options, fill
 policy, TOC, the finishing flags (`tagged`, `pdfa`, `minify`, `watermark`),
-running header text and its skip-first option when set,
+running header and footer text and the header's skip-first option when set,
 PDF 2.0 claims (`pdfa4`, `pdfa4Conformance`, `tagged2`) and embedded
 attachment data, print/e-invoice options (`print`, `pdfx`, `bleed`,
 `cropMarks`, ICC profile data/name, spot colors, `impose`, `gutter`,
@@ -96,7 +96,7 @@ change in [CHANGELOG.md](../CHANGELOG.md) and [RELEASING.md](RELEASING.md).
 - `test/determinism-cold.test.mjs` — separate Node processes, the first-run
   path, same bytes.
 - `test/cache-key.test.mjs` — proves output-affecting options reach the digest
-  (including flow/page-numbers/page-header/fill).
+  (including flow/page-numbers/page-header/page-footer/fill).
 - `test/receipt.test.mjs` — receipts and proof sheets are deterministic and
   handle failures safely.
 - `test/bundle.test.mjs` — bundle format/integrity, engine-pin refusal, HTTP

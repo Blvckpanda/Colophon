@@ -246,6 +246,38 @@ test('receipt and proof sheet record the resolved running header', async () => {
   }
 });
 
+test('receipt and proof sheet record the resolved running footer', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'colophon-receipt-footer-'));
+  try {
+    const { master } = await fakePdf(dir);
+    const result = fakeResult(master, {
+      layout: 'flow',
+      profile: 'document',
+      pageFooter: 'RUNNING FOOT {page} / {pages} Annual Report',
+      verification: {
+        mode: 'flow',
+        ok: true,
+        pages: 1,
+        pagesOk: true,
+        blankPages: [],
+        clippedPages: [],
+        overflowPx: 0,
+      },
+    });
+    const receipt = buildReceipt(result, { input: 'doc.html' });
+    assert.equal(receipt.pageFooter, 'RUNNING FOOT {page} / {pages} Annual Report');
+    assert.ok(receipt.checks.some((c) => c.id === 'page-footer' && c.ok === true));
+    const bytes = await buildProofSheetPdf(receipt);
+    const proof = path.join(dir, 'proof.pdf');
+    fs.writeFileSync(proof, bytes);
+    const text = (await extractPages(proof)).join(' ').replace(/\s+/g, ' ');
+    assert.match(text, /RUNNING\s+FOOTER/i);
+    assert.match(text, /Annual\s+Report/i);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('proof sheet: handles a failed receipt and non-ASCII input labels safely', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'colophon-proof-fail-'));
   try {

@@ -139,6 +139,15 @@ yet built; "Later" means valuable but not scheduled.
   `test/w3.test.mjs`, `test/cli-contracts.test.mjs`, `test/cache-key.test.mjs`,
   and `test/receipt.test.mjs` (verification status in
   [PROGRESS.md](PROGRESS.md)).
+- Running footer placeholders (`--page-footer <text>` / `pageFooter`): flow-only
+  bottom-margin footer accepting `{page}`, `{pages}`, and `{title}` placeholders
+  (`{title}` resolves from `title` or the source `<title>`; `{page}`/`{pages}`
+  are print-engine counters), with flow-only/value CLI validation, resolved
+  footer records in the result, receipt, proof sheet, and JSON report, and
+  footer options in the content digest and bundle/serve allowlists. Covered by
+  `test/w3.test.mjs`, `test/cli-contracts.test.mjs`, `test/cache-key.test.mjs`,
+  `test/receipt.test.mjs`, and `test/serve.test.mjs` (verification status in
+  [PROGRESS.md](PROGRESS.md)).
 - Finishing passes: deterministic minify, watermark, split.
 - HTTP service (`colophon serve`) with per-tenant keys, queue, TTL, optional
   durable single-machine state, metering, Dockerfile, and validator-gated
@@ -147,15 +156,160 @@ yet built; "Later" means valuable but not scheduled.
   paths are rejected 400; job reports record claims and verdicts, including
   failed gates). Covered by `test/serve.test.mjs` (verification status in
   [PROGRESS.md](PROGRESS.md)).
+- HTTP job receipts and proof sheets: authenticated, tenant-isolated
+  `GET /v1/jobs/:id/receipt` (deterministic receipt JSON) and
+  `GET /v1/jobs/:id/proof` (one-page proof sheet PDF) for finished jobs,
+  including failed-verification results; artifacts retain the job's TTL/DELETE
+  lifetime and durable restart, redact server validator/workdir paths, and
+  record artifact SHA-256/byte hashes with claim/verdict data in the job report.
+  Covered by `test/serve.test.mjs` and `test/serve-state.test.mjs`
+  (verification status in [PROGRESS.md](PROGRESS.md)).
+- HTTP job progress over SSE: authenticated, tenant-isolated
+  `GET /v1/jobs/:id/events` sends the current public job status and retained
+  progress immediately, then streams `status`, `progress`, and terminal
+  `done`/`failed` events until completion or disconnect, with `closed` events
+  on DELETE/TTL/shutdown. Open streams are bounded per tenant, disconnect
+  releases a slot, and event payloads never include server validator/workdir
+  paths. Covered by `test/serve.test.mjs` (verification status in
+  [PROGRESS.md](PROGRESS.md)).
+- Local UI conversion history screen (`colophon-ui`): token-gated `/history`
+  routes backed by the session store list completed single conversions and
+  finished batch records newest first with source name, profile badge, page
+  count, verification status pill, and Open PDF / View receipt / Retry actions;
+  rows expand to show the verification summary and output size, with All /
+  Passed / Failed filters, search, distinct empty/loading/error states, and
+  narrow-screen rows collapsing to two lines with the actions in a bottom row.
+  Single conversions write deterministic receipts beside their session history
+  PDF copy and retries update entries in place; no new layout engine. Covered by
+  `test/ui-history.test.mjs` (verification status in [PROGRESS.md](PROGRESS.md)).
+- Local UI proof sheet downloads: single conversions and batch records generate
+  deterministic one-page proof sheet PDFs beside their receipts in the session
+  store, served through token-gated `/history/:id/proof` and
+  `/batch/:id/records/:n/proof` routes with `proofUrl`/`hasProof` metadata, and
+  the History and batch screens expose Proof sheet actions (disabled when no
+  receipt/proof exists). Artifacts follow retry/failure cleanup and stay in the
+  session temp workdir. Covered by `test/ui-history.test.mjs` and
+  `test/ui-batch.test.mjs` (verification status in [PROGRESS.md](PROGRESS.md)).
+- Local UI history clear and retry-failed actions: the History screen adds a
+  Retry failed action that re-runs every failed single conversion sequentially
+  and re-queues every failed batch record through `POST /history/retry-failed`,
+  plus a Clear history button with an in-page confirmation panel that clears
+  all session history entries, batches, and their PDF/receipt/proof copies
+  through `DELETE /history`; statuses, buttons, and empty/loading/error states
+  update accordingly. Covered by `test/ui-history.test.mjs` and
+  `test/ui-batch.test.mjs` (verification status in [PROGRESS.md](PROGRESS.md)).
+- Local UI history JSON export: an Export JSON action downloads the current
+  All/Passed/Failed filter and search view through the token-gated
+  `GET /history/export` route as `colophon-history.json` with source, profile,
+  status, pages, bytes, timestamps, receipt id, verification summary, and
+  artifact URLs; invalid filters fail loudly and repeated exports of the same
+  view are deterministic. Covered by `test/ui-history.test.mjs` (verification
+  status in [PROGRESS.md](PROGRESS.md)).
+- Local UI saved templates screen (`colophon-ui`): token-gated `/templates`
+  session-store routes save named HTML templates with their default profile and
+  page budget, list them newest first with previews, retrieve one, and delete
+  them. The Saved templates screen has the brand header and connection status,
+  Save current template (capturing the batch setup), search, a single-column
+  card list with document icon, name, profile badge, page-budget summary, size
+  hint, Use in batch / Preview / Delete actions, expandable first-lines HTML
+  preview, distinct empty/loading/error states, and narrow rows collapsing to
+  two lines with actions in a bottom row; Use in batch fills the batch setup
+  with the template, profile, and budget, with no new layout engine. Covered by
+  `test/ui-templates.test.mjs` (verification status in [PROGRESS.md](PROGRESS.md)).
+- Local UI saved template editing (`colophon-ui`): each Saved templates row has
+  an Edit action that opens a prefilled editor for the template name, HTML,
+  profile, and page budget, and saving updates the template in place through
+  token-gated `PUT`/`PATCH /templates/:id` with the same validation as save,
+  preserving id, creation timestamp, and list order while advancing `updatedAt`,
+  byte size, and preview and refreshing the list and preview; validation,
+  unknown-id, wrong content-type, and unchanged-after-error states are covered.
+  Covered by `test/ui-templates.test.mjs` (verification status in
+  [PROGRESS.md](PROGRESS.md)).
+- Local UI saved template export and import (`colophon-ui`): the Saved templates
+  toolbar adds Export JSON (downloads all saved templates with names, profiles,
+  page budgets, and HTML as a deterministic `colophon-templates.json` through
+  token-gated `GET /templates/export`) and Import JSON (accepts a local JSON
+  file through `POST /templates/import`, validates every template with the save
+  rules, adds valid entries in file order above existing templates, and reports
+  failed entries loudly inline and in the response); exported files round-trip
+  byte-identically, the template limit is reported as failures, and auth,
+  ordering, validation, and page contract are covered by
+  `test/ui-templates.test.mjs` (verification status in [PROGRESS.md](PROGRESS.md)).
+- Batch ZIP receipts and proof sheets (`colophon-ui`): the batch Download all
+  ZIP now includes each ready record's receipt JSON and one-page proof sheet PDF
+  beside its PDF in deterministic per-record order with safe basenames, includes
+  only artifacts that exist, omits records without a ready PDF, and keeps the
+  PDF-only fallback and existing UI summary behavior; covered by archive
+  parsing, auth, failed-record omission, and browser-backed ZIP tests in
+  `test/ui-batch.test.mjs` (verification status in [PROGRESS.md](PROGRESS.md)).
+- Batch ZIP manifest (`colophon-ui`): the Download all ZIP now ends with a
+  deterministic `manifest.json` (schema `colophon-batch-manifest`, version
+  `1.0`) listing `template`, `profile`, `maxPages`, included records
+  (`index`, `label`, `status`, `receiptId`), and every included PDF, receipt
+  JSON, and proof sheet with `name`, `kind`, `recordIndex`, byte size, and
+  SHA-256 hash; existing entry names/order, the PDF-only fallback, and
+  failed-record omissions are preserved, and repeated archives stay
+  byte-identical. Covered by pure manifest/hash/package tests and browser-backed
+  ZIP parsing/auth checks in `test/ui-batch.test.mjs` (verification status in
+  [PROGRESS.md](PROGRESS.md)).
+- Local UI template editor screen (`colophon-ui`): a full-screen Template editor
+  opens blank from New template or prefilled from Saved templates Edit through
+  the existing `/templates` routes, with a full-width brand/connection header, a
+  two-column workspace pairing a large monospace HTML editor and live
+  character/line count with name, profile chips, and page-budget settings, inline
+  validation errors, Save template (POST for drafts, PUT for saved templates)
+  and Cancel actions, a saved-status message, distinct loading/load-error states,
+  and a narrow stacked layout with a sticky bottom save/cancel bar; Saved
+  templates refreshes after saves and batch setup loading hooks remain in use,
+  with no new layout engine. Covered by `test/ui-templates.test.mjs`
+  (verification status in [PROGRESS.md](PROGRESS.md)).
+- Template editor placeholder detection (`colophon-ui`): the Template editor
+  scans HTML live for `{{field}}` placeholders and lists unique field names with
+  occurrence counts, with inline warnings for empty or malformed placeholder
+  names, updating as the user types while Save template and Cancel behavior stay
+  unchanged; detection is pure and shared with the page script, with no new
+  layout engine. Covered by `test/ui-templates.test.mjs` (verification status in
+  [PROGRESS.md](PROGRESS.md)).
+- Template editor Use in batch (`colophon-ui`): the Template editor adds Use in
+  batch, which forwards the current HTML, name, profile, and page budget through
+  the existing `colophonUi.loadBatchTemplate` hook without requiring a save
+  first, validates non-empty HTML and a positive integer page budget (with a
+  `template.html` name fallback), closes the editor, opens Batch conversion, and
+  focuses its run action; Save template and Cancel are unchanged, and no new
+  layout engine is added. Covered by payload helper, page contract, and hook
+  wiring tests in `test/ui-templates.test.mjs` (verification status in
+  [PROGRESS.md](PROGRESS.md)).
+- Saved template revision history (`colophon-ui`): every successful update of a
+  saved template archives the replaced version (name, HTML, profile, page
+  budget, bytes, preview, and original `updatedAt` timestamp) with at most five
+  newest revisions exposed through template snapshots and listed in the Template
+  editor's Revision history panel with timestamps and Restore actions; Restore
+  updates through `PUT /templates/:id` so the current version is kept in
+  history, failed updates leave revisions untouched, order/validation are
+  preserved, and deleting a template clears its revisions. Covered by storage,
+  cap, restore, delete, page contract, and docs tests in
+  `test/ui-templates.test.mjs` (verification status in
+  [PROGRESS.md](PROGRESS.md)).
+- Batch screen expandable record details (`colophon-ui`): each batch record row
+  adds a Details toggle expanding an inline panel with verification summary,
+  output size, pages/checks, receipt status/id, proof sheet availability, and
+  error, mirroring the History detail panel; batch snapshots expose a
+  `verification` object per record, existing row actions are preserved, and the
+  narrow two-line layout gains only the expandable detail row. Covered by
+  snapshot field/verification helper tests, page contract hooks, and
+  browser-backed snapshot/detail assertions in `test/ui-batch.test.mjs`
+  (verification status in [PROGRESS.md](PROGRESS.md)).
 - Engineering foundation: corpus benchmark, docs system with drift checks,
   brand module, compatibility aliases, migration guide.
 
 ## Next — milestone 7
 
 All app roadmap milestones through the PDF/A-4e engineering profile (including
-3D model annotations), running page headers, HTTP contract profiles, and
-offline receipt verification are implemented in the working tree (verification
-pending; see [PROGRESS.md](PROGRESS.md)). Follow-on feature milestones are
+3D model annotations), running page headers and footer placeholders, HTTP
+contract profiles, HTTP job receipts and proof sheets, SSE job progress, local
+UI conversion history, saved templates, and offline receipt verification are
+implemented in the working tree (verification pending; see
+[PROGRESS.md](PROGRESS.md)). Follow-on feature milestones are
 tracked in the app's roadmap; the candidates below remain deliberate later
 work.
 

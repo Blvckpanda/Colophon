@@ -23,6 +23,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { openServeState, hashKey, emptyMeterRow } from '../src/serve-state.js';
 import { createServeServer, authorize } from '../src/serve.js';
+import { sha256Hex } from '../src/receipt.js';
 
 const CLI = fileURLToPath(new URL('../bin/colophon.js', import.meta.url));
 const FAKE_PDF = Buffer.from('%PDF-1.4\nfake\n');
@@ -196,6 +197,19 @@ test('serve state: a queued job survives restart and finishes with its html payl
     assert.equal(pdf.status, 200);
     assert.match(pdf.text, /^%PDF-1\.4/);
 
+    // Receipt and proof survive the restart with the artifact they describe.
+    const receipt = await call(`${b.url}/v1/jobs/${id1}/receipt`, { key: secret });
+    assert.equal(receipt.status, 200);
+    const receiptObj = JSON.parse(receipt.text);
+    assert.equal(receiptObj.status, 'passed');
+    assert.equal(receiptObj.output.sha256, sha256Hex(FAKE_PDF));
+    assert.equal(receiptObj.output.pages, 3);
+    const proofRes = await fetch(`${b.url}/v1/jobs/${id1}/proof`, {
+      headers: { authorization: `Bearer ${secret}` },
+    });
+    assert.equal(proofRes.status, 200);
+    assert.equal(Buffer.from(await proofRes.arrayBuffer()).subarray(0, 5).toString('latin1'), '%PDF-');
+
     // The submitted HTML rode along: the converter read the payload file.
     assert.equal(seen.length, 2);
     for (const entry of seen) {
@@ -217,6 +231,10 @@ test('serve state: a queued job survives restart and finishes with its html payl
 
     // A DELETE releases the job without rewriting accounting.
     assert.equal((await call(`${b.url}/v1/jobs/${id2}`, { method: 'DELETE', key: secret })).status, 200);
+    assert.equal((await call(`${b.url}/v1/jobs/${id2}/receipt`, { key: secret })).status, 404);
+    assert.equal((await call(`${b.url}/v1/jobs/${id2}/proof`, { key: secret })).status, 404);
+    assert.equal(openServeState(dir).payloadExists(id2, 'receipt.json'), false);
+    assert.equal(openServeState(dir).payloadExists(id2, 'proof.pdf'), false);
     const after = await call(`${b.url}/v1/me`, { key: secret });
     assert.equal(after.json.meter.succeeded, 2);
   } finally {

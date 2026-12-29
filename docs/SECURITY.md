@@ -54,16 +54,20 @@ The server adds a separate boundary on top of conversion:
   `mustangPath` are rejected with `400` rather than silently dropped; the
   server passes only its own configured commands (flags or env) to the
   fail-closed standards gates, and validator paths are redacted from public job
-  reports/errors.
+  reports, errors, receipts, and proof sheets.
 - **Per-tenant keys** are required on every route except `/healthz`.
   Comparisons are timing-safe; with durable state, keys are stored as SHA-256
   digests and revocation is live (re-read per request).
 - **Isolation:** a tenant receives 404 for another tenant's job id.
 - **Limits:** JSON request body cap (2 MB), per-tenant job ceiling, bounded
-  queue, configurable concurrency, TTL retention (default 15 minutes), and
-  early release via `DELETE /v1/jobs/:id`.
+  queue, bounded open SSE streams per tenant (default 4), configurable
+  concurrency, TTL retention (default 15 minutes), and early release via
+  `DELETE /v1/jobs/:id`. SSE streams are authenticated, tenant-isolated, carry
+  only the public job view and stored progress event names, and close on
+  DELETE/TTL/shutdown.
 - **No disk writes without `--state-dir`.** With a state directory, writes are
-  atomic (tmp + rename); payloads/PDFs and the job journal are kept there.
+  atomic (tmp + rename); payloads/PDFs, receipt/proof artifacts, and the job
+  journal are kept there.
 - **The server is single-machine durable state**, not a distributed system. See
   [SERVE.md](SERVE.md).
 
@@ -108,11 +112,14 @@ wall-clock limits remain operator responsibilities.
 - The Dockerfile runs as the Playwright image's non-root user.
 - The local preview server binds to `127.0.0.1`; the local UI binds to
   loopback and requires a per-session token (carried in the URL) on every route
-  (including `/inspector`, `/trace`, and the `/batch` routes) and validates the
+  (including `/inspector`, `/trace`, the `/batch` routes, the `/history`
+  routes, and the `/templates` routes) and validates the
   Host header. The inspector trace contains source element selectors/text
   snippets and layout boxes for local diagnosis; treat an exported trace like
-  the source document. Batch uploads and their PDFs/receipts stay in the
-  session temp work dir; snapshots expose URLs and counts, never server paths.
+  the source document. Batch uploads and their PDFs/receipts/proof sheets, plus
+  single conversion history copies/receipts/proof sheets, stay in the session
+  temp work dir; saved templates live in session memory. Snapshots expose URLs
+  and counts, never server paths.
 - `colophon serve` is intended to sit behind a reverse proxy for TLS,
   connection limits, request logging, and rate limiting.
 

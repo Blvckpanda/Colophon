@@ -50,7 +50,7 @@ import { downscaleImagesInPage, mergeFooter } from './email.js';
 import { armRequestPolicy } from './security.js';
 import { finalizePdf, applyDeterministicMetadata, dedupeIdenticalStreams, writeOutline } from './finalize.js';import { minifyPdf } from './minify.js';import { stampPdf } from './stamp.js';
 import { splitPdf } from './split.js';
-import { buildFlowDocument, printFlow, analyzeFlowPdf, verifyFlow, mapSectionsToPages, flowOutlineEntries, resolvePageHeader } from './flow.js';
+import { buildFlowDocument, printFlow, analyzeFlowPdf, verifyFlow, mapSectionsToPages, flowOutlineEntries, resolvePageHeader, resolvePageFooter } from './flow.js';
 import { PDF_A_PART, PDF_A_CONFORMANCE } from './tagged.js';
 import { inlineLocalAssets } from './assets.js';
 import { estimateTocPages, buildTocHtml } from './toc.js';
@@ -908,6 +908,20 @@ export async function convert(inputPath, raw = {}) {
       throw new Error('pageHeaderSkipFirst requires pageHeader');
     }
   }
+  // Flow-only running footer: validate before any render work. {title}
+  // resolves at print time once the source document's title is known;
+  // {page}/{pages} stay print-engine counters in the bottom margin.
+  if (options.pageFooter != null) {
+    if (typeof options.pageFooter !== 'string') {
+      throw new Error('pageFooter must be a string');
+    }
+    if (!options.pageFooter.trim()) {
+      throw new Error('pageFooter must be a non-empty string');
+    }
+    if (options.flow !== true) {
+      throw new Error('pageFooter applies to --flow only: running footers are printed in the bottom margin of the single flow print. Pass --flow (or --layout flow).');
+    }
+  }
   // Structured invoice data authors the CII XML before the einvoice contract
   // is validated, so the generated XML goes through the same inference,
   // preflight and receipt path as a caller-supplied --einvoice-xml.
@@ -1170,8 +1184,13 @@ export async function convert(inputPath, raw = {}) {
       // merged, so the deterministic tail runs on the printed file, and every
       // page record is measured from that file rather than from the DOM (the
       // DOM has no idea where Chromium broke the pages).
-      const runningFooter = options.pageFooter || (options.footerFromTitle && docTitle ? docTitle : null);
       const headerTitle = options.title || docTitle || '';
+      const footerTemplate = options.pageFooter != null
+        ? options.pageFooter
+        : (options.footerFromTitle && docTitle ? docTitle : null);
+      const runningFooter = footerTemplate != null
+        ? resolvePageFooter(footerTemplate, headerTitle)
+        : null;
       const runningHeader = options.pageHeader != null
         ? resolvePageHeader(options.pageHeader, headerTitle)
         : null;
@@ -1185,7 +1204,7 @@ export async function convert(inputPath, raw = {}) {
         const docFor = (bodyHtml) =>
           buildFlowDocument(template, bodyHtml, {
             pageNumbers: !!options.pageNumbers,
-            pageFooter: runningFooter,
+            pageFooter: footerTemplate,
             pageHeader: options.pageHeader ?? null,
             pageHeaderTitle: headerTitle,
             pageHeaderSkipFirst,
@@ -1221,7 +1240,7 @@ export async function convert(inputPath, raw = {}) {
         const docFor = (bodyHtml) =>
           buildFlowDocument(template, bodyHtml, {
             pageNumbers: !!options.pageNumbers,
-            pageFooter: runningFooter,
+            pageFooter: footerTemplate,
             pageHeader: options.pageHeader ?? null,
             pageHeaderTitle: headerTitle,
             pageHeaderSkipFirst,
@@ -1637,6 +1656,7 @@ export async function convert(inputPath, raw = {}) {
             overflowPx: printedDom.overflowPx,
             widthPx: printedDom.widthPx,
             pageNumbers: !!options.pageNumbers,
+            pageFooter: runningFooter ?? null,
             pageHeader: runningHeader ?? null,
             pageHeaderSkipFirst,
             keepTogetherBlocks: printedDom.keepTogetherBlocks,

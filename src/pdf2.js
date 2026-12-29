@@ -316,10 +316,6 @@ export function normalizeEngineeringModels(list) {
   if (list.length > MAX_ENGINEERING_MODELS) {
     throw new Error(`engineeringModels supports at most ${MAX_ENGINEERING_MODELS} models`);
   }
-  const MAX_ATTACHMENTS = 64;
-  if (list.length > MAX_ATTACHMENTS) {
-    throw new Error(`attachments supports at most ${MAX_ATTACHMENTS} files`);
-  }
   const seen = new Set();
   return list.map((item, i) => {
     if (!item || typeof item !== 'object' || Array.isArray(item)) {

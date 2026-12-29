@@ -16,6 +16,7 @@ import { chromium } from 'playwright';
 import {
   convertMany,
   writeReceipt,
+  writeProofSheet,
   parseCsvRecords,
   parseJsonRecords,
   substituteTemplate,
@@ -230,7 +231,142 @@ export function buildStoredZip(entries) {
   return Buffer.concat([...parts, centralBuf, eocd]);
 }
 
+/**
+ * Collect the deterministic ZIP entries for a batch: every ready record's PDF,
+ * plus its receipt JSON and proof sheet PDF beside it only when those artifacts
+ * exist. Records without a ready PDF are omitted, and a record with just a PDF
+ * keeps the PDF-only fallback.
+ * @param {{records?: Array<object>}} batch
+ * @param {{existsSync?: Function, readFileSync?: Function}} [io]
+ * @returns {Array<{name: string, data: Buffer}>}
+ */
+export function batchDownloadEntries(batch, io = {}) {
+  const exists = io.existsSync || fs.existsSync;
+  const read = io.readFileSync || fs.readFileSync;
+  const entries = [];
+  for (const record of (batch && batch.records) || []) {
+    if (!record.pdfReady || !record.pdfPath || !exists(record.pdfPath)) continue;
+    const recordIndex = record.index == null ? null : record.index;
+    entries.push({ name: path.basename(record.pdfPath), data: read(record.pdfPath), kind: 'pdf', recordIndex });
+    if (record.receiptReady && record.receiptPath && exists(record.receiptPath)) {
+      entries.push({
+        name: path.basename(record.receiptPath),
+        data: read(record.receiptPath),
+        kind: 'receipt',
+        recordIndex,
+      });
+    }
+    if (record.proofReady && record.proofPath && exists(record.proofPath)) {
+      entries.push({
+        name: path.basename(record.proofPath),
+        data: read(record.proofPath),
+        kind: 'proof',
+        recordIndex,
+      });
+    }
+  }
+  return entries;
+}
+
+const BATCH_MANIFEST_SCHEMA = 'colophon-batch-manifest';
+const BATCH_MANIFEST_VERSION = '1.0';
+
+/**
+ * Build the deterministic manifest for a batch ZIP: template/options summary,
+ * included record metadata, and every included artifact with byte size and
+ * SHA-256. Omitted records (no included artifacts) are left out.
+ * @param {object} batch
+ * @param {Array<{name: string, data: Buffer, kind?: string, recordIndex?: number}>} entries
+ * @returns {object}
+ */
+export function batchDownloadManifest(batch, entries) {
+  const included = Array.isArray(entries) ? entries : [];
+  const files = included.map((entry) => {
+    const data = Buffer.isBuffer(entry.data) ? entry.data : Buffer.from(entry.data == null ? '' : entry.data);
+    return {
+      name: entry.name,
+      kind: entry.kind || 'pdf',
+      recordIndex: entry.recordIndex == null ? null : entry.recordIndex,
+      bytes: data.length,
+      sha256: crypto.createHash('sha256').update(data).digest('hex'),
+    };
+  });
+  const includedIndexes = new Set(files.map((file) => file.recordIndex).filter((n) => n != null));
+  const records = [];
+  for (const record of (batch && batch.records) || []) {
+    if (!includedIndexes.has(record.index)) continue;
+    records.push({
+      index: record.index,
+      label: record.label == null ? null : record.label,
+      status: record.status == null ? null : record.status,
+      receiptId: record.receiptId == null ? null : record.receiptId,
+    });
+  }
+  return {
+    schema: BATCH_MANIFEST_SCHEMA,
+    schemaVersion: BATCH_MANIFEST_VERSION,
+    template: batch && batch.template ? batch.template.name : null,
+    profile: batch && batch.options ? batch.options.profile : null,
+    maxPages: batch && batch.options && batch.options.maxPages != null ? batch.options.maxPages : null,
+    records,
+    files,
+  };
+}
+
+/**
+ * Assemble the complete batch ZIP entry list: artifact entries in their
+ * existing order followed by manifest.json.
+ * @param {object} batch
+ * @param {{existsSync?: Function, readFileSync?: Function}} [io]
+ * @returns {{ok: boolean, entries: Array<{name: string, data: Buffer}>, manifest: object|null}}
+ */
+export function batchDownloadPackage(batch, io = {}) {
+  const artifacts = batchDownloadEntries(batch, io);
+  if (!artifacts.length) return { ok: false, entries: [], manifest: null };
+  const manifest = batchDownloadManifest(batch, artifacts);
+  const manifestData = Buffer.from(JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+  return {
+    ok: true,
+    manifest,
+    entries: [...artifacts, { name: 'manifest.json', data: manifestData }],
+  };
+}
+
 /* -------------------------------------------------------------- job manager */
+
+/**
+ * Build the verification summary exposed in batch record snapshots.
+ * @param {object} record
+ * @returns {{ok: boolean, status: string, passed: number, failed: number, total: number, summary: string}}
+ */
+export function batchRecordVerification(record) {
+  const rec = record && typeof record === 'object' ? record : {};
+  const checks = rec.receipt && Array.isArray(rec.receipt.checks) ? rec.receipt.checks : [];
+  const passed = checks.filter((c) => c && c.ok === true).length;
+  const failed = checks.filter((c) => c && c.ok === false).length;
+  const status =
+    rec.receipt && rec.receipt.status
+      ? rec.receipt.status
+      : rec.status === 'passed'
+        ? 'passed'
+        : rec.status === 'failed'
+          ? 'failed'
+          : rec.status || 'queued';
+  const summary =
+    rec.error ||
+    (rec.receipt
+      ? 'Verification ' + rec.receipt.status + ' (' + passed + ' passed, ' + failed + ' failed)'
+      : rec.status === 'passed'
+        ? 'Verification passed'
+        : rec.status === 'failed'
+          ? 'Conversion failed'
+          : rec.status === 'converting'
+            ? 'Converting'
+            : rec.status === 'skipped'
+              ? 'Skipped'
+              : 'Queued');
+  return { ok: rec.status === 'passed', status, passed, failed, total: checks.length, summary };
+}
 
 /**
  * Create the per-session batch manager.
@@ -295,10 +431,14 @@ export function createBatchManager(options = {}) {
         error: record.error,
         receiptStatus: record.receiptStatus,
         receiptId: record.receiptId,
+        verification: batchRecordVerification(record),
         hasPdf: record.pdfReady,
         hasReceipt: record.receiptReady,
+        hasProof: record.proofReady,
         pdfUrl: record.pdfReady ? base + '/pdf' : null,
         receiptUrl: record.receiptReady ? base + '/receipt' : null,
+        proofUrl: record.proofReady ? base + '/proof' : null,
+        finishedAt: record.finishedAt || null,
       };
     });
     counts.pending = counts.queued + counts.converting;
@@ -339,6 +479,7 @@ export function createBatchManager(options = {}) {
       throw new Error('conversion wrote no PDF at the expected path');
     }
     const written = writeReceipt(entry.result, { input: record.label }, record.receiptPath);
+    const proof = await writeProofSheet(entry.result, { input: record.label }, record.proofPath, written.receipt);
     return {
       ok: entry.ok === true,
       pages: written.receipt.output.pages,
@@ -346,12 +487,22 @@ export function createBatchManager(options = {}) {
       receiptStatus: written.receipt.status,
       receiptId: written.receipt.receiptId,
       receipt: written.receipt,
+      proofReady: fs.existsSync(record.proofPath),
+      proofBytes: proof.bytes,
       error: entry.ok === true ? null : entry.error || 'verification failed',
     };
   }
 
   function onJobStatus(job) {
     const { batch, record } = job;
+    if (batch.cleared) {
+      try {
+        fs.rmSync(batch.dir, { recursive: true, force: true });
+      } catch {
+        /* best effort */
+      }
+      return;
+    }
     if (job.status === 'running') {
       record.status = 'converting';
       record.error = null;
@@ -369,6 +520,7 @@ export function createBatchManager(options = {}) {
       record.receipt = r.receipt || null;
       record.pdfReady = fs.existsSync(record.pdfPath);
       record.receiptReady = fs.existsSync(record.receiptPath);
+      record.proofReady = fs.existsSync(record.proofPath);
       record.finishedAt = new Date().toISOString();
     } else if (job.status === 'failed') {
       record.status = 'failed';
@@ -380,6 +532,7 @@ export function createBatchManager(options = {}) {
       record.receipt = null;
       record.pdfReady = false;
       record.receiptReady = false;
+      record.proofReady = false;
       record.finishedAt = new Date().toISOString();
       try {
         fs.rmSync(record.pdfPath, { force: true });
@@ -388,6 +541,11 @@ export function createBatchManager(options = {}) {
       }
       try {
         fs.rmSync(record.receiptPath, { force: true });
+      } catch {
+        /* best effort */
+      }
+      try {
+        fs.rmSync(record.proofPath, { force: true });
       } catch {
         /* best effort */
       }
@@ -436,6 +594,7 @@ export function createBatchManager(options = {}) {
           htmlPath,
           pdfPath: path.join(dir, base + '-' + num + '.pdf'),
           receiptPath: path.join(dir, base + '-' + num + '.receipt.json'),
+          proofPath: path.join(dir, base + '-' + num + '-proof.pdf'),
           status: 'queued',
           pages: null,
           bytes: null,
@@ -445,6 +604,7 @@ export function createBatchManager(options = {}) {
           receipt: null,
           pdfReady: false,
           receiptReady: false,
+          proofReady: false,
           startedAt: null,
           finishedAt: null,
         });
@@ -473,6 +633,27 @@ export function createBatchManager(options = {}) {
     return batch ? publicBatch(batch) : null;
   }
 
+  function list() {
+    return [...batches.values()].map(publicBatch);
+  }
+
+  function clear() {
+    let count = 0;
+    for (const batch of batches.values()) {
+      batch.cleared = true;
+      for (const record of batch.records) {
+        if (record.status === 'passed' || record.status === 'failed') count++;
+      }
+      try {
+        fs.rmSync(batch.dir, { recursive: true, force: true });
+      } catch {
+        /* best effort */
+      }
+    }
+    batches.clear();
+    return count;
+  }
+
   function retry(id, index) {
     const batch = batches.get(id);
     if (!batch) return { ok: false, status: 404, error: 'no such batch' };
@@ -491,6 +672,11 @@ export function createBatchManager(options = {}) {
     } catch {
       /* best effort */
     }
+    try {
+      fs.rmSync(record.proofPath, { force: true });
+    } catch {
+      /* best effort */
+    }
     record.status = 'queued';
     record.pages = null;
     record.bytes = null;
@@ -500,6 +686,7 @@ export function createBatchManager(options = {}) {
     record.receipt = null;
     record.pdfReady = false;
     record.receiptReady = false;
+    record.proofReady = false;
     record.startedAt = null;
     record.finishedAt = null;
     batch.finishedAt = null;
@@ -534,20 +721,27 @@ export function createBatchManager(options = {}) {
     return { ok: true, receipt: record.receipt };
   }
 
+  function proofFor(id, index) {
+    const batch = batches.get(id);
+    if (!batch) return { ok: false, status: 404, error: 'no such batch' };
+    const record = batch.records.find((r) => r.index === index);
+    if (!record) return { ok: false, status: 404, error: 'no such record' };
+    if (!record.proofReady || !fs.existsSync(record.proofPath)) {
+      return { ok: false, status: 404, error: 'no proof sheet for this record yet' };
+    }
+    return { ok: true, path: record.proofPath, name: path.basename(record.proofPath) };
+  }
+
   function download(id) {
     const batch = batches.get(id);
     if (!batch) return { ok: false, status: 404, error: 'no such batch' };
-    const entries = [];
-    for (const record of batch.records) {
-      if (!record.pdfReady || !fs.existsSync(record.pdfPath)) continue;
-      entries.push({ name: path.basename(record.pdfPath), data: fs.readFileSync(record.pdfPath) });
-    }
-    if (!entries.length) return { ok: false, status: 404, error: 'no PDFs ready to download' };
+    const pkg = batchDownloadPackage(batch);
+    if (!pkg.ok) return { ok: false, status: 404, error: 'no PDFs ready to download' };
     return {
       ok: true,
       filename: batch.base + '-batch.zip',
-      buffer: buildStoredZip(entries),
-      count: entries.length,
+      buffer: buildStoredZip(pkg.entries),
+      count: pkg.manifest.files.length,
     };
   }
 
@@ -582,9 +776,12 @@ export function createBatchManager(options = {}) {
   return {
     create,
     get,
+    list,
+    clear,
     retry,
     pdfFor,
     receiptFor,
+    proofFor,
     download,
     idle: () => queue.idle(),
     close,

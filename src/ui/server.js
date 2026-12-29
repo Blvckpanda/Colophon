@@ -27,7 +27,7 @@
  *   GET  /batch/:id/records/:n/pdf       one record's PDF
  *   GET  /batch/:id/records/:n/receipt   one record's receipt JSON
  *   POST /batch/:id/records/:n/retry     re-queue one record
- *   GET  /batch/:id/download             ZIP of ready record PDFs
+ *   GET  /batch/:id/download             ZIP of ready record PDFs, receipts and proof sheets
  *
  * The out PDF is written into a session temp dir; nothing in the user's
  * project tree is touched.
@@ -37,7 +37,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { convert } from '../index.js';
+import { convert, writeReceipt, writeProofSheet } from '../index.js';
 import { buildLayoutTrace, formatLayoutTrace, traceFileName } from '../inspector.js';
 import { PRODUCT_NAME } from '../brand.js';
 import { PROFILE_NAMES } from '../profiles.js';
@@ -64,6 +64,101 @@ const PROFILE_CHIPS = PROFILE_NAMES.map(
     (PROFILE_LABELS[name] || name) +
     '</span></label>'
 ).join('');
+const EDITOR_PROFILE_CHIPS = PROFILE_NAMES.map(
+  (name, i) =>
+    '<label class="profile-chip"><input type="radio" name="templateEditorProfile" value="' +
+    name +
+    '"' +
+    (i === 0 ? ' checked' : '') +
+    '><span>' +
+    (PROFILE_LABELS[name] || name) +
+    '</span></label>'
+).join('');
+
+/**
+ * Analyze `{{field}}` placeholders in template HTML: unique field names with
+ * occurrence counts (order of first appearance) and inline warnings for empty
+ * or malformed placeholder names. Pure and self-contained so the same function
+ * source is embedded in the Template editor page.
+ * @param {string} template
+ * @returns {{fields: Array<{name: string, count: number}>, warnings: Array<{token: string, reason: string}>}}
+ */
+export function analyzeTemplatePlaceholders(template) {
+  const src = typeof template === 'string' ? template : '';
+  const fields = [];
+  const byName = new Map();
+  const warnings = [];
+  const warned = new Set();
+  const re = /\{\{([\s\S]*?)\}\}/g;
+  let m;
+  while ((m = re.exec(src))) {
+    const token = m[0];
+    const name = m[1].trim();
+    if (!name) {
+      if (!warned.has('empty:' + token)) {
+        warned.add('empty:' + token);
+        warnings.push({ token, reason: 'empty placeholder name' });
+      }
+      continue;
+    }
+    if (!/^[A-Za-z_][A-Za-z0-9_.-]*$/.test(name)) {
+      if (!warned.has('malformed:' + token)) {
+        warned.add('malformed:' + token);
+        warnings.push({ token, reason: 'malformed placeholder name' });
+      }
+      continue;
+    }
+    if (!byName.has(name)) {
+      const entry = { name, count: 0 };
+      byName.set(name, entry);
+      fields.push(entry);
+    }
+    byName.get(name).count += 1;
+  }
+  return { fields, warnings };
+}
+
+const ANALYZE_PLACEHOLDERS_SOURCE = analyzeTemplatePlaceholders
+  .toString()
+  .replace(/^export\s+/, '');
+
+/**
+ * Build the `colophonUi.loadBatchTemplate` payload from the Template editor's
+ * current fields without saving. Pure and self-contained so the same function
+ * source is embedded in the editor page.
+ * @param {{name?: string, html?: string, profile?: string, maxPages?: string|number|null}} input
+ * @returns {{ok: true, template: {name: string, html: string, profile: string, maxPages: number|null}}|{ok: false, error: string, focus: string}}
+ */
+export function templateEditorBatchTemplate(input) {
+  const src = input && typeof input === 'object' ? input : {};
+  const html = typeof src.html === 'string' ? src.html : '';
+  if (!html.trim()) {
+    return { ok: false, error: 'HTML must not be empty.', focus: 'html' };
+  }
+  const name = typeof src.name === 'string' ? src.name.trim() : '';
+  const profile = typeof src.profile === 'string' && src.profile ? src.profile : 'web';
+  let maxPages = null;
+  const rawBudget = src.maxPages == null ? '' : String(src.maxPages).trim();
+  if (rawBudget !== '') {
+    const n = Number(rawBudget);
+    if (!Number.isInteger(n) || n < 1) {
+      return {
+        ok: false,
+        error: 'Page budget must be a whole number of pages, 1 or more.',
+        focus: 'maxPages',
+      };
+    }
+    maxPages = n;
+  }
+  return {
+    ok: true,
+    template: { name: name || 'template.html', html, profile, maxPages },
+  };
+}
+
+const TEMPLATE_EDITOR_BATCH_SOURCE = templateEditorBatchTemplate
+  .toString()
+  .replace(/^export\s+/, '');
 
 const PAGE = `<!DOCTYPE html>
 <html>
@@ -128,6 +223,7 @@ const PAGE = `<!DOCTYPE html>
   @media (max-width: 1000px) { .inspector-layout { flex-direction: column; } .inspector-side { width: 100%; max-height: none; } }
   .pane-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
   .pane-head h1 { margin: 0; }
+  .pane-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
   .batch-open { margin-top: 0; padding: 5px 10px; font-size: 12px; border-radius: 999px; border: 1px solid #8886; background: #8881; color: inherit; cursor: pointer; }
   /* ------------------------------------------------------ batch screen */
   .batch-screen {
@@ -215,8 +311,12 @@ const PAGE = `<!DOCTYPE html>
   .batch-state.error h3 { color: var(--b-fail); }
   .batch-state.error p { margin: 0; max-width: none; color: var(--b-ink); word-break: break-word; }
   .record-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
-  .record-row { display: grid; grid-template-columns: 52px minmax(0, 1fr) auto auto auto; grid-template-areas: "thumb main status facts actions"; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--b-line); border-radius: 12px; background: var(--b-surface-2); }
+  .record-row { display: grid; grid-template-columns: 52px minmax(0, 1fr) auto auto auto; grid-template-areas: "thumb main status facts actions" "detail detail detail detail detail"; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--b-line); border-radius: 12px; background: var(--b-surface-2); }
   .record-row[data-status="failed"] { border-color: rgba(185, 28, 28, 0.3); }
+  .record-detail { grid-area: detail; border-top: 1px solid var(--b-line); padding-top: 9px; margin-top: 2px; font-size: 12px; color: var(--b-muted); display: flex; flex-wrap: wrap; gap: 8px 16px; }
+  .record-detail.hidden { display: none; }
+  .record-detail strong { color: var(--b-ink); font-weight: 650; }
+  .record-detail-error { color: var(--b-fail); }
   .record-thumb { grid-area: thumb; display: block; text-decoration: none; color: inherit; }
   .record-thumb[aria-disabled="true"] { pointer-events: none; }
   .thumb-sheet { width: 46px; height: 62px; display: flex; flex-direction: column; gap: 3px; padding: 6px 5px; border-radius: 5px; border: 1px solid var(--b-line); background: #fffdf8; box-shadow: 0 1px 4px rgba(0, 0, 0, .08); overflow: hidden; }
@@ -242,7 +342,7 @@ const PAGE = `<!DOCTYPE html>
   .record-facts { grid-area: facts; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; font-size: 11px; color: var(--b-muted); white-space: nowrap; }
   .fact-receipt.good { color: var(--b-pass); }
   .fact-receipt.bad { color: var(--b-fail); }
-  .record-actions { grid-area: actions; display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+  .record-actions { grid-area: actions; display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: wrap; min-width: 0; }
   .row-action { padding: 4px 8px; font: inherit; font-size: 11px; font-weight: 600; border-radius: 7px; border: 1px solid var(--b-line); background: var(--b-surface); color: var(--b-ink); cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; white-space: nowrap; }
   .row-action:hover:not(:disabled) { border-color: var(--b-accent); color: var(--b-accent); }
   .row-action:disabled { opacity: .42; cursor: default; }
@@ -286,7 +386,7 @@ const PAGE = `<!DOCTYPE html>
     .batch-run { width: 100%; }
     .record-row {
       grid-template-columns: 40px minmax(0, 1fr) auto;
-      grid-template-areas: "thumb main status" "thumb facts actions";
+      grid-template-areas: "thumb main status" "thumb facts actions" "detail detail detail";
       gap: 6px 9px; padding: 8px 9px;
     }
     .thumb-sheet { width: 38px; height: 52px; padding: 5px 4px; }
@@ -301,13 +401,156 @@ const PAGE = `<!DOCTYPE html>
     .modal { padding: 10px; }
     .modal-card { max-height: 88vh; }
   }
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+  /* --------------------------------------------------- conversion history */
+  .history-main { flex: 1 1 auto; min-height: 0; overflow-y: auto; width: 100%; max-width: 1040px; margin: 0 auto; padding: 22px 24px 28px; }
+  .history-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+  .history-filters { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .filter-chip { display: inline-flex; align-items: center; padding: 6px 13px; border-radius: 999px; border: 1px solid var(--b-line); background: var(--b-surface-2); color: var(--b-ink); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
+  .filter-chip:hover { border-color: var(--b-accent); }
+  .filter-chip.active { background: var(--b-accent); border-color: var(--b-accent); color: var(--b-accent-ink); }
+  .history-search-wrap { flex: 1 1 220px; max-width: 320px; }
+  .history-search-wrap input { width: 100%; padding: 8px 11px; border-radius: 9px; border: 1px solid var(--b-line); background: var(--b-surface-2); color: var(--b-ink); font: inherit; font-size: 13px; }
+  .history-search-wrap input:focus { outline: 2px solid var(--b-accent); outline-offset: 1px; }
+  .history-card { margin-top: 0; }
+  .history-head-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+  .history-confirm { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 10px 12px; margin-bottom: 10px; border: 1px solid rgba(185, 28, 28, 0.35); border-radius: 10px; background: rgba(185, 28, 28, 0.07); font-size: 12px; }
+  .history-confirm.hidden { display: none; }
+  .history-confirm p { margin: 2px 0 0; color: var(--b-muted); }
+  .history-confirm-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .history-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+  .history-row { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto auto; grid-template-areas: "icon main status actions" "detail detail detail detail"; align-items: center; gap: 10px 12px; padding: 12px; border: 1px solid var(--b-line); border-radius: 12px; background: var(--b-surface-2); }
+  .history-row[data-status="failed"] { border-color: rgba(185, 28, 28, 0.3); }
+  .history-row.busy { opacity: .65; }
+  .history-icon { grid-area: icon; width: 36px; height: 44px; display: grid; place-items: center; border-radius: 8px; border: 1px solid var(--b-line); background: var(--b-surface); color: var(--b-muted); }
+  .history-row[data-status="passed"] .history-icon { color: var(--b-pass); border-color: rgba(21, 128, 61, 0.35); }
+  .history-row[data-status="failed"] .history-icon { color: var(--b-fail); border-color: rgba(185, 28, 28, 0.35); }
+  .history-main-col { grid-area: main; min-width: 0; }
+  .history-source { font-size: 13px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .history-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 3px; font-size: 11px; color: var(--b-muted); }
+  .profile-badge { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--b-line); background: var(--b-surface); font-size: 10px; font-weight: 650; text-transform: uppercase; letter-spacing: .04em; color: var(--b-muted); }
+  .history-status { grid-area: status; }
+  .history-actions { grid-area: actions; display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: wrap; }
+  .history-detail { grid-area: detail; border-top: 1px solid var(--b-line); padding-top: 9px; margin-top: 2px; font-size: 12px; color: var(--b-muted); display: flex; flex-wrap: wrap; gap: 8px 16px; }
+  .history-detail.hidden { display: none; }
+  .history-detail strong { color: var(--b-ink); font-weight: 650; }
+  .history-detail-error { color: var(--b-fail); }
+  .status-pill.status-unverified { background: rgba(100, 116, 139, 0.14); color: var(--b-queue); }
+  /* ---------------------------------------------------- saved templates */
+  .templates-main { flex: 1 1 auto; min-height: 0; overflow-y: auto; width: 100%; max-width: 1040px; margin: 0 auto; padding: 22px 24px 28px; }
+  .templates-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+  .templates-search-wrap { flex: 1 1 220px; max-width: 340px; }
+  .templates-search-wrap input { width: 100%; padding: 8px 11px; border-radius: 9px; border: 1px solid var(--b-line); background: var(--b-surface-2); color: var(--b-ink); font: inherit; font-size: 13px; }
+  .templates-search-wrap input:focus { outline: 2px solid var(--b-accent); outline-offset: 1px; }
+  .templates-toolbar-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .template-save { margin-bottom: 12px; padding: 12px; border: 1px solid var(--b-line); border-radius: 12px; background: var(--b-surface-2); display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
+  .template-save.hidden { display: none; }
+  .template-save-field { flex: 1 1 240px; min-width: 0; }
+  .template-save-field label { display: block; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--b-muted); margin-bottom: 5px; }
+  .template-save-field input { width: 100%; padding: 8px 10px; border-radius: 9px; border: 1px solid var(--b-line); background: var(--b-surface); color: var(--b-ink); font: inherit; font-size: 13px; }
+  .template-save-meta { flex: 1 1 100%; font-size: 11px; color: var(--b-muted); }
+  .template-save-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .template-save .setup-error { flex: 1 1 100%; margin-top: 0; }
+  .templates-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+  .template-row { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; grid-template-areas: "icon main actions" "preview preview preview"; align-items: center; gap: 10px 12px; padding: 12px; border: 1px solid var(--b-line); border-radius: 12px; background: var(--b-surface-2); }
+  .template-row.busy { opacity: .65; }
+  .template-icon { grid-area: icon; width: 36px; height: 44px; display: grid; place-items: center; border-radius: 8px; border: 1px solid var(--b-line); background: var(--b-surface); color: var(--b-muted); }
+  .template-main-col { grid-area: main; min-width: 0; }
+  .template-name { font-size: 13px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .template-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 3px; font-size: 11px; color: var(--b-muted); }
+  .template-actions { grid-area: actions; display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: wrap; }
+  .template-preview { grid-area: preview; border-top: 1px solid var(--b-line); padding-top: 9px; margin-top: 2px; }
+  .template-preview.hidden { display: none; }
+  .template-preview pre { margin: 0; padding: 9px 10px; border-radius: 8px; border: 1px solid var(--b-line); background: var(--b-surface); color: var(--b-ink); font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; word-break: break-word; max-height: 120px; overflow: auto; }
+  /* ---------------------------------------------------- template editor */
+  .template-editor-main { flex: 1 1 auto; min-height: 0; overflow-y: auto; width: 100%; max-width: 1180px; margin: 0 auto; padding: 22px 24px 0; display: flex; flex-direction: column; }
+  .template-editor-card { flex: 1 1 auto; }
+  .template-editor-grid { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 16px; align-items: stretch; }
+  .template-editor-left { display: flex; flex-direction: column; min-width: 0; }
+  .template-editor-label, .template-editor-field label { display: block; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--b-muted); margin-bottom: 6px; }
+  .template-editor-html { flex: 1 1 auto; width: 100%; min-height: 360px; padding: 12px; border: 1px solid var(--b-line); border-radius: 12px; background: var(--b-surface); color: var(--b-ink); font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; }
+  .template-editor-html:focus, .template-editor-field input:focus { outline: 2px solid var(--b-accent); outline-offset: 1px; }
+  .template-editor-counts { margin-top: 6px; font-size: 11px; color: var(--b-muted); }
+  .template-editor-placeholders { margin-top: 12px; padding: 12px; border: 1px solid var(--b-line); border-radius: 12px; background: var(--b-surface-2); }
+  .template-editor-placeholders-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+  .template-editor-placeholders-title { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--b-muted); }
+  .template-editor-placeholders-summary { font-size: 11px; color: var(--b-muted); }
+  .template-editor-placeholder-list { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+  .template-editor-placeholder-item { display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px; border: 1px solid var(--b-line); border-radius: 8px; background: var(--b-surface); }
+  .template-editor-placeholder-token { font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--b-ink); }
+  .template-editor-placeholder-hits { font-size: 10px; color: var(--b-muted); }
+  .template-editor-placeholder-empty { font-size: 12px; color: var(--b-muted); }
+  .template-editor-placeholder-warnings { margin-top: 8px; display: flex; flex-direction: column; gap: 5px; padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(180, 83, 9, 0.35); background: rgba(180, 83, 9, 0.08); color: var(--b-warn); font-size: 11px; line-height: 1.4; }
+  .template-editor-placeholder-warnings.hidden { display: none; }
+  .template-editor-settings { display: flex; flex-direction: column; gap: 14px; padding: 14px; border: 1px solid var(--b-line); border-radius: 12px; background: var(--b-surface-2); min-width: 0; }
+  .template-editor-field input { width: 100%; padding: 8px 10px; border-radius: 9px; border: 1px solid var(--b-line); background: var(--b-surface); color: var(--b-ink); font: inherit; font-size: 13px; }
+  .template-editor-footer { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 14px 0 22px; margin-top: 12px; background: var(--b-bg); }
+  .template-editor-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; flex-wrap: wrap; }
+  .template-editor-saved { font-size: 12px; font-weight: 600; color: var(--b-pass); }
+  .template-editor-saved.hidden { display: none; }
+  .template-editor-revisions { margin-top: 16px; padding: 14px; border: 1px solid var(--b-line); border-radius: 12px; background: var(--b-surface-2); }
+  .template-editor-revisions-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+  .template-editor-revisions-title { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--b-muted); }
+  .template-editor-revisions-summary { font-size: 11px; color: var(--b-muted); }
+  .template-editor-revision-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+  .template-editor-revision { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 10px 12px; border: 1px solid var(--b-line); border-radius: 10px; background: var(--b-surface); }
+  .template-editor-revision-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+  .template-editor-revision-name { font-size: 12px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .template-editor-revision-meta, .template-editor-revision-time { font-size: 11px; color: var(--b-muted); }
+  .template-editor-revision-empty { font-size: 12px; color: var(--b-muted); }
+  .status-pill.status-unverified { background: rgba(100, 116, 139, 0.14); color: var(--b-queue); }
+  @media (prefers-color-scheme: dark) {
+    .filter-chip, .history-search-wrap input, .history-row, .history-icon { background: var(--b-surface-2); }
+  }
+  @media (max-width: 760px) {
+    .history-main { padding: 14px; }
+    .history-card { padding: 13px; border-radius: 13px; }
+    .history-search-wrap { max-width: none; flex-basis: 100%; }
+    .history-row {
+      grid-template-columns: 34px minmax(0, 1fr) auto;
+      grid-template-areas: "icon main status" "actions actions actions" "detail detail detail";
+      gap: 6px 9px; padding: 9px;
+    }
+    .history-icon { width: 32px; height: 40px; }
+    .history-actions { justify-content: flex-start; gap: 4px; }
+    .history-actions .row-action { padding: 4px 7px; font-size: 11px; }
+  }
+  /* ---------------------------------------------------- saved templates */
+  @media (max-width: 760px) {
+    .templates-main { padding: 14px; }
+    .templates-search-wrap { max-width: none; flex-basis: 100%; }
+    .templates-toolbar-actions { width: 100%; }
+    .templates-toolbar-actions .btn { flex: 1 1 auto; }
+    .template-row { grid-template-columns: 34px minmax(0, 1fr); grid-template-areas: "icon main" "actions actions" "preview preview"; gap: 6px 9px; padding: 9px; }
+    .template-icon { width: 32px; height: 40px; }
+    .template-actions { justify-content: flex-start; gap: 4px; }
+    .template-actions .row-action { padding: 4px 7px; font-size: 11px; }
+  }
+  /* ---------------------------------------------------- template editor */
+  @media (max-width: 760px) {
+    .template-editor-main { padding: 14px 14px 0; }
+    .template-editor-grid { grid-template-columns: 1fr; }
+    .template-editor-html { min-height: 220px; }
+    .template-editor-settings { padding: 12px; }
+    .template-editor-footer {
+      position: sticky; bottom: 0; margin: 10px -14px 0; padding: 10px 14px;
+      border-top: 1px solid var(--b-line); box-shadow: 0 -4px 12px rgba(40, 33, 22, 0.08);
+    }
+    .template-editor-actions { width: 100%; }
+    .template-editor-actions .btn { flex: 1 1 0; }
+  }
 </style>
 </head>
 <body>
   <div id="pane">
     <div class="pane-head">
       <h1>colophon ui</h1>
-      <button id="openBatch" class="batch-open" type="button">Batch conversion</button>
+      <div class="pane-actions">
+        <button id="openTemplates" class="batch-open" type="button">Saved templates</button>
+        <button id="openTemplateEditor" class="batch-open" type="button">Template editor</button>
+        <button id="openHistory" class="batch-open" type="button">History</button>
+        <button id="openBatch" class="batch-open" type="button">Batch conversion</button>
+      </div>
     </div>
     <div class="row">
       <label>Local HTML file (live-reloaded on change)</label><br>
@@ -452,20 +695,245 @@ const PAGE = `<!DOCTYPE html>
       </div>
       <a id="downloadAll" class="btn primary disabled" aria-disabled="true">Download all</a>
     </footer>
-    <div id="receiptModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="receiptTitle">
-      <div class="modal-card">
-        <header>
-          <h2 id="receiptTitle">Receipt</h2>
-          <button id="closeReceipt" class="btn ghost" type="button">Close</button>
-        </header>
-        <div id="receiptBody" class="receipt-body"></div>
+  </div>
+  <div id="historyScreen" class="batch-screen history-screen hidden" role="region" aria-label="Conversion history">
+    <header class="batch-header">
+      <div class="batch-brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+        </span>
+        <div>
+          <div class="brand-name">${PRODUCT_NAME}</div>
+          <div class="brand-sub">Conversion history · local UI</div>
+        </div>
       </div>
+      <div class="batch-header-right">
+        <span class="conn-status" id="historyConn" data-state="connecting" role="status"><span class="conn-dot" aria-hidden="true"></span><span id="historyConnText">Connecting…</span></span>
+        <button id="closeHistory" class="btn ghost" type="button">Single convert</button>
+      </div>
+    </header>
+    <main class="history-main">
+      <section class="history-toolbar" aria-label="History filters">
+        <div class="history-filters" role="group" aria-label="Filter conversions">
+          <button type="button" class="filter-chip history-filter active" data-filter="all" aria-pressed="true">All</button>
+          <button type="button" class="filter-chip history-filter" data-filter="passed" aria-pressed="false">Passed</button>
+          <button type="button" class="filter-chip history-filter" data-filter="failed" aria-pressed="false">Failed</button>
+        </div>
+        <div class="history-search-wrap">
+          <label class="sr-only" for="historySearch">Search conversions</label>
+          <input type="search" id="historySearch" placeholder="Search conversions" autocomplete="off">
+        </div>
+      </section>
+      <section class="records-card history-card" aria-labelledby="historyTitle">
+        <div class="records-head">
+          <div>
+            <h2 id="historyTitle">Recent conversions</h2>
+            <div class="records-sub" id="historySub">Local conversions from this session, newest first.</div>
+          </div>
+          <div class="history-head-actions">
+            <button id="historyRetryFailed" class="btn ghost" type="button" disabled>Retry failed</button>
+            <button id="historyClear" class="btn ghost" type="button" disabled>Clear history</button>
+            <button id="historyExport" class="btn ghost" type="button" disabled>Export JSON</button>
+            <button id="historyRefresh" class="btn ghost" type="button">Refresh</button>
+          </div>
+        </div>
+        <div id="historyEmpty" class="batch-state empty hidden">
+          <div class="state-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+          </div>
+          <h3 id="historyEmptyTitle">No conversions yet</h3>
+          <p id="historyEmptyText">Convert a document or run a batch; completed conversions appear here.</p>
+        </div>
+        <div id="historyLoading" class="batch-state loading" role="status" aria-live="polite">
+          <span class="spinner" aria-hidden="true"></span><span id="historyLoadingText">Loading history…</span>
+        </div>
+        <div id="historyError" class="batch-state error hidden" role="alert">
+          <div class="state-icon" aria-hidden="true">!</div>
+          <div>
+            <h3>Could not load history</h3>
+            <p id="historyErrorText"></p>
+          </div>
+        </div>
+        <div id="historyActionError" class="setup-error hidden" role="alert"></div>
+        <div id="historyClearConfirm" class="history-confirm hidden" role="alertdialog" aria-modal="false" aria-labelledby="historyClearTitle" aria-describedby="historyClearText">
+          <div>
+            <strong id="historyClearTitle">Clear conversion history?</strong>
+            <p id="historyClearText">This removes all session history entries and their session PDF, receipt, and proof sheet copies.</p>
+          </div>
+          <div class="history-confirm-actions">
+            <button id="confirmClearHistory" class="btn ghost" type="button">Confirm clear</button>
+            <button id="cancelClearHistory" class="btn ghost" type="button">Cancel</button>
+          </div>
+        </div>
+        <ul id="historyList" class="history-list hidden" aria-label="Conversion history"></ul>
+      </section>
+    </main>
+  </div>
+  <div id="templatesScreen" class="batch-screen templates-screen hidden" role="region" aria-label="Saved templates">
+    <header class="batch-header">
+      <div class="batch-brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+        </span>
+        <div>
+          <div class="brand-name">${PRODUCT_NAME}</div>
+          <div class="brand-sub">Saved templates · local UI</div>
+        </div>
+      </div>
+      <div class="batch-header-right">
+        <span class="conn-status" id="templatesConn" data-state="connecting" role="status"><span class="conn-dot" aria-hidden="true"></span><span id="templatesConnText">Connecting…</span></span>
+        <button id="closeTemplates" class="btn ghost" type="button">Single convert</button>
+      </div>
+    </header>
+    <main class="templates-main">
+      <section class="templates-toolbar" aria-label="Saved template tools">
+        <div class="templates-search-wrap">
+          <label class="sr-only" for="templatesSearch">Search templates</label>
+          <input type="search" id="templatesSearch" placeholder="Search templates" autocomplete="off">
+        </div>
+        <div class="templates-toolbar-actions">
+          <button id="templatesImport" class="btn ghost" type="button">Import JSON</button>
+          <input type="file" id="templatesImportInput" accept=".json,application/json" hidden>
+          <button id="templatesExport" class="btn ghost" type="button" disabled>Export JSON</button>
+          <button id="newTemplate" class="btn ghost" type="button">New template</button>
+          <button id="saveCurrentTemplate" class="btn primary" type="button">Save current template</button>
+        </div>
+      </section>
+      <section class="records-card history-card" aria-labelledby="templatesTitle">
+        <div class="records-head">
+          <div>
+            <h2 id="templatesTitle">Saved templates</h2>
+            <div class="records-sub" id="templatesSub">Named HTML templates with their default profile and page budget.</div>
+          </div>
+          <button id="templatesRefresh" class="btn ghost" type="button">Refresh</button>
+        </div>
+        <div id="templatesSavePanel" class="template-save hidden">
+          <div class="template-save-field">
+            <label for="templateSaveName">Template name</label>
+            <input type="text" id="templateSaveName" placeholder="invoice-template.html" autocomplete="off">
+          </div>
+          <div class="template-save-actions">
+            <button id="confirmSaveTemplate" class="btn primary" type="button">Save template</button>
+            <button id="cancelSaveTemplate" class="btn ghost" type="button">Cancel</button>
+          </div>
+          <div class="template-save-meta" id="templateSaveMeta"></div>
+          <div id="templateSaveError" class="setup-error hidden" role="alert"></div>
+        </div>
+        <div id="templatesActionError" class="setup-error hidden" role="alert"></div>
+        <div id="templatesEmpty" class="batch-state empty hidden">
+          <div class="state-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+          </div>
+          <h3 id="templatesEmptyTitle">No saved templates</h3>
+          <p id="templatesEmptyText">Load a template in Batch conversion, then save it here for reuse.</p>
+        </div>
+        <div id="templatesLoading" class="batch-state loading" role="status" aria-live="polite">
+          <span class="spinner" aria-hidden="true"></span><span id="templatesLoadingText">Loading saved templates…</span>
+        </div>
+        <div id="templatesError" class="batch-state error hidden" role="alert">
+          <div class="state-icon" aria-hidden="true">!</div>
+          <div>
+            <h3>Could not load templates</h3>
+            <p id="templatesErrorText"></p>
+          </div>
+        </div>
+        <ul id="templatesList" class="templates-list hidden" aria-label="Saved templates"></ul>
+      </section>
+    </main>
+  </div>
+  <div id="templateEditorScreen" class="batch-screen template-editor-screen hidden" role="region" aria-label="Template editor">
+    <header class="batch-header">
+      <div class="batch-brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5"/><path d="M10 13h6M10 17h4"/></svg>
+        </span>
+        <div>
+          <div class="brand-name">${PRODUCT_NAME}</div>
+          <div class="brand-sub">Template editor · local UI</div>
+        </div>
+      </div>
+      <div class="batch-header-right">
+        <span class="conn-status" id="templateEditorConn" data-state="connecting" role="status"><span class="conn-dot" aria-hidden="true"></span><span id="templateEditorConnText">Connecting…</span></span>
+      </div>
+    </header>
+    <main class="template-editor-main">
+      <div id="templateEditorLoading" class="batch-state loading hidden" role="status" aria-live="polite">
+        <span class="spinner" aria-hidden="true"></span><span id="templateEditorLoadingText">Loading template…</span>
+      </div>
+      <div id="templateEditorLoadError" class="batch-state error hidden" role="alert">
+        <div class="state-icon" aria-hidden="true">!</div>
+        <div>
+          <h3>Could not load template</h3>
+          <p id="templateEditorLoadErrorText"></p>
+        </div>
+      </div>
+      <section id="templateEditorWorkspace" class="template-editor-card hidden" aria-label="Template workspace">
+        <div class="template-editor-grid">
+          <div class="template-editor-left">
+            <label class="template-editor-label" for="templateEditorHtml">HTML</label>
+            <textarea id="templateEditorHtml" class="template-editor-html" spellcheck="false" placeholder="Write or paste HTML here"></textarea>
+            <div id="templateEditorCounts" class="template-editor-counts" aria-live="polite">0 characters · 0 lines</div>
+            <div id="templateEditorPlaceholders" class="template-editor-placeholders" aria-label="Template placeholders">
+              <div class="template-editor-placeholders-head">
+                <span class="template-editor-placeholders-title">Placeholders</span>
+                <span id="templateEditorPlaceholderCount" class="template-editor-placeholders-summary">0 fields</span>
+              </div>
+              <ul id="templateEditorPlaceholderList" class="template-editor-placeholder-list"></ul>
+              <div id="templateEditorPlaceholderEmpty" class="template-editor-placeholder-empty">No {{field}} placeholders detected.</div>
+              <div id="templateEditorPlaceholderWarnings" class="template-editor-placeholder-warnings hidden" role="status" aria-live="polite"></div>
+            </div>
+          </div>
+          <aside class="template-editor-settings" aria-label="Template settings">
+            <div class="template-editor-field">
+              <label for="templateEditorName">Template name</label>
+              <input type="text" id="templateEditorName" placeholder="invoice-template.html" autocomplete="off">
+            </div>
+            <fieldset class="profile-field" id="templateEditorProfile">
+              <legend>Profile</legend>
+              <div class="profile-chips" id="templateEditorProfileChips">${EDITOR_PROFILE_CHIPS}</div>
+            </fieldset>
+            <div class="template-editor-field">
+              <label for="templateEditorMaxPages">Page budget</label>
+              <input type="number" id="templateEditorMaxPages" min="1" step="1" inputmode="numeric" placeholder="No limit">
+            </div>
+          </aside>
+        </div>
+        <div id="templateEditorRevisions" class="template-editor-revisions" aria-label="Template revisions">
+          <div class="template-editor-revisions-head">
+            <span class="template-editor-revisions-title">Revision history</span>
+            <span id="templateEditorRevisionCount" class="template-editor-revisions-summary">0 revisions</span>
+          </div>
+          <ul id="templateEditorRevisionList" class="template-editor-revision-list"></ul>
+          <div id="templateEditorRevisionEmpty" class="template-editor-revision-empty">No previous revisions yet.</div>
+        </div>
+        <div id="templateEditorFormError" class="setup-error hidden" role="alert"></div>
+      </section>
+      <div class="template-editor-footer">
+        <div id="templateEditorSaved" class="template-editor-saved hidden" role="status" aria-live="polite"></div>
+        <div class="template-editor-actions">
+          <button id="templateEditorSave" class="btn primary" type="button" disabled>Save template</button>
+          <button id="templateEditorUseInBatch" class="btn ghost" type="button" disabled>Use in batch</button>
+          <button id="templateEditorCancel" class="btn ghost" type="button">Cancel</button>
+        </div>
+      </div>
+    </main>
+  </div>
+  <div id="receiptModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="receiptTitle">
+    <div class="modal-card">
+      <header>
+        <h2 id="receiptTitle">Receipt</h2>
+        <button id="closeReceipt" class="btn ghost" type="button">Close</button>
+      </header>
+      <div id="receiptBody" class="receipt-body"></div>
     </div>
   </div>
 <script>
   const log = (m) => { document.getElementById('log').textContent += m + '\\n'; };
   const status = (m) => { document.getElementById('status').textContent = m; };
   const KEY_PLACE = '__TYP_KEY__';
+  const analyzeTemplatePlaceholders = ${ANALYZE_PLACEHOLDERS_SOURCE};
+  const templateEditorBatchTemplate = ${TEMPLATE_EDITOR_BATCH_SOURCE};
+  const colophonUi = (window.colophonUi = window.colophonUi || {});
   let inspector = null;
   const pct = (n) => (Math.round((Number(n) || 0) * 10000) / 100) + '%';
   const byId = (id) => document.getElementById(id);
@@ -1041,6 +1509,31 @@ const PAGE = `<!DOCTYPE html>
     if (this.getAttribute('aria-disabled') === 'true') ev.preventDefault();
   });
 
+  function batchDetailLine(label, value, extraClass) {
+    var span = document.createElement('span');
+    if (extraClass) span.className = extraClass;
+    span.appendChild(document.createTextNode(label + ': '));
+    var strong = document.createElement('strong');
+    strong.textContent = value == null || value === '' ? '—' : String(value);
+    span.appendChild(strong);
+    return span;
+  }
+  function renderRowDetails(host, rec) {
+    if (!host) return;
+    while (host.firstChild) host.removeChild(host.firstChild);
+    var verification = rec.verification || {};
+    host.appendChild(batchDetailLine('Verification', verification.summary || statusText[rec.status] || rec.status));
+    host.appendChild(batchDetailLine('Output size', fmtBytes(rec.bytes) || '—'));
+    host.appendChild(batchDetailLine('Pages', rec.pages == null ? '—' : rec.pages));
+    if (verification.total > 0) {
+      host.appendChild(batchDetailLine('Checks', (verification.passed || 0) + ' passed, ' + (verification.failed || 0) + ' failed'));
+    }
+    host.appendChild(batchDetailLine('Receipt status', rec.receiptStatus || (rec.hasReceipt ? 'Available' : 'None')));
+    host.appendChild(batchDetailLine('Receipt id', rec.receiptId || '—'));
+    host.appendChild(batchDetailLine('Proof sheet', rec.hasProof ? 'Available' : 'Not available'));
+    if (rec.error) host.appendChild(batchDetailLine('Error', rec.error, 'record-detail-error'));
+  }
+
   function buildRow(index) {
     var li = document.createElement('li');
     li.className = 'record-row';
@@ -1088,11 +1581,15 @@ const PAGE = `<!DOCTYPE html>
     facts.appendChild(receipt);
     var actions = document.createElement('div');
     actions.className = 'record-actions';
+    var detail = document.createElement('div');
+    detail.className = 'record-detail hidden';
+    detail.setAttribute('aria-label', 'Record details');
     li.appendChild(thumb);
     li.appendChild(main);
     li.appendChild(statusWrap);
     li.appendChild(facts);
     li.appendChild(actions);
+    li.appendChild(detail);
     li._batchRow = {
       thumb: thumb,
       label: label,
@@ -1102,13 +1599,14 @@ const PAGE = `<!DOCTYPE html>
       receipt: receipt,
       receiptWord: receiptWord,
       receiptState: receiptState,
-      actions: actions
+      actions: actions,
+      detail: detail
     };
     return li;
   }
-  function renderRowActions(host, rec) {
+  function renderRowActions(host, rec, refs) {
     var busy = rec.status === 'queued' || rec.status === 'converting';
-    var signature = rec.status + '|' + (rec.hasPdf ? '1' : '0') + '|' + (rec.hasReceipt ? '1' : '0');
+    var signature = rec.status + '|' + (rec.hasPdf ? '1' : '0') + '|' + (rec.hasReceipt ? '1' : '0') + '|' + (rec.hasProof ? '1' : '0');
     if (host.dataset.sig === signature) return;
     host.dataset.sig = signature;
     while (host.firstChild) host.removeChild(host.firstChild);
@@ -1143,6 +1641,22 @@ const PAGE = `<!DOCTYPE html>
       viewBtn.disabled = true;
       host.appendChild(viewBtn);
     }
+    if (rec.hasReceipt && rec.hasProof && rec.proofUrl) {
+      var proof = document.createElement('a');
+      proof.className = 'row-action';
+      proof.textContent = 'Proof sheet';
+      proof.href = api(rec.proofUrl);
+      proof.target = '_blank';
+      proof.rel = 'noopener';
+      host.appendChild(proof);
+    } else {
+      var proofBtn = document.createElement('button');
+      proofBtn.type = 'button';
+      proofBtn.className = 'row-action';
+      proofBtn.textContent = 'Proof sheet';
+      proofBtn.disabled = true;
+      host.appendChild(proofBtn);
+    }
     var retry = document.createElement('button');
     retry.type = 'button';
     retry.className = 'row-action';
@@ -1150,6 +1664,21 @@ const PAGE = `<!DOCTYPE html>
     retry.disabled = busy;
     retry.onclick = function () { retryRecord(rec.index); };
     host.appendChild(retry);
+    var detailsButton = document.createElement('button');
+    detailsButton.type = 'button';
+    detailsButton.className = 'row-action';
+    var detailNode = refs && refs.detail ? refs.detail : null;
+    var detailOpen = detailNode ? !detailNode.classList.contains('hidden') : false;
+    detailsButton.textContent = detailOpen ? 'Hide details' : 'Details';
+    detailsButton.setAttribute('aria-expanded', detailOpen ? 'true' : 'false');
+    detailsButton.onclick = function () {
+      if (!detailNode) return;
+      var next = detailNode.classList.contains('hidden');
+      detailNode.classList.toggle('hidden', !next);
+      detailsButton.setAttribute('aria-expanded', next ? 'true' : 'false');
+      detailsButton.textContent = next ? 'Hide details' : 'Details';
+    };
+    host.appendChild(detailsButton);
   }
   function updateRow(li, rec) {
     var refs = li._batchRow;
@@ -1194,7 +1723,8 @@ const PAGE = `<!DOCTYPE html>
       refs.thumb.setAttribute('aria-disabled', 'true');
       refs.thumb.setAttribute('aria-label', rec.label + ' has no PDF yet');
     }
-    renderRowActions(refs.actions, rec);
+    renderRowDetails(refs.detail, rec);
+    renderRowActions(refs.actions, rec, refs);
   }
   function reconcileRows(records) {
     var list = el('recordList');
@@ -1421,10 +1951,13 @@ const PAGE = `<!DOCTYPE html>
   });
 
   function setConn(state, text) {
-    var box = el('batchConn');
-    if (!box) return;
-    box.setAttribute('data-state', state);
-    el('batchConnText').textContent = text;
+    [['batchConn', 'batchConnText'], ['historyConn', 'historyConnText'], ['templatesConn', 'templatesConnText'], ['templateEditorConn', 'templateEditorConnText']].forEach(function (pair) {
+      var box = el(pair[0]);
+      if (!box) return;
+      box.setAttribute('data-state', state);
+      var label = el(pair[1]);
+      if (label) label.textContent = text;
+    });
   }
   if (es && es.addEventListener) {
     es.addEventListener('open', function () { setConn('online', 'Connected'); });
@@ -1441,8 +1974,1313 @@ const PAGE = `<!DOCTYPE html>
     closeReceipt();
     el('batchScreen').classList.add('hidden');
   });
+  colophonUi.getBatchTemplate = function () {
+    if (!templateFile) return null;
+    var profileInput = document.querySelector('input[name="batchProfile"]:checked');
+    var rawBudget = el('batchMaxPages').value.trim();
+    var maxPages = null;
+    if (rawBudget !== '') {
+      var n = Number(rawBudget);
+      if (Number.isInteger(n) && n >= 1) maxPages = n;
+    }
+    return {
+      name: templateFile.name,
+      html: templateFile.html,
+      profile: profileInput ? profileInput.value : 'web',
+      maxPages: maxPages
+    };
+  };
+  colophonUi.loadBatchTemplate = function (tpl) {
+    if (!tpl || typeof tpl.html !== 'string' || !tpl.html.trim()) return false;
+    stopPolling();
+    batchJob = null;
+    batchSubmitting = false;
+    hideError();
+    setSetupError('');
+    hideEmpty();
+    hideLoading();
+    hideList();
+    updateSummary(null);
+    resetRows();
+    templateFile = { name: String(tpl.name || 'template.html'), html: tpl.html, size: tpl.html.length };
+    updateChosen('template', templateFile);
+    var wanted = typeof tpl.profile === 'string' && tpl.profile ? tpl.profile : 'web';
+    var inputs = document.querySelectorAll('input[name="batchProfile"]');
+    for (var i = 0; i < inputs.length; i++) {
+      if (inputs[i].value === wanted) inputs[i].checked = true;
+    }
+    el('batchMaxPages').value = tpl.maxPages == null ? '' : String(tpl.maxPages);
+    updateReadyHint();
+    updateRunButton();
+    return true;
+  };
   updateRunButton();
   updateReadyHint();
+})();
+(function initHistoryScreen() {
+  var el = function (id) { return document.getElementById(id); };
+  var profileLabels = ${JSON.stringify(PROFILE_LABELS)};
+  var entries = [];
+  var currentFilter = 'all';
+  var loading = false;
+  var retrying = false;
+  var clearing = false;
+  var refreshTimer = null;
+
+  function api(path) {
+    return path + (path.indexOf('?') === -1 ? '?' : '&') + 'key=' + encodeURIComponent(KEY_PLACE);
+  }
+  function fmtBytes(n) {
+    if (!Number.isFinite(n) || n < 0) return '';
+    if (n < 1024) return Math.round(n) + ' B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+    return (n / (1024 * 1024)).toFixed(1) + ' MB';
+  }
+  function profileLabel(name) {
+    return profileLabels[name] || name || 'Web';
+  }
+  function relTime(iso) {
+    var t = Date.parse(iso || '');
+    if (!Number.isFinite(t)) return '—';
+    var diff = Date.now() - t;
+    if (diff < 5000) return 'just now';
+    if (diff < 60000) return Math.max(1, Math.floor(diff / 1000)) + 's ago';
+    if (diff < 3600000) return Math.floor(diff / 60000) + 'm ago';
+    if (diff < 86400000) return Math.floor(diff / 3600000) + 'h ago';
+    return new Date(t).toLocaleString();
+  }
+  function statusLabel(status) {
+    if (status === 'passed') return 'Passed';
+    if (status === 'failed') return 'Failed';
+    return 'Unverified';
+  }
+  function setActionError(msg) {
+    var node = el('historyActionError');
+    if (!msg) {
+      node.textContent = '';
+      node.classList.add('hidden');
+    } else {
+      node.textContent = msg;
+      node.classList.remove('hidden');
+    }
+  }
+  function updateHistoryActions() {
+    var failedCount = 0;
+    for (var i = 0; i < entries.length; i++) {
+      if (entries[i].status === 'failed') failedCount++;
+    }
+    var busy = loading || retrying || clearing;
+    el('historyRetryFailed').disabled = busy || failedCount === 0;
+    el('historyRetryFailed').title = failedCount
+      ? 'Retry ' + failedCount + ' failed conversion' + (failedCount === 1 ? '' : 's')
+      : 'No failed conversions';
+    el('historyClear').disabled = busy || entries.length === 0;
+    el('historyExport').disabled = busy || entries.length === 0;
+  }
+  function hideClearConfirm() {
+    el('historyClearConfirm').classList.add('hidden');
+  }
+  function showState(which) {
+    el('historyLoading').classList.toggle('hidden', which !== 'loading');
+    el('historyEmpty').classList.toggle('hidden', which !== 'empty');
+    el('historyError').classList.toggle('hidden', which !== 'error');
+    el('historyList').classList.toggle('hidden', which !== 'list');
+  }
+  function detailLine(label, value, extraClass) {
+    var span = document.createElement('span');
+    if (extraClass) span.className = extraClass;
+    span.appendChild(document.createTextNode(label + ': '));
+    var strong = document.createElement('strong');
+    strong.textContent = value == null || value === '' ? '—' : String(value);
+    span.appendChild(strong);
+    return span;
+  }
+  function rowButton(text, onClick, disabled) {
+    var button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'row-action';
+    button.textContent = text;
+    if (disabled) button.disabled = true;
+    if (onClick) button.onclick = onClick;
+    return button;
+  }
+  function renderHistoryReceipt(body, receipt) {
+    body.textContent = '';
+    var summary = document.createElement('div');
+    summary.className = 'receipt-summary';
+    var addChip = function (text, cls) {
+      if (!text) return;
+      var chip = document.createElement('span');
+      chip.className = 'receipt-chip' + (cls ? ' ' + cls : '');
+      chip.textContent = text;
+      summary.appendChild(chip);
+    };
+    var status = receipt && receipt.status ? String(receipt.status) : 'unknown';
+    addChip('status: ' + status, status === 'passed' ? 'good' : status === 'failed' ? 'bad' : '');
+    if (receipt && receipt.receiptId) addChip(receipt.receiptId);
+    if (receipt && receipt.output) addChip((receipt.output.pages || 0) + ' page(s)');
+    if (receipt && receipt.output) addChip(fmtBytes(receipt.output.bytes));
+    body.appendChild(summary);
+    var pre = document.createElement('pre');
+    pre.textContent = JSON.stringify(receipt, null, 2);
+    body.appendChild(pre);
+  }
+  function openHistoryReceipt(entry, trigger) {
+    if (!entry.receiptUrl) return;
+    el('receiptTitle').textContent = 'Receipt · ' + entry.source;
+    var body = el('receiptBody');
+    body.textContent = '';
+    var loadingNode = document.createElement('div');
+    loadingNode.className = 'muted';
+    loadingNode.textContent = 'Loading receipt…';
+    body.appendChild(loadingNode);
+    el('receiptModal').classList.remove('hidden');
+    el('closeReceipt').focus();
+    fetch(api(entry.receiptUrl))
+      .then(function (r) {
+        return r.json().catch(function () {
+          return { ok: false, error: 'Unreadable receipt response.' };
+        }).then(function (j) { return { r: r, j: j }; });
+      })
+      .then(function (res) {
+        if (!res.r.ok || !res.j.ok) throw new Error(res.j.error || 'Request failed (' + res.r.status + ')');
+        renderHistoryReceipt(body, res.j.receipt);
+      })
+      .catch(function (e) {
+        body.textContent = '';
+        var err = document.createElement('div');
+        err.className = 'batch-state error';
+        err.textContent = 'Could not load receipt: ' + ((e && e.message) || String(e));
+        body.appendChild(err);
+      });
+    if (trigger && trigger.blur) trigger.blur();
+  }
+  function retryHistory(entry, button, row) {
+    if (button.disabled || !entry.retryUrl) return;
+    button.disabled = true;
+    row.classList.add('busy');
+    setActionError('');
+    fetch(api(entry.retryUrl), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}'
+    })
+      .then(function (r) {
+        return r.json().catch(function () {
+          return { ok: false, error: 'Unreadable response.' };
+        }).then(function (j) { return { r: r, j: j }; });
+      })
+      .then(function (res) {
+        if (!res.r.ok || !res.j.ok) throw new Error(res.j.error || 'Retry failed (' + res.r.status + ')');
+        if (res.j.entry) {
+          var found = -1;
+          for (var i = 0; i < entries.length; i++) {
+            if (entries[i].id === res.j.entry.id) found = i;
+          }
+          if (found === -1) entries.unshift(res.j.entry);
+          else entries[found] = res.j.entry;
+          renderHistory();
+        } else {
+          loadHistory(true);
+          if (refreshTimer) clearTimeout(refreshTimer);
+          refreshTimer = setTimeout(function () { loadHistory(true); }, 800);
+        }
+      })
+      .catch(function (e) {
+        row.classList.remove('busy');
+        button.disabled = false;
+        setActionError('Retry failed: ' + ((e && e.message) || String(e)));
+      });
+  }
+  function buildHistoryRow(entry) {
+    var li = document.createElement('li');
+    li.className = 'history-row';
+    li.dataset.status = entry.status || 'failed';
+    li.dataset.id = entry.id || '';
+    li.dataset.kind = entry.kind || 'single';
+
+    var icon = document.createElement('span');
+    icon.className = 'history-icon';
+    icon.setAttribute('aria-hidden', 'true');
+    icon.innerHTML =
+      '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5"/><path d="M10 13h6M10 17h6"/></svg>';
+
+    var main = document.createElement('div');
+    main.className = 'history-main-col';
+    var source = document.createElement('div');
+    source.className = 'history-source';
+    source.textContent = entry.source || 'Untitled conversion';
+    source.title = entry.source || '';
+    var meta = document.createElement('div');
+    meta.className = 'history-meta';
+    var badge = document.createElement('span');
+    badge.className = 'profile-badge';
+    badge.textContent = profileLabel(entry.profile);
+    var pages = document.createElement('span');
+    pages.textContent = entry.pages == null ? '— pages' : entry.pages + (entry.pages === 1 ? ' page' : ' pages');
+    var time = document.createElement('span');
+    time.textContent = relTime(entry.finishedAt || entry.createdAt);
+    time.title = entry.finishedAt || entry.createdAt || '';
+    meta.appendChild(badge);
+    meta.appendChild(pages);
+    meta.appendChild(time);
+    main.appendChild(source);
+    main.appendChild(meta);
+
+    var statusWrap = document.createElement('div');
+    statusWrap.className = 'history-status';
+    var pill = document.createElement('span');
+    pill.className = 'status-pill status-' + (entry.status || 'failed');
+    pill.textContent = statusLabel(entry.status);
+    if (entry.error) pill.title = entry.error;
+    statusWrap.appendChild(pill);
+
+    var actions = document.createElement('div');
+    actions.className = 'history-actions';
+    if (entry.pdfUrl) {
+      var open = document.createElement('a');
+      open.className = 'row-action';
+      open.textContent = 'Open PDF';
+      open.href = api(entry.pdfUrl);
+      open.target = '_blank';
+      open.rel = 'noopener';
+      actions.appendChild(open);
+    } else {
+      actions.appendChild(rowButton('Open PDF', null, true));
+    }
+    actions.appendChild(rowButton('View receipt', function () { openHistoryReceipt(entry); }, !entry.receiptUrl));
+    if (entry.receiptUrl && entry.proofUrl) {
+      var proofLink = document.createElement('a');
+      proofLink.className = 'row-action';
+      proofLink.textContent = 'Proof sheet';
+      proofLink.href = api(entry.proofUrl);
+      proofLink.target = '_blank';
+      proofLink.rel = 'noopener';
+      actions.appendChild(proofLink);
+    } else {
+      actions.appendChild(rowButton('Proof sheet', null, true));
+    }
+    actions.appendChild(rowButton('Retry', function () { retryHistory(entry, this, li); }, !entry.retryUrl));
+
+    var detail = document.createElement('div');
+    detail.className = 'history-detail hidden';
+    detail.appendChild(detailLine('Verification', (entry.verification && entry.verification.summary) || statusLabel(entry.status)));
+    detail.appendChild(detailLine('Output size', fmtBytes(entry.bytes) || '—'));
+    detail.appendChild(detailLine('Pages', entry.pages == null ? '—' : entry.pages));
+    detail.appendChild(detailLine('Profile', profileLabel(entry.profile)));
+    if (entry.verification && entry.verification.total != null) {
+      detail.appendChild(detailLine('Checks', entry.verification.passed + ' passed, ' + entry.verification.failed + ' failed'));
+    }
+    if (entry.receiptId) detail.appendChild(detailLine('Receipt', entry.receiptId));
+    if (entry.error) detail.appendChild(detailLine('Error', entry.error, 'history-detail-error'));
+
+    var detailsButton = rowButton('Details', function () {
+      var openDetails = detail.classList.contains('hidden');
+      detail.classList.toggle('hidden', !openDetails);
+      detailsButton.setAttribute('aria-expanded', openDetails ? 'true' : 'false');
+      detailsButton.textContent = openDetails ? 'Hide details' : 'Details';
+    }, false);
+    detailsButton.setAttribute('aria-expanded', 'false');
+    actions.appendChild(detailsButton);
+
+    li.appendChild(icon);
+    li.appendChild(main);
+    li.appendChild(statusWrap);
+    li.appendChild(actions);
+    li.appendChild(detail);
+    return li;
+  }
+  function renderHistory() {
+    var query = String(el('historySearch').value || '').trim().toLowerCase();
+    var filtered = entries.filter(function (entry) {
+      if (currentFilter === 'passed' && entry.status !== 'passed') return false;
+      if (currentFilter === 'failed' && entry.status !== 'failed') return false;
+      if (!query) return true;
+      var hay = [entry.source, entry.profile, entry.kind, entry.status].join(' ').toLowerCase();
+      return hay.indexOf(query) !== -1;
+    });
+    el('historySub').textContent = entries.length
+      ? entries.length + ' conversion' + (entries.length === 1 ? '' : 's') + ' in this session, newest first.'
+      : 'Local conversions from this session, newest first.';
+    var list = el('historyList');
+    while (list.firstChild) list.removeChild(list.firstChild);
+    if (!filtered.length) {
+      if (!entries.length) {
+        el('historyEmptyTitle').textContent = 'No conversions yet';
+        el('historyEmptyText').textContent = 'Convert a document or run a batch; completed conversions appear here.';
+      } else {
+        el('historyEmptyTitle').textContent = 'No matching conversions';
+        el('historyEmptyText').textContent = 'Try another filter or search term.';
+      }
+      showState('empty');
+      updateHistoryActions();
+      return;
+    }
+    showState('list');
+    filtered.forEach(function (entry) { list.appendChild(buildHistoryRow(entry)); });
+    updateHistoryActions();
+  }
+  function loadHistory(quiet) {
+    if (loading) return Promise.resolve();
+    loading = true;
+    setActionError('');
+    el('historyLoadingText').textContent = 'Loading history…';
+    if (!quiet) showState('loading');
+    updateHistoryActions();
+    return fetch(api('/history'))
+      .then(function (r) {
+        return r.json().catch(function () {
+          return { ok: false, error: 'Unreadable history response.' };
+        }).then(function (j) { return { r: r, j: j }; });
+      })
+      .then(function (res) {
+        if (!res.r.ok || !res.j.ok) throw new Error(res.j.error || 'Request failed (' + res.r.status + ')');
+        entries = Array.isArray(res.j.history) ? res.j.history : [];
+        loading = false;
+        renderHistory();
+      })
+      .catch(function (e) {
+        loading = false;
+        el('historyErrorText').textContent = (e && e.message) || String(e);
+        showState('error');
+        updateHistoryActions();
+      });
+  }
+  function clearHistoryNow() {
+    if (clearing || retrying) return;
+    clearing = true;
+    setActionError('');
+    hideClearConfirm();
+    el('historyLoadingText').textContent = 'Clearing history…';
+    showState('loading');
+    updateHistoryActions();
+    fetch(api('/history'), { method: 'DELETE' })
+      .then(function (r) {
+        return r.json().catch(function () {
+          return { ok: false, error: 'Unreadable response.' };
+        }).then(function (j) { return { r: r, j: j }; });
+      })
+      .then(function (res) {
+        if (!res.r.ok || !res.j.ok) throw new Error(res.j.error || 'Clear failed (' + res.r.status + ')');
+        entries = Array.isArray(res.j.history) ? res.j.history : [];
+        clearing = false;
+        renderHistory();
+      })
+      .catch(function (e) {
+        clearing = false;
+        el('historyErrorText').textContent = (e && e.message) || String(e);
+        showState('error');
+        updateHistoryActions();
+      });
+  }
+  function retryFailedNow() {
+    if (retrying || clearing || loading) return;
+    retrying = true;
+    setActionError('');
+    hideClearConfirm();
+    el('historyLoadingText').textContent = 'Retrying failed conversions…';
+    showState('loading');
+    updateHistoryActions();
+    fetch(api('/history/retry-failed'), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}'
+    })
+      .then(function (r) {
+        return r.json().catch(function () {
+          return { ok: false, error: 'Unreadable response.' };
+        }).then(function (j) { return { r: r, j: j }; });
+      })
+      .then(function (res) {
+        if (!res.r.ok || !res.j.ok) throw new Error(res.j.error || 'Retry failed (' + res.r.status + ')');
+        entries = Array.isArray(res.j.history) ? res.j.history : entries;
+        retrying = false;
+        renderHistory();
+        if (res.j.pending) {
+          if (refreshTimer) clearTimeout(refreshTimer);
+          refreshTimer = setTimeout(function () { loadHistory(true); }, 800);
+        }
+      })
+      .catch(function (e) {
+        retrying = false;
+        el('historyErrorText').textContent = (e && e.message) || String(e);
+        showState('error');
+        updateHistoryActions();
+      });
+  }
+  function closeHistory() {
+    if (refreshTimer) {
+      clearTimeout(refreshTimer);
+      refreshTimer = null;
+    }
+    hideClearConfirm();
+    setActionError('');
+    el('historyScreen').classList.add('hidden');
+  }
+  el('openHistory').addEventListener('click', function () {
+    el('historyScreen').classList.remove('hidden');
+    loadHistory();
+  });
+  el('closeHistory').addEventListener('click', closeHistory);
+  el('historyRefresh').addEventListener('click', function () { loadHistory(); });
+  el('historyClear').addEventListener('click', function () {
+    if (!entries.length) return;
+    setActionError('');
+    el('historyClearConfirm').classList.remove('hidden');
+    el('confirmClearHistory').focus();
+  });
+  el('cancelClearHistory').addEventListener('click', function () {
+    hideClearConfirm();
+    el('historyClear').focus();
+  });
+  function exportHistoryNow() {
+    if (loading || retrying || clearing || !entries.length) return;
+    var query = String(el('historySearch').value || '').trim();
+    var href = api('/history/export?filter=' + encodeURIComponent(currentFilter) + '&q=' + encodeURIComponent(query));
+    var link = document.createElement('a');
+    link.href = href;
+    link.download = 'colophon-history.json';
+    link.className = 'sr-only';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  }
+  el('confirmClearHistory').addEventListener('click', clearHistoryNow);
+  el('historyRetryFailed').addEventListener('click', retryFailedNow);
+  el('historyExport').addEventListener('click', exportHistoryNow);
+  var filters = document.querySelectorAll('.history-filter');
+  for (var i = 0; i < filters.length; i++) {
+    filters[i].addEventListener('click', function () {
+      currentFilter = this.dataset.filter || 'all';
+      for (var j = 0; j < filters.length; j++) {
+        var active = filters[j] === this;
+        filters[j].classList.toggle('active', active);
+        filters[j].setAttribute('aria-pressed', active ? 'true' : 'false');
+      }
+      renderHistory();
+    });
+  }
+  el('historySearch').addEventListener('input', function () { renderHistory(); });
+  document.addEventListener('keydown', function (ev) {
+    if (ev.key !== 'Escape') return;
+    if (!el('receiptModal').classList.contains('hidden')) return;
+    if (!el('historyClearConfirm').classList.contains('hidden')) {
+      hideClearConfirm();
+      el('historyClear').focus();
+      return;
+    }
+    if (!el('historyScreen').classList.contains('hidden')) closeHistory();
+  });
+})();
+(function initTemplatesScreen() {
+  var el = function (id) { return document.getElementById(id); };
+  var profileLabels = ${JSON.stringify(PROFILE_LABELS)};
+  var templates = [];
+  var loading = false;
+  var saving = false;
+  var pendingSave = null;
+  var importing = false;
+
+  function api(path) {
+    return path + (path.indexOf('?') === -1 ? '?' : '&') + 'key=' + encodeURIComponent(KEY_PLACE);
+  }
+  function readFileText(file) {
+    if (file && typeof file.text === 'function') return file.text();
+    return new Promise(function (resolve, reject) {
+      var reader = new FileReader();
+      reader.onload = function () { resolve(String(reader.result || '')); };
+      reader.onerror = function () { reject(reader.error || new Error('Could not read file')); };
+      reader.readAsText(file);
+    });
+  }
+  function formatImportFailures(failures, fallback) {
+    if (!Array.isArray(failures) || !failures.length) return fallback;
+    var parts = failures.map(function (f) {
+      var n = Number(f && f.index);
+      var label = Number.isInteger(n) && n >= 0 ? 'Template ' + (n + 1) : 'Template';
+      if (f && f.name) label += ' (' + f.name + ')';
+      return label + ': ' + ((f && f.error) || 'invalid template');
+    });
+    return parts.join('; ');
+  }
+  function updateTemplateActions() {
+    el('templatesExport').disabled = loading || importing || templates.length === 0;
+    el('templatesImport').disabled = loading || importing;
+  }
+  function fmtBytes(n) {
+    if (!Number.isFinite(n) || n < 0) return '';
+    if (n < 1024) return Math.round(n) + ' B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+    return (n / (1024 * 1024)).toFixed(1) + ' MB';
+  }
+  function profileLabel(name) {
+    return profileLabels[name] || name || 'Web';
+  }
+  function setActionError(msg) {
+    var node = el('templatesActionError');
+    if (!msg) {
+      node.textContent = '';
+      node.classList.add('hidden');
+    } else {
+      node.textContent = msg;
+      node.classList.remove('hidden');
+    }
+  }
+  function setSaveError(msg) {
+    var node = el('templateSaveError');
+    if (!msg) {
+      node.textContent = '';
+      node.classList.add('hidden');
+    } else {
+      node.textContent = msg;
+      node.classList.remove('hidden');
+    }
+  }
+  function showState(which) {
+    el('templatesLoading').classList.toggle('hidden', which !== 'loading');
+    el('templatesEmpty').classList.toggle('hidden', which !== 'empty');
+    el('templatesError').classList.toggle('hidden', which !== 'error');
+    el('templatesList').classList.toggle('hidden', which !== 'list');
+  }
+  function hideSavePanel() {
+    el('templatesSavePanel').classList.add('hidden');
+    pendingSave = null;
+    setSaveError('');
+    el('confirmSaveTemplate').disabled = false;
+  }
+  function buildTemplateRow(entry) {
+    var li = document.createElement('li');
+    li.className = 'template-row';
+    li.dataset.id = entry.id || '';
+
+    var icon = document.createElement('span');
+    icon.className = 'template-icon';
+    icon.setAttribute('aria-hidden', 'true');
+    icon.innerHTML =
+      '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5"/><path d="M10 13h6M10 17h6"/></svg>';
+
+    var main = document.createElement('div');
+    main.className = 'template-main-col';
+    var name = document.createElement('div');
+    name.className = 'template-name';
+    name.textContent = entry.name || 'Untitled template';
+    name.title = entry.name || '';
+    var meta = document.createElement('div');
+    meta.className = 'template-meta';
+    var badge = document.createElement('span');
+    badge.className = 'profile-badge';
+    badge.textContent = profileLabel(entry.profile);
+    var budget = document.createElement('span');
+    budget.textContent = entry.maxPages == null
+      ? 'No page budget'
+      : entry.maxPages + ' page' + (entry.maxPages === 1 ? '' : 's') + ' budget';
+    var size = document.createElement('span');
+    size.textContent = fmtBytes(entry.bytes) || '—';
+    meta.appendChild(badge);
+    meta.appendChild(budget);
+    meta.appendChild(size);
+    main.appendChild(name);
+    main.appendChild(meta);
+
+    var actions = document.createElement('div');
+    actions.className = 'template-actions';
+    var use = document.createElement('button');
+    use.type = 'button';
+    use.className = 'row-action';
+    use.textContent = 'Use in batch';
+    actions.appendChild(use);
+    var edit = document.createElement('button');
+    edit.type = 'button';
+    edit.className = 'row-action';
+    edit.textContent = 'Edit';
+    actions.appendChild(edit);
+    var previewToggle = document.createElement('button');
+    previewToggle.type = 'button';
+    previewToggle.className = 'row-action';
+    previewToggle.textContent = 'Preview';
+    previewToggle.setAttribute('aria-expanded', 'false');
+    actions.appendChild(previewToggle);
+    var del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'row-action';
+    del.textContent = 'Delete';
+    actions.appendChild(del);
+
+    var preview = document.createElement('div');
+    preview.className = 'template-preview hidden';
+    var pre = document.createElement('pre');
+    pre.textContent = entry.preview || String(entry.html || '').slice(0, 240);
+    preview.appendChild(pre);
+
+    use.onclick = function () { useTemplate(entry, use); };
+    edit.onclick = function () { openEditor(entry.id); };
+    del.onclick = function () { deleteTemplate(entry, del, li); };
+    previewToggle.onclick = function () {
+      var open = preview.classList.contains('hidden');
+      preview.classList.toggle('hidden', !open);
+      previewToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+      previewToggle.textContent = open ? 'Hide preview' : 'Preview';
+    };
+
+    li.appendChild(icon);
+    li.appendChild(main);
+    li.appendChild(actions);
+    li.appendChild(preview);
+    return li;
+  }
+  function renderTemplates() {
+    var query = String(el('templatesSearch').value || '').trim().toLowerCase();
+    var filtered = templates.filter(function (entry) {
+      if (!query) return true;
+      var hay = [entry.name, entry.profile, entry.preview || ''].join(' ').toLowerCase();
+      return hay.indexOf(query) !== -1;
+    });
+    el('templatesSub').textContent = templates.length
+      ? templates.length + ' saved template' + (templates.length === 1 ? '' : 's') + ', newest first.'
+      : 'Named HTML templates with their default profile and page budget.';
+    var list = el('templatesList');
+    while (list.firstChild) list.removeChild(list.firstChild);
+    if (!filtered.length) {
+      if (!templates.length) {
+        el('templatesEmptyTitle').textContent = 'No saved templates';
+        el('templatesEmptyText').textContent = 'Load a template in Batch conversion, then save it here for reuse.';
+      } else {
+        el('templatesEmptyTitle').textContent = 'No matching templates';
+        el('templatesEmptyText').textContent = 'Try another search term.';
+      }
+      showState('empty');
+      updateTemplateActions();
+      return;
+    }
+    showState('list');
+    filtered.forEach(function (entry) { list.appendChild(buildTemplateRow(entry)); });
+    updateTemplateActions();
+  }
+  function loadTemplates() {
+    if (loading) return Promise.resolve();
+    loading = true;
+    setActionError('');
+    el('templatesLoadingText').textContent = 'Loading saved templates…';
+    showState('loading');
+    updateTemplateActions();
+    return fetch(api('/templates'))
+      .then(function (r) {
+        return r.json().catch(function () {
+          return { ok: false, error: 'Unreadable templates response.' };
+        }).then(function (j) { return { r: r, j: j }; });
+      })
+      .then(function (res) {
+        if (!res.r.ok || !res.j.ok) throw new Error(res.j.error || 'Request failed (' + res.r.status + ')');
+        templates = Array.isArray(res.j.templates) ? res.j.templates : [];
+        loading = false;
+        renderTemplates();
+      })
+      .catch(function (e) {
+        loading = false;
+        el('templatesErrorText').textContent = (e && e.message) || String(e);
+        showState('error');
+        updateTemplateActions();
+      });
+  }
+  function openSavePanel() {
+    setActionError('');
+    var current = colophonUi.getBatchTemplate && colophonUi.getBatchTemplate();
+    if (!current) {
+      setActionError('Load a template in Batch conversion first, then save it here.');
+      return;
+    }
+    pendingSave = current;
+    el('templateSaveName').value = current.name || '';
+    el('templateSaveMeta').textContent =
+      'Profile: ' + profileLabel(current.profile) + ' · ' +
+      (current.maxPages == null
+        ? 'No page budget'
+        : 'Page budget ' + current.maxPages + ' page' + (current.maxPages === 1 ? '' : 's'));
+    setSaveError('');
+    el('confirmSaveTemplate').disabled = false;
+    el('templatesSavePanel').classList.remove('hidden');
+    el('templateSaveName').focus();
+    if (el('templateSaveName').select) el('templateSaveName').select();
+  }
+  function openEditor(id) {
+    if (!colophonUi.openTemplateEditor) return;
+    colophonUi.openTemplateEditor(id ? { id: id } : {});
+  }
+  function saveTemplateNow() {
+    if (saving) return;
+    var name = String(el('templateSaveName').value || '').trim();
+    if (!name) {
+      setSaveError('Template name is required.');
+      return;
+    }
+    if (!pendingSave) {
+      setSaveError('Load a template in Batch conversion first.');
+      return;
+    }
+    saving = true;
+    el('confirmSaveTemplate').disabled = true;
+    setSaveError('');
+    fetch(api('/templates'), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        name: name,
+        html: pendingSave.html,
+        profile: pendingSave.profile,
+        maxPages: pendingSave.maxPages
+      })
+    })
+      .then(function (r) {
+        return r.json().catch(function () {
+          return { ok: false, error: 'Unreadable response.' };
+        }).then(function (j) { return { r: r, j: j }; });
+      })
+      .then(function (res) {
+        if (!res.r.ok || !res.j.ok) throw new Error(res.j.error || 'Save failed (' + res.r.status + ')');
+        saving = false;
+        hideSavePanel();
+        loadTemplates();
+      })
+      .catch(function (e) {
+        saving = false;
+        el('confirmSaveTemplate').disabled = false;
+        setSaveError((e && e.message) || String(e));
+      });
+  }
+  function useTemplate(entry, button) {
+    if (!entry || !entry.id) return;
+    button.disabled = true;
+    setActionError('');
+    fetch(api('/templates/' + encodeURIComponent(entry.id)))
+      .then(function (r) {
+        return r.json().catch(function () {
+          return { ok: false, error: 'Unreadable template response.' };
+        }).then(function (j) { return { r: r, j: j }; });
+      })
+      .then(function (res) {
+        if (!res.r.ok || !res.j.ok) throw new Error(res.j.error || 'Template request failed (' + res.r.status + ')');
+        var loaded = colophonUi.loadBatchTemplate && colophonUi.loadBatchTemplate(res.j.template);
+        if (!loaded) throw new Error('The batch setup could not load this template.');
+        closeTemplates();
+        el('batchScreen').classList.remove('hidden');
+        if (el('batchRun').focus) el('batchRun').focus();
+      })
+      .catch(function (e) {
+        button.disabled = false;
+        setActionError('Could not use template: ' + ((e && e.message) || String(e)));
+      });
+  }
+  function deleteTemplate(entry, button, row) {
+    if (!entry || !entry.id) return;
+    button.disabled = true;
+    row.classList.add('busy');
+    setActionError('');
+    fetch(api('/templates/' + encodeURIComponent(entry.id)), { method: 'DELETE' })
+      .then(function (r) {
+        return r.json().catch(function () {
+          return { ok: false, error: 'Unreadable response.' };
+        }).then(function (j) { return { r: r, j: j }; });
+      })
+      .then(function (res) {
+        if (!res.r.ok || !res.j.ok) throw new Error(res.j.error || 'Delete failed (' + res.r.status + ')');
+        return loadTemplates();
+      })
+      .catch(function (e) {
+        button.disabled = false;
+        row.classList.remove('busy');
+        setActionError('Could not delete template: ' + ((e && e.message) || String(e)));
+      });
+  }
+  function exportTemplatesNow() {
+    if (loading || importing || !templates.length) return;
+    var link = document.createElement('a');
+    link.href = api('/templates/export');
+    link.download = 'colophon-templates.json';
+    link.className = 'sr-only';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  }
+  function importTemplatesFile(file) {
+    if (importing) return;
+    importing = true;
+    setActionError('');
+    hideSavePanel();
+    updateTemplateActions();
+    readFileText(file)
+      .then(function (text) {
+        return fetch(api('/templates/import'), {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: text
+        });
+      })
+      .then(function (r) {
+        return r.json().catch(function () {
+          return { ok: false, error: 'Unreadable import response.' };
+        }).then(function (j) { return { r: r, j: j }; });
+      })
+      .then(function (res) {
+        importing = false;
+        var failures = Array.isArray(res.j.failures) ? res.j.failures : [];
+        if (!res.r.ok || !res.j.ok) {
+          if (Array.isArray(res.j.templates)) {
+            templates = res.j.templates;
+            renderTemplates();
+          }
+          updateTemplateActions();
+          var detail = formatImportFailures(failures, '');
+          setActionError(
+            'Could not import templates: ' + (res.j.error || ('Import failed (' + res.r.status + ')')) +
+            (detail ? ' — ' + detail : '')
+          );
+          return;
+        }
+        var importedCount = Number(res.j.imported) || 0;
+        return loadTemplates().then(function () {
+          if (failures.length) {
+            setActionError(
+              'Imported ' + importedCount + ' template' + (importedCount === 1 ? '' : 's') +
+              ', ' + failures.length + ' failed: ' + formatImportFailures(failures, '')
+            );
+          }
+        });
+      })
+      .catch(function (e) {
+        importing = false;
+        updateTemplateActions();
+        setActionError('Could not import templates: ' + ((e && e.message) || String(e)));
+      });
+  }
+  function closeTemplates() {
+    hideSavePanel();
+    setActionError('');
+    el('templatesScreen').classList.add('hidden');
+  }
+  colophonUi.refreshTemplates = function () {
+    if (!el('templatesScreen').classList.contains('hidden')) return loadTemplates();
+    return Promise.resolve();
+  };
+  colophonUi.closeTemplatesScreen = closeTemplates;
+  el('openTemplates').addEventListener('click', function () {
+    el('templatesScreen').classList.remove('hidden');
+    loadTemplates();
+  });
+  el('closeTemplates').addEventListener('click', closeTemplates);
+  el('templatesRefresh').addEventListener('click', loadTemplates);
+  el('templatesSearch').addEventListener('input', renderTemplates);
+  el('templatesExport').addEventListener('click', exportTemplatesNow);
+  el('templatesImport').addEventListener('click', function () {
+    if (loading || importing) return;
+    setActionError('');
+    el('templatesImportInput').click();
+  });
+  el('templatesImportInput').addEventListener('change', function () {
+    var file = this.files && this.files[0];
+    this.value = '';
+    if (file) importTemplatesFile(file);
+  });
+  el('newTemplate').addEventListener('click', function () { openEditor(null); });
+  el('saveCurrentTemplate').addEventListener('click', openSavePanel);
+  el('confirmSaveTemplate').addEventListener('click', saveTemplateNow);
+  el('cancelSaveTemplate').addEventListener('click', hideSavePanel);
+  el('templateSaveName').addEventListener('keydown', function (ev) {
+    if (ev.key === 'Enter') saveTemplateNow();
+  });
+  document.addEventListener('keydown', function (ev) {
+    if (ev.key !== 'Escape') return;
+    if (!el('receiptModal').classList.contains('hidden')) return;
+    if (!el('templateEditorScreen').classList.contains('hidden')) return;
+    if (el('templatesScreen').classList.contains('hidden')) return;
+    if (!el('templatesSavePanel').classList.contains('hidden')) {
+      hideSavePanel();
+      el('saveCurrentTemplate').focus();
+      return;
+    }
+    closeTemplates();
+  });
+})();
+(function initTemplateEditorScreen() {
+  var el = function (id) { return document.getElementById(id); };
+  var profileLabels = ${JSON.stringify(PROFILE_LABELS)};
+  var saving = false;
+  var loading = false;
+  var viewState = 'idle';
+  var editingId = null;
+  var loadSeq = 0;
+  var currentRevisions = [];
+
+  function api(path) {
+    return path + (path.indexOf('?') === -1 ? '?' : '&') + 'key=' + encodeURIComponent(KEY_PLACE);
+  }
+  function profileLabel(name) {
+    return profileLabels[name] || name || 'Web';
+  }
+  function setLoadError(msg) {
+    var node = el('templateEditorLoadError');
+    var text = el('templateEditorLoadErrorText');
+    text.textContent = msg || '';
+    node.classList.toggle('hidden', !msg);
+  }
+  function setFormError(msg) {
+    var node = el('templateEditorFormError');
+    if (!msg) {
+      node.textContent = '';
+      node.classList.add('hidden');
+    } else {
+      node.textContent = msg;
+      node.classList.remove('hidden');
+    }
+  }
+  function setSavedStatus(msg) {
+    var node = el('templateEditorSaved');
+    if (!msg) {
+      node.textContent = '';
+      node.classList.add('hidden');
+    } else {
+      node.textContent = msg;
+      node.classList.remove('hidden');
+    }
+  }
+  function updateEditorActions() {
+    var busy = saving || loading || viewState !== 'form';
+    el('templateEditorSave').disabled = busy;
+    el('templateEditorUseInBatch').disabled = busy;
+    el('templateEditorCancel').disabled = saving;
+    var restoreButtons = document.querySelectorAll('.template-editor-revision-restore');
+    for (var i = 0; i < restoreButtons.length; i++) {
+      restoreButtons[i].disabled = busy || !editingId;
+    }
+  }
+  function showState(which) {
+    viewState = which;
+    el('templateEditorLoading').classList.toggle('hidden', which !== 'loading');
+    el('templateEditorLoadError').classList.toggle('hidden', which !== 'error');
+    el('templateEditorWorkspace').classList.toggle('hidden', which !== 'form');
+    updateEditorActions();
+  }
+  function updateCounts() {
+    var text = String(el('templateEditorHtml').value || '');
+    var lines = text ? text.split('\\n').length : 0;
+    el('templateEditorCounts').textContent =
+      text.length + (text.length === 1 ? ' character' : ' characters') + ' · ' +
+      lines + (lines === 1 ? ' line' : ' lines');
+  }
+  function renderPlaceholders() {
+    var analysis = analyzeTemplatePlaceholders(String(el('templateEditorHtml').value || ''));
+    var fields = analysis && Array.isArray(analysis.fields) ? analysis.fields : [];
+    var warnings = analysis && Array.isArray(analysis.warnings) ? analysis.warnings : [];
+    el('templateEditorPlaceholderCount').textContent =
+      fields.length + ' field' + (fields.length === 1 ? '' : 's');
+    var list = el('templateEditorPlaceholderList');
+    while (list.firstChild) list.removeChild(list.firstChild);
+    for (var i = 0; i < fields.length; i++) {
+      var item = document.createElement('li');
+      item.className = 'template-editor-placeholder-item';
+      var token = document.createElement('code');
+      token.className = 'template-editor-placeholder-token';
+      token.textContent = '{{' + fields[i].name + '}}';
+      var hits = document.createElement('span');
+      hits.className = 'template-editor-placeholder-hits';
+      hits.textContent = fields[i].count + ' occurrence' + (fields[i].count === 1 ? '' : 's');
+      item.appendChild(token);
+      item.appendChild(hits);
+      list.appendChild(item);
+    }
+    el('templateEditorPlaceholderEmpty').classList.toggle('hidden', fields.length > 0);
+    var warnBox = el('templateEditorPlaceholderWarnings');
+    while (warnBox.firstChild) warnBox.removeChild(warnBox.firstChild);
+    for (var j = 0; j < warnings.length; j++) {
+      var warn = document.createElement('div');
+      warn.className = 'template-editor-placeholder-warning';
+      var label = warnings[j].reason === 'empty placeholder name' ? 'Empty placeholder name' : 'Malformed placeholder name';
+      warn.textContent = label + ': ' + warnings[j].token;
+      warnBox.appendChild(warn);
+    }
+    warnBox.classList.toggle('hidden', warnings.length === 0);
+  }
+  function renderRevisions() {
+    var revisions = Array.isArray(currentRevisions) ? currentRevisions : [];
+    el('templateEditorRevisionCount').textContent =
+      revisions.length + ' revision' + (revisions.length === 1 ? '' : 's');
+    var list = el('templateEditorRevisionList');
+    while (list.firstChild) list.removeChild(list.firstChild);
+    for (var i = 0; i < revisions.length; i++) {
+      var rev = revisions[i] || {};
+      var item = document.createElement('li');
+      item.className = 'template-editor-revision';
+      var main = document.createElement('div');
+      main.className = 'template-editor-revision-main';
+      var name = document.createElement('span');
+      name.className = 'template-editor-revision-name';
+      name.textContent = rev.name || 'Untitled template';
+      var meta = document.createElement('span');
+      meta.className = 'template-editor-revision-meta';
+      meta.textContent =
+        profileLabel(rev.profile) + ' · ' +
+        (rev.maxPages == null
+          ? 'No page budget'
+          : rev.maxPages + ' page' + (rev.maxPages === 1 ? '' : 's'));
+      var time = document.createElement('time');
+      time.className = 'template-editor-revision-time';
+      time.textContent = rev.updatedAt || '';
+      if (rev.updatedAt) time.setAttribute('datetime', rev.updatedAt);
+      main.appendChild(name);
+      main.appendChild(meta);
+      main.appendChild(time);
+      var restore = document.createElement('button');
+      restore.type = 'button';
+      restore.className = 'row-action template-editor-revision-restore';
+      restore.textContent = 'Restore';
+      restore.disabled = saving || loading || viewState !== 'form' || !editingId;
+      restore.onclick = (function (snapshot) {
+        return function () { restoreTemplateRevision(snapshot); };
+      })(rev);
+      item.appendChild(main);
+      item.appendChild(restore);
+      list.appendChild(item);
+    }
+    el('templateEditorRevisionEmpty').classList.toggle('hidden', revisions.length > 0);
+  }
+  function setProfile(profile) {
+    var wanted = typeof profile === 'string' && profile ? profile : 'web';
+    var inputs = document.querySelectorAll('input[name="templateEditorProfile"]');
+    var matched = false;
+    for (var i = 0; i < inputs.length; i++) {
+      var on = inputs[i].value === wanted;
+      inputs[i].checked = on;
+      if (on) matched = true;
+    }
+    if (!matched) {
+      for (var j = 0; j < inputs.length; j++) {
+        if (inputs[j].value === 'web') inputs[j].checked = true;
+      }
+    }
+  }
+  function fillEditor(tpl) {
+    var t = tpl || {};
+    editingId = typeof t.id === 'string' && t.id ? t.id : null;
+    el('templateEditorName').value = t.name || '';
+    el('templateEditorHtml').value = typeof t.html === 'string' ? t.html : '';
+    el('templateEditorMaxPages').value = t.maxPages == null ? '' : String(t.maxPages);
+    setProfile(t.profile || 'web');
+    currentRevisions = Array.isArray(t.revisions) ? t.revisions : [];
+    updateCounts();
+    renderPlaceholders();
+    renderRevisions();
+    setFormError('');
+    setSavedStatus('');
+    showState('form');
+  }
+  function syncEditorFromSaved(saved) {
+    editingId = saved.id;
+    el('templateEditorName').value = saved.name;
+    el('templateEditorHtml').value = saved.html;
+    el('templateEditorMaxPages').value = saved.maxPages == null ? '' : String(saved.maxPages);
+    setProfile(saved.profile);
+    currentRevisions = Array.isArray(saved.revisions) ? saved.revisions : [];
+    updateCounts();
+    renderPlaceholders();
+    renderRevisions();
+  }
+  function openTemplateEditor(opts) {
+    opts = opts || {};
+    var id = typeof opts.id === 'string' && opts.id ? opts.id : null;
+    el('templateEditorScreen').classList.remove('hidden');
+    setLoadError('');
+    setFormError('');
+    setSavedStatus('');
+    if (!id) {
+      loading = false;
+      fillEditor({});
+      el('templateEditorName').focus();
+      if (el('templateEditorName').select) el('templateEditorName').select();
+      return;
+    }
+    loading = true;
+    editingId = id;
+    showState('loading');
+    var seq = ++loadSeq;
+    fetch(api('/templates/' + encodeURIComponent(id)))
+      .then(function (r) {
+        return r.json().catch(function () {
+          return { ok: false, error: 'Unreadable template response.' };
+        }).then(function (j) { return { r: r, j: j }; });
+      })
+      .then(function (res) {
+        if (seq !== loadSeq) return;
+        loading = false;
+        if (!res.r.ok || !res.j.ok) throw new Error(res.j.error || 'Template request failed (' + res.r.status + ')');
+        fillEditor(res.j.template);
+        el('templateEditorHtml').focus();
+      })
+      .catch(function (e) {
+        if (seq !== loadSeq) return;
+        loading = false;
+        setLoadError((e && e.message) || String(e));
+        showState('error');
+        el('templateEditorCancel').focus();
+      });
+  }
+  function saveTemplateEditorNow() {
+    if (saving || loading || viewState !== 'form') return;
+    var name = String(el('templateEditorName').value || '').trim();
+    if (!name) {
+      setFormError('Template name is required.');
+      el('templateEditorName').focus();
+      return;
+    }
+    var html = String(el('templateEditorHtml').value || '');
+    if (!html.trim()) {
+      setFormError('HTML must not be empty.');
+      el('templateEditorHtml').focus();
+      return;
+    }
+    var profileInput = document.querySelector('input[name="templateEditorProfile"]:checked');
+    var profile = profileInput ? profileInput.value : 'web';
+    var rawBudget = String(el('templateEditorMaxPages').value || '').trim();
+    var maxPages = null;
+    if (rawBudget !== '') {
+      var n = Number(rawBudget);
+      if (!Number.isInteger(n) || n < 1) {
+        setFormError('Page budget must be a whole number of pages, 1 or more.');
+        el('templateEditorMaxPages').focus();
+        return;
+      }
+      maxPages = n;
+    }
+    saving = true;
+    setFormError('');
+    setSavedStatus('');
+    updateEditorActions();
+    var url = editingId ? '/templates/' + encodeURIComponent(editingId) : '/templates';
+    var method = editingId ? 'PUT' : 'POST';
+    fetch(api(url), {
+      method: method,
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: name, html: html, profile: profile, maxPages: maxPages })
+    })
+      .then(function (r) {
+        return r.json().catch(function () {
+          return { ok: false, error: 'Unreadable response.' };
+        }).then(function (j) { return { r: r, j: j }; });
+      })
+      .then(function (res) {
+        saving = false;
+        if (!res.r.ok || !res.j.ok) throw new Error(res.j.error || 'Save failed (' + res.r.status + ')');
+        var saved = res.j.template;
+        syncEditorFromSaved(saved);
+        setSavedStatus('Template saved · ' + saved.name);
+        updateEditorActions();
+        if (colophonUi.refreshTemplates) colophonUi.refreshTemplates();
+      })
+      .catch(function (e) {
+        saving = false;
+        updateEditorActions();
+        setFormError((e && e.message) || String(e));
+      });
+  }
+  function restoreTemplateRevision(rev) {
+    if (!rev || saving || loading || viewState !== 'form' || !editingId) return;
+    saving = true;
+    setFormError('');
+    setSavedStatus('');
+    updateEditorActions();
+    fetch(api('/templates/' + encodeURIComponent(editingId)), {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        name: rev.name,
+        html: rev.html,
+        profile: rev.profile,
+        maxPages: rev.maxPages
+      })
+    })
+      .then(function (r) {
+        return r.json().catch(function () {
+          return { ok: false, error: 'Unreadable response.' };
+        }).then(function (j) { return { r: r, j: j }; });
+      })
+      .then(function (res) {
+        saving = false;
+        if (!res.r.ok || !res.j.ok) throw new Error(res.j.error || 'Restore failed (' + res.r.status + ')');
+        var saved = res.j.template;
+        syncEditorFromSaved(saved);
+        setSavedStatus('Revision restored · ' + saved.name);
+        updateEditorActions();
+        if (colophonUi.refreshTemplates) colophonUi.refreshTemplates();
+      })
+      .catch(function (e) {
+        saving = false;
+        updateEditorActions();
+        setFormError((e && e.message) || String(e));
+      });
+  }
+  function useTemplateInBatchNow() {
+    if (saving || loading || viewState !== 'form') return;
+    var profileInput = document.querySelector('input[name="templateEditorProfile"]:checked');
+    var result = templateEditorBatchTemplate({
+      name: el('templateEditorName').value,
+      html: el('templateEditorHtml').value,
+      profile: profileInput ? profileInput.value : 'web',
+      maxPages: el('templateEditorMaxPages').value
+    });
+    if (!result.ok) {
+      setFormError(result.error);
+      if (result.focus === 'html') el('templateEditorHtml').focus();
+      else if (result.focus === 'maxPages') el('templateEditorMaxPages').focus();
+      return;
+    }
+    if (!colophonUi.loadBatchTemplate || !colophonUi.loadBatchTemplate(result.template)) {
+      setFormError('Could not load this template into the batch setup.');
+      return;
+    }
+    setFormError('');
+    closeTemplateEditor();
+    if (colophonUi.closeTemplatesScreen) colophonUi.closeTemplatesScreen();
+    else el('templatesScreen').classList.add('hidden');
+    el('batchScreen').classList.remove('hidden');
+    if (el('batchRun').focus) el('batchRun').focus();
+  }
+  function closeTemplateEditor() {
+    if (saving) return;
+    loadSeq++;
+    loading = false;
+    editingId = null;
+    setLoadError('');
+    setFormError('');
+    setSavedStatus('');
+    viewState = 'idle';
+    el('templateEditorScreen').classList.add('hidden');
+    updateEditorActions();
+  }
+  function markDirty() {
+    if (viewState !== 'form' || saving) return;
+    setFormError('');
+    setSavedStatus('');
+  }
+  el('openTemplateEditor').addEventListener('click', function () { openTemplateEditor({}); });
+  el('templateEditorSave').addEventListener('click', saveTemplateEditorNow);
+  el('templateEditorUseInBatch').addEventListener('click', useTemplateInBatchNow);
+  el('templateEditorCancel').addEventListener('click', closeTemplateEditor);
+  el('templateEditorName').addEventListener('input', markDirty);
+  el('templateEditorHtml').addEventListener('input', function () {
+    updateCounts();
+    renderPlaceholders();
+    markDirty();
+  });
+  el('templateEditorMaxPages').addEventListener('input', markDirty);
+  var editorProfileInputs = document.querySelectorAll('input[name="templateEditorProfile"]');
+  for (var i = 0; i < editorProfileInputs.length; i++) {
+    editorProfileInputs[i].addEventListener('change', markDirty);
+  }
+  document.addEventListener('keydown', function (ev) {
+    if (ev.key !== 'Escape') return;
+    if (!el('receiptModal').classList.contains('hidden')) return;
+    if (el('templateEditorScreen').classList.contains('hidden')) return;
+    closeTemplateEditor();
+  });
+  colophonUi.openTemplateEditor = openTemplateEditor;
 })();
 </script>
 </body>
@@ -1477,12 +3315,457 @@ export function createUiServer(options = {}) {
     clients: new Set(),
   };
 
+  const historyDir = path.join(workdir, 'history');
+  const singleHistory = new Map();
+  const MAX_SINGLE_HISTORY = 50;
+  let historySeq = 0;
+
+  const historyPdfUrl = (id) => '/history/' + encodeURIComponent(id) + '/pdf';
+  const historyReceiptUrl = (id) => '/history/' + encodeURIComponent(id) + '/receipt';
+  const historyProofUrl = (id) => '/history/' + encodeURIComponent(id) + '/proof';
+  const historyRetryUrl = (id) => '/history/' + encodeURIComponent(id) + '/retry';
+
+  function publicSingleHistory(entry) {
+    const hasPdf = !!(entry.pdfPath && fs.existsSync(entry.pdfPath));
+    const hasReceipt = !!(entry.receiptPath && fs.existsSync(entry.receiptPath) && entry.receipt);
+    const hasProof = !!(entry.proofPath && fs.existsSync(entry.proofPath));
+    return {
+      id: entry.id,
+      kind: 'single',
+      source: entry.source,
+      profile: entry.profile,
+      pages: entry.pages,
+      bytes: entry.bytes,
+      status: entry.status,
+      receiptStatus: entry.receiptStatus,
+      receiptId: entry.receiptId,
+      error: entry.error,
+      verification: entry.verification,
+      createdAt: entry.createdAt,
+      finishedAt: entry.finishedAt,
+      pdfUrl: hasPdf ? historyPdfUrl(entry.id) : null,
+      receiptUrl: hasReceipt ? historyReceiptUrl(entry.id) : null,
+      proofUrl: hasProof ? historyProofUrl(entry.id) : null,
+      retryUrl: historyRetryUrl(entry.id),
+    };
+  }
+
+  function batchHistoryEntries() {
+    const out = [];
+    for (const batch of batchManager.list()) {
+      for (const rec of batch.records || []) {
+        if (rec.status !== 'passed' && rec.status !== 'failed') continue;
+        const id = 'batch-' + batch.id + '-' + rec.index;
+        const ok = rec.status === 'passed';
+        const summary =
+          rec.error ||
+          (rec.receiptStatus
+            ? 'Receipt ' + rec.receiptStatus
+            : ok
+              ? 'Verification passed'
+              : 'Conversion failed');
+        out.push({
+          id,
+          kind: 'batch',
+          source: rec.label,
+          profile: (batch.options && batch.options.profile) || 'web',
+          pages: rec.pages,
+          bytes: rec.bytes,
+          status: rec.status,
+          receiptStatus: rec.receiptStatus || null,
+          receiptId: rec.receiptId || null,
+          error: rec.error || null,
+          verification: {
+            ok,
+            status: rec.receiptStatus || (ok ? 'passed' : 'failed'),
+            passed: ok ? 1 : 0,
+            failed: ok ? 0 : 1,
+            total: 1,
+            summary,
+          },
+          createdAt: batch.createdAt,
+          finishedAt: rec.finishedAt || batch.finishedAt || batch.createdAt,
+          pdfUrl: rec.hasPdf ? historyPdfUrl(id) : null,
+          receiptUrl: rec.hasReceipt ? historyReceiptUrl(id) : null,
+          proofUrl: rec.hasProof ? historyProofUrl(id) : null,
+          retryUrl: historyRetryUrl(id),
+        });
+      }
+    }
+    return out;
+  }
+
+  function listHistory() {
+    const rows = [];
+    for (const entry of singleHistory.values()) {
+      const pub = publicSingleHistory(entry);
+      rows.push({ entry: pub, t: Date.parse(pub.finishedAt || pub.createdAt || '') || 0, seq: entry.seq || 0 });
+    }
+    for (const pub of batchHistoryEntries()) {
+      rows.push({ entry: pub, t: Date.parse(pub.finishedAt || pub.createdAt || '') || 0, seq: 0 });
+    }
+    rows.sort((a, b) => b.t - a.t || b.seq - a.seq || String(a.entry.id).localeCompare(String(b.entry.id)));
+    return rows.map((row) => row.entry);
+  }
+
+  function filteredHistory(filter, query) {
+    const statusFilter = filter === 'passed' || filter === 'failed' ? filter : null;
+    const needle = String(query == null ? '' : query).trim().toLowerCase();
+    return listHistory().filter((entry) => {
+      if (statusFilter && entry.status !== statusFilter) return false;
+      if (!needle) return true;
+      const hay = [entry.source, entry.profile, entry.kind, entry.status].join(' ').toLowerCase();
+      return hay.includes(needle);
+    });
+  }
+
+  function clearSingleArtifacts(entry) {
+    for (const key of ['pdfPath', 'receiptPath', 'proofPath']) {
+      if (!entry[key]) continue;
+      try {
+        fs.rmSync(entry[key], { force: true });
+      } catch {
+        /* best effort */
+      }
+      entry[key] = null;
+    }
+    entry.receipt = null;
+  }
+
+  async function recordSingleHistory({
+    existing = null,
+    source,
+    sourceSpec,
+    options,
+    startedAt,
+    result = null,
+    error = null,
+  }) {
+    const now = new Date().toISOString();
+    const entry = existing || {
+      id: 'single-' + crypto.randomBytes(6).toString('hex'),
+      createdAt: startedAt || now,
+      kind: 'single',
+      source,
+      sourceSpec,
+      options,
+    };
+    entry.kind = 'single';
+    entry.source = source;
+    entry.sourceSpec = sourceSpec;
+    entry.options = options;
+    entry.finishedAt = now;
+    entry.seq = ++historySeq;
+    entry.profile = (result && result.profile) || entry.profile || 'web';
+    clearSingleArtifacts(entry);
+    entry.receiptStatus = null;
+    entry.receiptId = null;
+    entry.error = error || null;
+    entry.pages = null;
+    entry.bytes = null;
+    if (result) {
+      try {
+        fs.mkdirSync(historyDir, { recursive: true });
+        const pdfPath = path.join(historyDir, entry.id + '.pdf');
+        const receiptPath = path.join(historyDir, entry.id + '.receipt.json');
+        if (result.master && fs.existsSync(result.master)) fs.copyFileSync(result.master, pdfPath);
+        if (fs.existsSync(pdfPath)) {
+          entry.pdfPath = pdfPath;
+          const written = writeReceipt({ ...result, master: pdfPath }, { input: source }, receiptPath);
+          entry.receipt = written.receipt;
+          entry.receiptPath = receiptPath;
+          entry.receiptStatus = written.receipt.status;
+          entry.receiptId = written.receipt.receiptId;
+          entry.pages = written.receipt.output.pages;
+          entry.bytes = written.receipt.output.bytes;
+          const proofPath = path.join(historyDir, entry.id + '-proof.pdf');
+          await writeProofSheet({ ...result, master: pdfPath }, { input: source }, proofPath, written.receipt);
+          if (fs.existsSync(proofPath)) entry.proofPath = proofPath;
+        }
+      } catch (e) {
+        entry.error = entry.error || ((e && e.message) || String(e));
+      }
+    }
+    const verificationOk = result
+      ? result.verification
+        ? result.verification.ok !== false
+        : entry.receiptStatus === 'passed'
+      : false;
+    entry.status = verificationOk ? 'passed' : 'failed';
+    if (entry.status === 'failed' && !entry.error) {
+      const failedCheck =
+        entry.receipt && Array.isArray(entry.receipt.checks)
+          ? entry.receipt.checks.find((c) => c && c.ok === false)
+          : null;
+      entry.error = (failedCheck && failedCheck.detail) || 'verification failed';
+    }
+    const checks = entry.receipt && Array.isArray(entry.receipt.checks) ? entry.receipt.checks : [];
+    const passed = checks.filter((c) => c && c.ok === true).length;
+    const failed = checks.filter((c) => c && c.ok === false).length;
+    const summary =
+      entry.error ||
+      (entry.receipt
+        ? 'Verification ' + entry.receipt.status + ' (' + passed + ' passed, ' + failed + ' failed)'
+        : entry.status === 'passed'
+          ? 'Verification passed'
+          : 'Conversion failed');
+    entry.verification = {
+      ok: entry.status === 'passed',
+      status: entry.receipt ? entry.receipt.status : entry.status,
+      passed,
+      failed,
+      total: checks.length,
+      summary,
+    };
+    if (!existing) {
+      singleHistory.set(entry.id, entry);
+      while (singleHistory.size > MAX_SINGLE_HISTORY) {
+        let oldest = null;
+        for (const item of singleHistory.values()) {
+          if (!oldest || (item.seq || 0) < (oldest.seq || 0)) oldest = item;
+        }
+        if (!oldest) break;
+        singleHistory.delete(oldest.id);
+        clearSingleArtifacts(oldest);
+      }
+    }
+    return entry;
+  }
+
+  function findSingleHistory(id) {
+    return singleHistory.get(id) || null;
+  }
+
+  function parseBatchHistoryId(id) {
+    const match = /^batch-(.+)-(\d+)$/.exec(String(id || ''));
+    if (!match) return null;
+    return { batchId: match[1], index: Number(match[2]) };
+  }
+
+  function historyPdf(id) {
+    const single = findSingleHistory(id);
+    if (single) {
+      if (!single.pdfPath || !fs.existsSync(single.pdfPath)) {
+        return { ok: false, status: 404, error: 'no PDF for this conversion' };
+      }
+      return { ok: true, path: single.pdfPath, name: single.id + '.pdf' };
+    }
+    const batch = parseBatchHistoryId(id);
+    if (batch) return batchManager.pdfFor(batch.batchId, batch.index);
+    return { ok: false, status: 404, error: 'no such history entry' };
+  }
+
+  function historyReceipt(id) {
+    const single = findSingleHistory(id);
+    if (single) {
+      if (!single.receipt || !single.receiptPath || !fs.existsSync(single.receiptPath)) {
+        return { ok: false, status: 404, error: 'no receipt for this conversion' };
+      }
+      return { ok: true, receipt: single.receipt };
+    }
+    const batch = parseBatchHistoryId(id);
+    if (batch) return batchManager.receiptFor(batch.batchId, batch.index);
+    return { ok: false, status: 404, error: 'no such history entry' };
+  }
+
+  function historyProof(id) {
+    const single = findSingleHistory(id);
+    if (single) {
+      if (!single.proofPath || !fs.existsSync(single.proofPath)) {
+        return { ok: false, status: 404, error: 'no proof sheet for this conversion' };
+      }
+      return { ok: true, path: single.proofPath, name: path.basename(single.proofPath) };
+    }
+    const batch = parseBatchHistoryId(id);
+    if (batch) return batchManager.proofFor(batch.batchId, batch.index);
+    return { ok: false, status: 404, error: 'no such history entry' };
+  }
+
+  async function retryHistoryEntry(id) {
+    const single = findSingleHistory(id);
+    if (single) {
+      if (!single.sourceSpec) return { ok: false, status: 404, error: 'no source for this conversion' };
+      const html = single.sourceSpec.kind === 'html' ? single.sourceSpec.html : null;
+      const inputPath = single.sourceSpec.kind === 'file' ? single.sourceSpec.path : null;
+      const opts = single.options || {};
+      await runConvert(inputPath, html, opts.orientation, opts.background, { existing: single });
+      return { ok: true, entry: publicSingleHistory(single) };
+    }
+    const batch = parseBatchHistoryId(id);
+    if (batch) {
+      const retried = batchManager.retry(batch.batchId, batch.index);
+      if (!retried.ok) return { ok: false, status: retried.status || 400, error: retried.error };
+      return { ok: true, pending: true, batch: retried.batch };
+    }
+    return { ok: false, status: 404, error: 'no such history entry' };
+  }
+
+  async function retryFailedHistory() {
+    let retried = 0;
+    let pending = 0;
+    const failedSingles = [...singleHistory.values()]
+      .filter((entry) => entry.status === 'failed')
+      .map((entry) => entry.id);
+    for (const id of failedSingles) {
+      const outcome = await retryHistoryEntry(id);
+      if (outcome.ok) retried++;
+    }
+    for (const batch of batchManager.list()) {
+      for (const rec of batch.records || []) {
+        if (rec.status !== 'failed') continue;
+        const outcome = batchManager.retry(batch.id, rec.index);
+        if (outcome.ok) {
+          retried++;
+          pending++;
+        }
+      }
+    }
+    return { retried, pending };
+  }
+
+  function clearHistory() {
+    let cleared = 0;
+    for (const entry of singleHistory.values()) {
+      clearSingleArtifacts(entry);
+      cleared++;
+    }
+    singleHistory.clear();
+    cleared += batchManager.clear();
+    return { cleared };
+  }
+
+  const savedTemplates = new Map();
+  const MAX_SAVED_TEMPLATES = 100;
+  const MAX_TEMPLATE_REVISIONS = 5;
+  let templateSeq = 0;
+
+  function templatePreview(html) {
+    const lines = String(html || '')
+      .replace(/\r\n/g, '\n')
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .slice(0, 4);
+    const joined = lines.join(' ');
+    return joined.length > 240 ? joined.slice(0, 240) + '…' : joined;
+  }
+
+  function publicRevision(rev) {
+    return {
+      id: rev.id,
+      name: rev.name,
+      profile: rev.profile,
+      maxPages: rev.maxPages,
+      bytes: rev.bytes,
+      preview: rev.preview,
+      html: rev.html,
+      updatedAt: rev.updatedAt,
+    };
+  }
+
+  function publicTemplate(entry) {
+    return {
+      id: entry.id,
+      name: entry.name,
+      profile: entry.profile,
+      maxPages: entry.maxPages,
+      bytes: entry.bytes,
+      preview: entry.preview,
+      html: entry.html,
+      createdAt: entry.createdAt,
+      updatedAt: entry.updatedAt,
+      revisions: (entry.revisions || []).map(publicRevision),
+    };
+  }
+
+  function listTemplates() {
+    return [...savedTemplates.values()]
+      .sort((a, b) => b.seq - a.seq || String(a.id).localeCompare(String(b.id)))
+      .map(publicTemplate);
+  }
+
+  function validateTemplateRequest(body) {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return { ok: false, status: 400, error: 'body must be a JSON object' };
+    }
+    const name = typeof body.name === 'string' ? body.name.trim() : '';
+    if (!name) return { ok: false, status: 400, error: 'name must be a non-empty string' };
+    if (name.length > 160) {
+      return { ok: false, status: 400, error: 'name must be 160 characters or fewer' };
+    }
+    if (typeof body.html !== 'string' || !body.html.trim()) {
+      return { ok: false, status: 400, error: 'html must be a non-empty HTML string' };
+    }
+    let profile = 'web';
+    if (body.profile != null && body.profile !== '') {
+      if (typeof body.profile !== 'string') {
+        return { ok: false, status: 400, error: `profile must be one of ${PROFILE_NAMES.join(', ')}` };
+      }
+      profile = body.profile.toLowerCase();
+      if (!PROFILE_NAMES.includes(profile)) {
+        return { ok: false, status: 400, error: `profile must be one of ${PROFILE_NAMES.join(', ')}` };
+      }
+    }
+    let maxPages = null;
+    if (body.maxPages != null && body.maxPages !== '') {
+      const n = typeof body.maxPages === 'number' ? body.maxPages : Number(String(body.maxPages).trim());
+      if (!Number.isInteger(n) || n < 1) {
+        return { ok: false, status: 400, error: 'maxPages must be a positive integer' };
+      }
+      maxPages = n;
+    }
+    return { ok: true, template: { name, html: body.html, profile, maxPages } };
+  }
+
+  function createSavedTemplate(tpl, now) {
+    const entry = {
+      id: 'tpl-' + crypto.randomBytes(6).toString('hex'),
+      name: tpl.name,
+      html: tpl.html,
+      profile: tpl.profile,
+      maxPages: tpl.maxPages,
+      bytes: Buffer.byteLength(tpl.html, 'utf8'),
+      preview: templatePreview(tpl.html),
+      createdAt: now,
+      updatedAt: now,
+      revisions: [],
+      seq: ++templateSeq,
+    };
+    savedTemplates.set(entry.id, entry);
+    return entry;
+  }
+
+  function archiveTemplateRevision(entry) {
+    const revision = {
+      id: 'rev-' + crypto.randomBytes(6).toString('hex'),
+      name: entry.name,
+      profile: entry.profile,
+      maxPages: entry.maxPages,
+      bytes: entry.bytes,
+      preview: entry.preview,
+      html: entry.html,
+      updatedAt: entry.updatedAt,
+    };
+    if (!Array.isArray(entry.revisions)) entry.revisions = [];
+    entry.revisions.unshift(revision);
+    if (entry.revisions.length > MAX_TEMPLATE_REVISIONS) {
+      entry.revisions.length = MAX_TEMPLATE_REVISIONS;
+    }
+  }
+
   const emit = (event, data) => {
     const frame = `data: ${JSON.stringify({ event, data })}\n\n`;
     for (const res of state.clients) res.write(frame);
   };
 
-  async function runConvert(inputPath, html, orientation, background) {
+  async function runConvert(inputPath, html, orientation, background, opts = {}) {
+    const startedAt = new Date().toISOString();
+    const source = html != null ? 'pasted.html' : path.basename(String(inputPath || 'document'));
+    const sourceSpec = html != null ? { kind: 'html', html } : { kind: 'file', path: inputPath };
+    const options = {
+      orientation: orientation === 'landscape' ? 'landscape' : 'portrait',
+      background: background || null,
+    };
     let tempInput = null;
     try {
       if (html != null) {
@@ -1492,8 +3775,8 @@ export function createUiServer(options = {}) {
       }
       const result = await convert(inputPath, {
         out: state.master,
-        orientation: orientation === 'landscape' ? 'landscape' : 'portrait',
-        background: background || undefined,
+        orientation: options.orientation,
+        background: options.background || undefined,
         inspector: true,
         // Pasted HTML has no trusted source directory: never read local files.
         ...(html != null ? { _noLocalAssets: true } : {}),
@@ -1501,18 +3784,36 @@ export function createUiServer(options = {}) {
       });
       state.ready = true;
       state.inspector = result.inspector || null;
-      state.sourceLabel = html != null ? 'pasted.html' : path.basename(inputPath);
+      state.sourceLabel = source;
+      const historyEntry = await recordSingleHistory({
+        existing: opts.existing || null,
+        source,
+        sourceSpec,
+        options,
+        startedAt,
+        result,
+      });
       emit('converted', { master: result.master, sections: result.detection.sections.length, inspector: !!state.inspector });
       return {
         ok: true,
         master: result.master,
         sections: result.detection.sections.length,
         inspector: !!state.inspector,
+        historyId: historyEntry.id,
       };
     } catch (e) {
       state.inspector = null;
+      const error = (e && e.message) || String(e);
+      await recordSingleHistory({
+        existing: opts.existing || null,
+        source,
+        sourceSpec,
+        options,
+        startedAt,
+        error,
+      });
       emit('error', { message: e && e.message });
-      return { ok: false, error: (e && e.message) || String(e) };
+      return { ok: false, error };
     } finally {
       if (tempInput) fs.rmSync(tempInput, { force: true });
     }
@@ -1705,6 +4006,19 @@ export function createUiServer(options = {}) {
             if (!found.ok) return json(res, found.status || 404, { ok: false, error: found.error });
             return json(res, 200, { ok: true, receipt: found.receipt });
           }
+          if (action === 'proof') {
+            if (req.method !== 'GET') return json(res, 405, { ok: false, error: 'use GET' });
+            const found = batchManager.proofFor(id, n);
+            if (!found.ok) return json(res, found.status || 404, { ok: false, error: found.error });
+            const stat = fs.statSync(found.path);
+            res.writeHead(200, {
+              'content-type': 'application/pdf',
+              'content-length': stat.size,
+              'content-disposition': `inline; filename="${found.name}"`,
+              'cache-control': 'no-store',
+            });
+            return fs.createReadStream(found.path).pipe(res);
+          }
           if (action === 'retry') {
             if (req.method !== 'POST') return json(res, 405, { ok: false, error: 'use POST' });
             const payload = await readJson(req, res);
@@ -1714,6 +4028,236 @@ export function createUiServer(options = {}) {
             return json(res, 200, { ok: true, batch: retried.batch });
           }
           return json(res, 404, { ok: false, error: 'not found' });
+        }
+        return json(res, 404, { ok: false, error: 'not found' });
+      } else if (url.pathname === '/history' || url.pathname.startsWith('/history/')) {
+        const parts = url.pathname.split('/').filter(Boolean);
+        if (parts.length === 1) {
+          if (req.method === 'GET') return json(res, 200, { ok: true, history: listHistory() });
+          if (req.method === 'DELETE') {
+            const cleared = clearHistory();
+            return json(res, 200, { ok: true, cleared: cleared.cleared, history: [] });
+          }
+          return json(res, 405, { ok: false, error: 'use GET or DELETE /history' });
+        }
+        if (parts.length === 2 && parts[1] === 'export') {
+          if (req.method !== 'GET') return json(res, 405, { ok: false, error: 'use GET' });
+          const filterRaw = url.searchParams.get('filter');
+          const filter = filterRaw == null || filterRaw === '' ? 'all' : String(filterRaw).toLowerCase();
+          if (filter !== 'all' && filter !== 'passed' && filter !== 'failed') {
+            return json(res, 400, { ok: false, error: 'filter must be all, passed or failed' });
+          }
+          const query = String(url.searchParams.get('q') || '');
+          const entries = filteredHistory(filter, query);
+          const text = JSON.stringify({
+            ok: true,
+            filter,
+            query: query.trim(),
+            count: entries.length,
+            history: entries,
+          }, null, 2) + '\n';
+          res.writeHead(200, {
+            'content-type': 'application/json; charset=utf-8',
+            'content-length': Buffer.byteLength(text),
+            'content-disposition': 'attachment; filename="colophon-history.json"',
+            'cache-control': 'no-store',
+          });
+          return res.end(text);
+        }
+        if (parts.length === 2 && parts[1] === 'retry-failed') {
+          if (req.method !== 'POST') return json(res, 405, { ok: false, error: 'use POST' });
+          const payload = await readJson(req, res);
+          if (!payload) return;
+          const outcome = await retryFailedHistory();
+          return json(res, 200, {
+            ok: true,
+            retried: outcome.retried,
+            pending: outcome.pending,
+            history: listHistory(),
+          });
+        }
+        const id = parts[1];
+        if (parts.length === 3) {
+          const action = parts[2];
+          if (action === 'proof') {
+            if (req.method !== 'GET') return json(res, 405, { ok: false, error: 'use GET' });
+            const found = historyProof(id);
+            if (!found.ok) return json(res, found.status || 404, { ok: false, error: found.error });
+            const stat = fs.statSync(found.path);
+            res.writeHead(200, {
+              'content-type': 'application/pdf',
+              'content-length': stat.size,
+              'content-disposition': `inline; filename="${found.name}"`,
+              'cache-control': 'no-store',
+            });
+            return fs.createReadStream(found.path).pipe(res);
+          }
+          if (action === 'pdf') {
+            if (req.method !== 'GET') return json(res, 405, { ok: false, error: 'use GET' });
+            const found = historyPdf(id);
+            if (!found.ok) return json(res, found.status || 404, { ok: false, error: found.error });
+            const stat = fs.statSync(found.path);
+            res.writeHead(200, {
+              'content-type': 'application/pdf',
+              'content-length': stat.size,
+              'content-disposition': `inline; filename="${found.name}"`,
+              'cache-control': 'no-store',
+            });
+            return fs.createReadStream(found.path).pipe(res);
+          }
+          if (action === 'receipt') {
+            if (req.method !== 'GET') return json(res, 405, { ok: false, error: 'use GET' });
+            const found = historyReceipt(id);
+            if (!found.ok) return json(res, found.status || 404, { ok: false, error: found.error });
+            return json(res, 200, { ok: true, receipt: found.receipt });
+          }
+          if (action === 'retry') {
+            if (req.method !== 'POST') return json(res, 405, { ok: false, error: 'use POST' });
+            const payload = await readJson(req, res);
+            if (!payload) return;
+            const retried = await retryHistoryEntry(id);
+            if (!retried.ok) return json(res, retried.status || 400, { ok: false, error: retried.error });
+            return json(res, 200, {
+              ok: true,
+              ...(retried.entry ? { entry: retried.entry } : {}),
+              ...(retried.pending ? { pending: true } : {}),
+            });
+          }
+        }
+        return json(res, 404, { ok: false, error: 'not found' });
+      } else if (url.pathname === '/templates' || url.pathname.startsWith('/templates/')) {
+        const parts = url.pathname.split('/').filter(Boolean);
+        if (parts.length === 1) {
+          if (req.method === 'GET') return json(res, 200, { ok: true, templates: listTemplates() });
+          if (req.method === 'POST') {
+            const payload = await readJson(req, res);
+            if (!payload) return;
+            const valid = validateTemplateRequest(payload);
+            if (!valid.ok) return json(res, valid.status || 400, { ok: false, error: valid.error });
+            if (savedTemplates.size >= MAX_SAVED_TEMPLATES) {
+              return json(res, 409, {
+                ok: false,
+                error: `saved templates limit reached (${MAX_SAVED_TEMPLATES})`,
+              });
+            }
+            const now = new Date().toISOString();
+            const entry = createSavedTemplate(valid.template, now);
+            return json(res, 200, { ok: true, template: publicTemplate(entry) });
+          }
+          return json(res, 405, { ok: false, error: 'use GET or POST /templates' });
+        }
+        if (parts.length === 2 && parts[1] === 'export') {
+          if (req.method !== 'GET') return json(res, 405, { ok: false, error: 'use GET' });
+          const exported = listTemplates().map((t) => ({
+            name: t.name,
+            profile: t.profile,
+            maxPages: t.maxPages,
+            html: t.html,
+          }));
+          const text = JSON.stringify({ ok: true, count: exported.length, templates: exported }, null, 2) + '\n';
+          res.writeHead(200, {
+            'content-type': 'application/json; charset=utf-8',
+            'content-length': Buffer.byteLength(text),
+            'content-disposition': 'attachment; filename="colophon-templates.json"',
+            'cache-control': 'no-store',
+          });
+          return res.end(text);
+        }
+        if (parts.length === 2 && parts[1] === 'import') {
+          if (req.method !== 'POST') return json(res, 405, { ok: false, error: 'use POST' });
+          const payload = await readJson(req, res);
+          if (!payload && (res.headersSent || res.destroyed)) return;
+          if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+            return json(res, 400, { ok: false, error: 'import body must be a JSON object' });
+          }
+          if (!Array.isArray(payload.templates)) {
+            return json(res, 400, { ok: false, error: 'templates must be an array' });
+          }
+          if (!payload.templates.length) {
+            return json(res, 400, { ok: false, error: 'templates must contain at least one template' });
+          }
+          const failures = [];
+          const accepted = [];
+          const capacity = MAX_SAVED_TEMPLATES - savedTemplates.size;
+          for (let i = 0; i < payload.templates.length; i++) {
+            const item = payload.templates[i];
+            if (!item || typeof item !== 'object' || Array.isArray(item)) {
+              failures.push({ index: i, name: null, error: 'template must be a JSON object' });
+              continue;
+            }
+            const rawName = typeof item.name === 'string' && item.name.trim() ? item.name.trim().slice(0, 160) : null;
+            const valid = validateTemplateRequest(item);
+            if (!valid.ok) {
+              failures.push({ index: i, name: rawName, error: valid.error });
+              continue;
+            }
+            if (accepted.length >= capacity) {
+              failures.push({
+                index: i,
+                name: valid.template.name,
+                error: `saved templates limit reached (${MAX_SAVED_TEMPLATES})`,
+              });
+              continue;
+            }
+            accepted.push(valid.template);
+          }
+          const now = new Date().toISOString();
+          for (let i = accepted.length - 1; i >= 0; i--) {
+            createSavedTemplate(accepted[i], now);
+          }
+          const snapshot = listTemplates();
+          if (!accepted.length) {
+            return json(res, 400, {
+              ok: false,
+              error: `import failed: ${failures.length} template(s) failed`,
+              imported: 0,
+              failed: failures.length,
+              failures,
+              templates: snapshot,
+            });
+          }
+          return json(res, 200, {
+            ok: true,
+            imported: accepted.length,
+            failed: failures.length,
+            failures,
+            templates: snapshot,
+          });
+        }
+        if (parts.length === 2) {
+          const id = parts[1];
+          if (req.method === 'GET') {
+            const entry = savedTemplates.get(id);
+            if (!entry) return json(res, 404, { ok: false, error: 'no such template' });
+            return json(res, 200, { ok: true, template: publicTemplate(entry) });
+          }
+          if (req.method === 'DELETE') {
+            const entry = savedTemplates.get(id);
+            if (!entry) return json(res, 404, { ok: false, error: 'no such template' });
+            entry.revisions = [];
+            savedTemplates.delete(id);
+            return json(res, 200, { ok: true, deleted: true, id });
+          }
+          if (req.method === 'PUT' || req.method === 'PATCH') {
+            const entry = savedTemplates.get(id);
+            if (!entry) return json(res, 404, { ok: false, error: 'no such template' });
+            const payload = await readJson(req, res);
+            if (!payload) return;
+            const valid = validateTemplateRequest(payload);
+            if (!valid.ok) return json(res, valid.status || 400, { ok: false, error: valid.error });
+            const now = new Date();
+            const prevMs = Date.parse(entry.updatedAt) || 0;
+            archiveTemplateRevision(entry);
+            entry.name = valid.template.name;
+            entry.html = valid.template.html;
+            entry.profile = valid.template.profile;
+            entry.maxPages = valid.template.maxPages;
+            entry.bytes = Buffer.byteLength(entry.html, 'utf8');
+            entry.preview = templatePreview(entry.html);
+            entry.updatedAt = new Date(Math.max(now.getTime(), prevMs + 1)).toISOString();
+            return json(res, 200, { ok: true, template: publicTemplate(entry) });
+          }
+          return json(res, 405, { ok: false, error: 'use GET, PUT, PATCH or DELETE' });
         }
         return json(res, 404, { ok: false, error: 'not found' });
       } else {

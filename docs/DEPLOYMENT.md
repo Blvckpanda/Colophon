@@ -60,7 +60,7 @@ Routes and behavior are in [SERVE.md](SERVE.md). In brief:
   exposed to clients; local image inlining is disabled for HTTP jobs);
 - jobs are queued, bounded, isolated by tenant, and retained for 15 minutes by
   default;
-- `--state-dir` makes keys (hashed), job journal, payloads/results, and meter
+- `--state-dir` makes keys (hashed), job journal, payloads/results/receipts/proofs, and meter
   durable across restarts on one machine;
 - standards contracts are available as job options; configure server-owned
   validator commands with `--validator`, `--facturx-validator`, and
@@ -81,7 +81,7 @@ The state directory holds:
 ```
 <state-dir>/tenants.json     sha256 key digests + tenant names (never plaintext keys)
 <state-dir>/jobs/<id>.json   job journal rows (no payloads or paths)
-<state-dir>/payloads/        submitted HTML and finished PDFs
+<state-dir>/payloads/        submitted HTML, finished PDFs, receipts, and proof sheets
 <state-dir>/meter.json       per-tenant counters
 ```
 
@@ -97,8 +97,11 @@ The state directory holds:
 ### Reverse proxy and limits
 
 Put a reverse proxy in front for TLS, connection limits, request logging, and
-rate limiting. The built-in body cap (2 MB), per-tenant job ceiling, queue, and
-TTL are correctness guards, not a substitute for edge protection.
+rate limiting. The built-in body cap (2 MB), per-tenant job ceiling, bounded
+open SSE streams per tenant (default 4; returned as `429` over the bound),
+queue, and TTL are correctness guards, not a substitute for edge protection.
+Proxies in front of `colophon serve` should not buffer `text/event-stream`
+responses.
 
 The service does not enforce per-job CPU/memory cgroups; set container limits
 and proxy timeouts for untrusted public use. See [SECURITY.md](SECURITY.md).

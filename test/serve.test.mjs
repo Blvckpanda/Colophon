@@ -26,9 +26,12 @@ import {
   servePolicy,
   ALLOWED_JOB_OPTIONS,
   CLIENT_FORBIDDEN_JOB_OPTIONS,
+  MAX_EVENT_STREAMS_PER_TENANT,
 } from '../src/serve.js';
 import { PROFILE_NAMES } from '../src/profiles.js';
 import { findChromium } from '../src/browser.js';
+import { verifyReceipt, sha256Hex } from '../src/receipt.js';
+import { extractPages } from '../src/verify.js';
 
 const KEY_A = 'k_test_aaaaaaaaaaaaaaaa';
 const KEY_B = 'k_test_bbbbbbbbbbbbbbbb';
@@ -126,6 +129,86 @@ const waitFor = async (fn, ms = 5000) => {
   }
 };
 
+/** Connect to an SSE route and collect parsed events until the stream closes. */
+function connectSse(url, headers) {
+  const ac = new AbortController();
+  const events = [];
+  let ended = false;
+  let response = null;
+  const ready = (async () => {
+    const res = await fetch(url, { headers, signal: ac.signal });
+    response = res;
+    if (!res.ok || !/text\/event-stream/i.test(res.headers.get('content-type') || '')) {
+      ended = true;
+      return res;
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    (async () => {
+      try {
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let idx;
+          while ((idx = buffer.indexOf('\n\n')) !== -1) {
+            const block = buffer.slice(0, idx);
+            buffer = buffer.slice(idx + 2);
+            let event = 'message';
+            let data = '';
+            for (const line of block.split('\n')) {
+              if (line.startsWith('event:')) event = line.slice(6).trim();
+              else if (line.startsWith('data:')) data += line.slice(5).trim();
+            }
+            let parsed = data;
+            try {
+              parsed = data ? JSON.parse(data) : null;
+            } catch {
+              /* keep the raw text */
+            }
+            events.push({ event, data: parsed });
+          }
+        }
+      } catch {
+        /* aborted or connection closed */
+      }
+      ended = true;
+    })();
+    return res;
+  })();
+  const waitForEvent = async (predicate, timeoutMs = 5000) => {
+    const until = Date.now() + timeoutMs;
+    for (;;) {
+      const found = events.find(predicate);
+      if (found) return found;
+      if (Date.now() > until) {
+        throw new Error(`timed out waiting for SSE event; got ${JSON.stringify(events)}`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    }
+  };
+  const waitClosed = async (timeoutMs = 5000) => {
+    const until = Date.now() + timeoutMs;
+    while (!ended) {
+      if (Date.now() > until) {
+        throw new Error(`SSE stream did not close; got ${JSON.stringify(events)}`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    }
+  };
+  return {
+    ready,
+    get response() {
+      return response;
+    },
+    events,
+    waitForEvent,
+    waitClosed,
+    abort: () => ac.abort(),
+  };
+}
+
 test('parseApiKeys: pairs only, whitespace tolerated, junk skipped', () => {
   const keys = parseApiKeys(' k_live_a:acme , k_test_b:globex , ,lonely-key ');
   assert.equal(keys.size, 2);
@@ -197,6 +280,22 @@ test('validateJobRequest: profiles, PDF 2.0 claims and attachments are accepted;
   assert.equal(einvoiceMissingXml.ok, false);
   assert.equal(einvoiceMissingXml.status, 400);
   assert.match(einvoiceMissingXml.error, /einvoice requires einvoiceXml/);
+
+  const badFooter = validateJobRequest({ html: '<p>x</p>', options: { flow: true, pageFooter: '   ' } });
+  assert.equal(badFooter.ok, false);
+  assert.equal(badFooter.status, 400);
+  assert.match(badFooter.error, /pageFooter must be a non-empty string/);
+
+  const footerNoFlow = validateJobRequest({ html: '<p>x</p>', options: { pageFooter: 'Foot {page}' } });
+  assert.equal(footerNoFlow.ok, false);
+  assert.equal(footerNoFlow.status, 400);
+  assert.match(footerNoFlow.error, /flow layout only/);
+
+  const footerWithFlow = validateJobRequest({
+    html: '<p>x</p>',
+    options: { flow: true, pageFooter: 'Foot {page} / {pages} {title}' },
+  });
+  assert.equal(footerWithFlow.ok, true, footerWithFlow.error);
 
   const badHeader = validateJobRequest({ html: '<p>x</p>', options: { flow: true, pageHeader: '   ' } });
   assert.equal(badHeader.ok, false);
@@ -292,6 +391,10 @@ test('publicJob: no tenant, no paths, no internal fields', () => {
   assert.doesNotMatch(text, /acme|secret|htmlPath|pdfPath/);
   assert.match(pub.pdfUrl, /^\/v1\/jobs\/job-1\/pdf$/);
   assert.equal(publicJob({ ...job, status: 'queued' }).pdfUrl, undefined);
+  const withArtifacts = publicJob({ ...job, receiptPath: '/tmp/secret.receipt.json', proofPath: '/tmp/secret.proof.pdf' });
+  assert.match(withArtifacts.receiptUrl, /^\/v1\/jobs\/job-1\/receipt$/);
+  assert.match(withArtifacts.proofUrl, /^\/v1\/jobs\/job-1\/proof$/);
+  assert.doesNotMatch(JSON.stringify(withArtifacts), /secret\.(receipt|proof)/);
 });
 
 test('createJobQueue: bounded, FIFO, concurrency-limited, failures contained', async () => {
@@ -391,12 +494,50 @@ test('serve: auth, isolation, caps and the PDF route (injected converter)', asyn
     const pdf = await fetch(`${server.url}${done.pdfUrl}`, { headers: AUTH_A });
     assert.equal(pdf.status, 200);
     assert.equal(pdf.headers.get('content-type'), 'application/pdf');
-    assert.match(Buffer.from(await pdf.arrayBuffer()).toString('latin1'), /^%PDF/);
+    const pdfBytes = Buffer.from(await pdf.arrayBuffer());
+    assert.match(pdfBytes.toString('latin1'), /^%PDF/);
+    assert.match(done.receiptUrl, /\/v1\/jobs\/.+?\/receipt$/);
+    assert.match(done.proofUrl, /\/v1\/jobs\/.+?\/proof$/);
+
+    // Receipt JSON: deterministic, verifies against the PDF, and records the
+    // artifact hashes and verdict (here a passing self-verification).
+    const receiptRes = await fetch(`${server.url}/v1/jobs/${job.id}/receipt`, { headers: AUTH_A });
+    assert.equal(receiptRes.status, 200);
+    assert.match(receiptRes.headers.get('content-type'), /^application\/json/);
+    const receiptText = await receiptRes.text();
+    const receipt = JSON.parse(receiptText);
+    assert.equal(receipt.schemaVersion, '1.0');
+    assert.equal(receipt.status, 'passed');
+    assert.equal(receipt.output.sha256, sha256Hex(pdfBytes));
+    assert.equal(receipt.output.bytes, pdfBytes.length);
+    assert.equal(receipt.output.pages, 3);
+    assert.match(receipt.receiptId, /^rcpt_[0-9a-f]{24}$/);
+    assert.equal(verifyReceipt(receipt, pdfBytes).ok, true);
+    const receiptAgain = await (await fetch(`${server.url}/v1/jobs/${job.id}/receipt`, { headers: AUTH_A })).text();
+    assert.equal(receiptAgain, receiptText, 'receipt JSON is deterministic');
+    assert.equal(done.report.artifacts.pdf.sha256, receipt.output.sha256);
+    assert.equal(done.report.artifacts.receipt.sha256, sha256Hex(receiptText));
+    assert.equal(done.report.artifacts.receipt.bytes, Buffer.byteLength(receiptText));
+
+    const proofRes = await fetch(`${server.url}/v1/jobs/${job.id}/proof`, { headers: AUTH_A });
+    assert.equal(proofRes.status, 200);
+    assert.equal(proofRes.headers.get('content-type'), 'application/pdf');
+    const proofBytes = Buffer.from(await proofRes.arrayBuffer());
+    assert.equal(proofBytes.subarray(0, 5).toString('latin1'), '%PDF-');
+    const proofAgain = Buffer.from(
+      await (await fetch(`${server.url}/v1/jobs/${job.id}/proof`, { headers: AUTH_A })).arrayBuffer()
+    );
+    assert.equal(Buffer.compare(proofAgain, proofBytes), 0, 'proof sheet is deterministic');
+    assert.equal(done.report.artifacts.proof.sha256, sha256Hex(proofBytes));
+    assert.equal(done.report.artifacts.proof.bytes, proofBytes.length);
+    assert.equal((await fetch(`${server.url}/v1/jobs/${job.id}/receipt`)).status, 401);
 
     // Tenant isolation: the other key cannot see it, and is told 404 (not 403 —
     // whether an id exists is itself information).
     assert.equal((await fetch(`${server.url}/v1/jobs/${job.id}`, { headers: AUTH_B })).status, 404);
     assert.equal((await fetch(`${server.url}/v1/jobs/${job.id}/pdf`, { headers: AUTH_B })).status, 404);
+    assert.equal((await fetch(`${server.url}/v1/jobs/${job.id}/receipt`, { headers: AUTH_B })).status, 404);
+    assert.equal((await fetch(`${server.url}/v1/jobs/${job.id}/proof`, { headers: AUTH_B })).status, 404);
 
     // The per-tenant cap: acme already holds one job (its limit), so the next
     // is refused rather than queued behind it.
@@ -420,6 +561,10 @@ test('serve: auth, isolation, caps and the PDF route (injected converter)', asyn
     const deleted = await fetch(`${server.url}/v1/jobs/${job.id}`, { method: 'DELETE', headers: AUTH_A });
     assert.equal(deleted.status, 200);
     assert.equal((await fetch(`${server.url}/v1/jobs/${job.id}`, { headers: AUTH_A })).status, 404);
+    assert.equal((await fetch(`${server.url}/v1/jobs/${job.id}/receipt`, { headers: AUTH_A })).status, 404);
+    assert.equal((await fetch(`${server.url}/v1/jobs/${job.id}/proof`, { headers: AUTH_A })).status, 404);
+    assert.equal(fs.existsSync(path.join(dir, 'work', `${job.id}.receipt.json`)), false);
+    assert.equal(fs.existsSync(path.join(dir, 'work', `${job.id}.proof.pdf`)), false);
 
     // Unknown routes and methods say what is available.
     const nowhere = await fetch(`${server.url}/v1/nope`, { headers: AUTH_A });
@@ -651,6 +796,429 @@ test('serve: server workdir path is redacted from conversion errors', async () =
   }
 });
 
+test('serve: failed-verification jobs still serve redacted receipt and proof artifacts', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tympan-serve-receipt-fail-'));
+  let server;
+  try {
+    fs.mkdirSync(path.join(dir, 'work'), { recursive: true });
+    server = await createServeServer({
+      port: 0,
+      keys: KEYS,
+      convertImpl: fakeStandardsConvert({ pass: false }),
+      workdir: path.join(dir, 'work'),
+      validatorPath: '/opt/server/verapdf',
+    });
+    const posted = await fetch(`${server.url}/v1/jobs`, {
+      method: 'POST',
+      headers: { ...AUTH_A, 'content-type': 'application/json' },
+      body: JSON.stringify({ html: '<p>x</p>', options: { profile: 'archive4' } }),
+    });
+    assert.equal(posted.status, 202);
+    const job = await posted.json();
+    const failed = await waitFor(async () => {
+      const body = await (await fetch(`${server.url}/v1/jobs/${job.id}`, { headers: AUTH_A })).json();
+      return body.status === 'failed' ? body : null;
+    });
+    assert.ok(failed.receiptUrl, 'failed-verification job exposes receiptUrl');
+    assert.ok(failed.proofUrl, 'failed-verification job exposes proofUrl');
+    assert.equal(failed.report.artifacts.pdf.pages, 1);
+
+    // The PDF route still refuses a failed job; receipt/proof do not.
+    assert.equal((await fetch(`${server.url}/v1/jobs/${job.id}/pdf`, { headers: AUTH_A })).status, 409);
+    assert.equal(
+      (await fetch(`${server.url}/v1/jobs/${job.id}/receipt`, { method: 'POST', headers: AUTH_A })).status,
+      405
+    );
+
+    const receiptRes = await fetch(`${server.url}/v1/jobs/${job.id}/receipt`, { headers: AUTH_A });
+    assert.equal(receiptRes.status, 200);
+    const receiptText = await receiptRes.text();
+    assert.equal(receiptText.includes('/opt/server'), false, 'server validator path is redacted from the receipt');
+    assert.match(receiptText, /verapdf/i);
+    const receipt = JSON.parse(receiptText);
+    const pdfBytes = fs.readFileSync(path.join(dir, 'work', `${job.id}.pdf`));
+    assert.equal(receipt.status, 'failed');
+    assert.equal(receipt.output.sha256, sha256Hex(pdfBytes));
+    assert.equal(receipt.standards.pdfa4.claim, 'PDF/A-4');
+    assert.equal(receipt.standardsValidation.ok, false);
+    assert.equal(receipt.standardsValidation.claims[0].claim, 'PDF/A-4');
+    assert.equal(receipt.standardsValidation.claims[0].ok, false);
+    assert.ok(receipt.checks.some((c) => c.id === 'verification' && c.ok === false));
+    assert.equal(verifyReceipt(receipt, pdfBytes).ok, true);
+
+    const proofRes = await fetch(`${server.url}/v1/jobs/${job.id}/proof`, { headers: AUTH_A });
+    assert.equal(proofRes.status, 200);
+    assert.equal(proofRes.headers.get('content-type'), 'application/pdf');
+    const proofPath = path.join(dir, 'work', 'proof-check.pdf');
+    fs.writeFileSync(proofPath, Buffer.from(await proofRes.arrayBuffer()));
+    const proofText = (await extractPages(proofPath)).join(' ').replace(/\s+/g, ' ');
+    assert.match(proofText, /FAILED/i);
+    assert.match(proofText, /PDF\/A-4/i);
+    assert.equal(proofText.includes('/opt/server'), false, 'server validator path is redacted from the proof sheet');
+  } finally {
+    if (server) await server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('serve: receipt and proof wait for a finished job and expire with TTL', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tympan-serve-receipt-ttl-'));
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const slowConvert = async (input, options) => {
+    void input;
+    if (options.out) fs.writeFileSync(options.out, Buffer.from('%PDF-1.4\nfake\n'));
+    await gate;
+    return {
+      quality: {
+        pages: 1,
+        targetFill: 0.7,
+        meanFill: 0.5,
+        minFill: 0.5,
+        underfilledPages: [],
+        strandedHeadings: [],
+        splitKeepTogether: [],
+        shrunkPages: [],
+        overflowPages: [],
+      },
+      verification: { ok: true, sectionCount: 1, outputs: [{ file: options.out, pages: 1, expected: 1, pagesOk: true, probeOk: null, sizeBytes: 14 }] },
+    };
+  };
+  let server;
+  try {
+    fs.mkdirSync(path.join(dir, 'work'), { recursive: true });
+    server = await createServeServer({
+      port: 0,
+      keys: KEYS,
+      convertImpl: slowConvert,
+      workdir: path.join(dir, 'work'),
+      ttlMs: 60,
+    });
+    const posted = await fetch(`${server.url}/v1/jobs`, {
+      method: 'POST',
+      headers: { ...AUTH_A, 'content-type': 'application/json' },
+      body: JSON.stringify({ html: '<p>slow</p>' }),
+    });
+    assert.equal(posted.status, 202);
+    const job = await posted.json();
+    assert.equal((await fetch(`${server.url}/v1/jobs/${job.id}/receipt`, { headers: AUTH_A })).status, 409);
+    assert.equal((await fetch(`${server.url}/v1/jobs/${job.id}/proof`, { headers: AUTH_A })).status, 409);
+
+    release();
+    const done = await waitFor(async () => {
+      const body = await (await fetch(`${server.url}/v1/jobs/${job.id}`, { headers: AUTH_A })).json();
+      return body.status === 'done' ? body : null;
+    });
+    assert.ok(done.receiptUrl);
+    assert.equal((await fetch(`${server.url}/v1/jobs/${job.id}/receipt`, { headers: AUTH_A })).status, 200);
+    assert.equal((await fetch(`${server.url}/v1/jobs/${job.id}/proof`, { headers: AUTH_A })).status, 200);
+
+    const expired = await waitFor(async () => {
+      const r = await fetch(`${server.url}/v1/jobs/${job.id}/receipt`, { headers: AUTH_A });
+      return r.status === 404;
+    }, 4000);
+    assert.equal(expired, true, 'receipt expires with the job TTL');
+    assert.equal((await fetch(`${server.url}/v1/jobs/${job.id}/proof`, { headers: AUTH_A })).status, 404);
+    assert.equal(fs.existsSync(path.join(dir, 'work', `${job.id}.receipt.json`)), false);
+    assert.equal(fs.existsSync(path.join(dir, 'work', `${job.id}.proof.pdf`)), false);
+  } finally {
+    if (server) await server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('serve: SSE sends status and progress immediately, streams updates, and closes on completion', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tympan-serve-sse-life-'));
+  let releaseStep;
+  const stepGate = new Promise((resolve) => { releaseStep = resolve; });
+  const streamingConvert = async (input, options) => {
+    void input;
+    options.onProgress?.('phase-1');
+    await stepGate;
+    if (options.out) fs.writeFileSync(options.out, Buffer.from('%PDF-1.4\nfake\n'));
+    options.onProgress?.('phase-2');
+    return {
+      quality: {
+        pages: 1,
+        targetFill: 0.7,
+        meanFill: 0.5,
+        minFill: 0.5,
+        underfilledPages: [],
+        strandedHeadings: [],
+        splitKeepTogether: [],
+        shrunkPages: [],
+        overflowPages: [],
+      },
+      verification: { ok: true, sectionCount: 1, outputs: [{ file: options.out, pages: 1, expected: 1, pagesOk: true, probeOk: null, sizeBytes: 14 }] },
+    };
+  };
+  let server;
+  let stream = null;
+  try {
+    fs.mkdirSync(path.join(dir, 'work'), { recursive: true });
+    server = await createServeServer({
+      port: 0,
+      keys: KEYS,
+      convertImpl: streamingConvert,
+      workdir: path.join(dir, 'work'),
+    });
+    const posted = await fetch(`${server.url}/v1/jobs`, {
+      method: 'POST',
+      headers: { ...AUTH_A, 'content-type': 'application/json' },
+      body: JSON.stringify({ html: '<p>stream</p>' }),
+    });
+    assert.equal(posted.status, 202);
+    const job = await posted.json();
+
+    assert.equal((await fetch(`${server.url}/v1/jobs/${job.id}/events`)).status, 401);
+    assert.equal((await fetch(`${server.url}/v1/jobs/${job.id}/events`, { headers: AUTH_B })).status, 404);
+    assert.equal(
+      (await fetch(`${server.url}/v1/jobs/${job.id}/events`, { method: 'POST', headers: AUTH_A })).status,
+      405
+    );
+    assert.equal((await fetch(`${server.url}/v1/jobs/nope/events`, { headers: AUTH_A })).status, 404);
+
+    stream = connectSse(`${server.url}/v1/jobs/${job.id}/events`, AUTH_A);
+    const res = await stream.ready;
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-type'), /^text\/event-stream/);
+    const initial = await stream.waitForEvent((e) => e.event === 'status');
+    assert.equal(initial.data.id, job.id);
+    assert.ok(['queued', 'running'].includes(initial.data.status));
+    await stream.waitForEvent((e) => e.event === 'progress' && e.data.event === 'phase-1');
+
+    releaseStep();
+    await stream.waitForEvent((e) => e.event === 'progress' && e.data.event === 'phase-2');
+    const finished = await stream.waitForEvent((e) => e.event === 'status' && e.data.status === 'done');
+    assert.equal(finished.data.report.pages, 1);
+    const terminal = await stream.waitForEvent((e) => e.event === 'done');
+    assert.equal(terminal.data.status, 'done');
+    await stream.waitClosed();
+    assert.equal(
+      JSON.stringify(stream.events).includes(path.join(dir, 'work')),
+      false,
+      'no server workdir path appears in SSE events'
+    );
+  } finally {
+    releaseStep?.();
+    stream?.abort();
+    if (server) await server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('serve: SSE stream closes when its job is deleted', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tympan-serve-sse-delete-'));
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const slowConvert = async (input, options) => {
+    void input;
+    options.onProgress?.('started');
+    await gate;
+    if (options.out) fs.writeFileSync(options.out, Buffer.from('%PDF-1.4\nfake\n'));
+    return {
+      quality: { pages: 1, targetFill: 0.7, meanFill: 0.5, minFill: 0.5, underfilledPages: [], strandedHeadings: [], splitKeepTogether: [], shrunkPages: [], overflowPages: [] },
+      verification: { ok: true, sectionCount: 1, outputs: [{ file: options.out, pages: 1, expected: 1, pagesOk: true, probeOk: null, sizeBytes: 14 }] },
+    };
+  };
+  let server;
+  let stream = null;
+  try {
+    fs.mkdirSync(path.join(dir, 'work'), { recursive: true });
+    server = await createServeServer({
+      port: 0,
+      keys: KEYS,
+      convertImpl: slowConvert,
+      workdir: path.join(dir, 'work'),
+    });
+    const posted = await fetch(`${server.url}/v1/jobs`, {
+      method: 'POST',
+      headers: { ...AUTH_A, 'content-type': 'application/json' },
+      body: JSON.stringify({ html: '<p>delete me</p>' }),
+    });
+    assert.equal(posted.status, 202);
+    const job = await posted.json();
+    stream = connectSse(`${server.url}/v1/jobs/${job.id}/events`, AUTH_A);
+    assert.equal((await stream.ready).status, 200);
+    await stream.waitForEvent((e) => e.event === 'status');
+
+    const deleted = await fetch(`${server.url}/v1/jobs/${job.id}`, { method: 'DELETE', headers: AUTH_A });
+    assert.equal(deleted.status, 200);
+    const closed = await stream.waitForEvent((e) => e.event === 'closed');
+    assert.equal(closed.data.reason, 'deleted');
+    await stream.waitClosed(2000);
+    assert.equal((await fetch(`${server.url}/v1/jobs/${job.id}/events`, { headers: AUTH_A })).status, 404);
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+  } finally {
+    release?.();
+    stream?.abort();
+    if (server) await server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('serve: SSE stream closes when the job TTL expires', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tympan-serve-sse-ttl-'));
+  let server;
+  let stream = null;
+  try {
+    fs.mkdirSync(path.join(dir, 'work'), { recursive: true });
+    server = await createServeServer({
+      port: 0,
+      keys: KEYS,
+      convertImpl: fakeConvert(),
+      workdir: path.join(dir, 'work'),
+      ttlMs: 30,
+    });
+    const id = 'ttl-job-0001';
+    server.jobs.set(id, {
+      id,
+      tenant: 'acme',
+      status: 'running',
+      createdAt: new Date().toISOString(),
+      finishedAt: new Date().toISOString(),
+      input: { kind: 'url', value: 'https://example.com/' },
+      options: {},
+      progress: [],
+    });
+    stream = connectSse(`${server.url}/v1/jobs/${id}/events`, AUTH_A);
+    assert.equal((await stream.ready).status, 200);
+    await stream.waitForEvent((e) => e.event === 'status');
+    const closed = await stream.waitForEvent((e) => e.event === 'closed', 4000);
+    assert.equal(closed.data.reason, 'expired');
+    await stream.waitClosed(2000);
+    assert.equal((await fetch(`${server.url}/v1/jobs/${id}`, { headers: AUTH_A })).status, 404);
+  } finally {
+    stream?.abort();
+    if (server) await server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('serve: SSE connections are bounded per tenant and a disconnect frees a slot', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tympan-serve-sse-limit-'));
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const slowConvert = async (input, options) => {
+    void input;
+    options.onProgress?.('waiting');
+    await gate;
+    if (options.out) fs.writeFileSync(options.out, Buffer.from('%PDF-1.4\nfake\n'));
+    return {
+      quality: { pages: 1, targetFill: 0.7, meanFill: 0.5, minFill: 0.5, underfilledPages: [], strandedHeadings: [], splitKeepTogether: [], shrunkPages: [], overflowPages: [] },
+      verification: { ok: true, sectionCount: 1, outputs: [{ file: options.out, pages: 1, expected: 1, pagesOk: true, probeOk: null, sizeBytes: 14 }] },
+    };
+  };
+  let server;
+  const streams = [];
+  try {
+    fs.mkdirSync(path.join(dir, 'work'), { recursive: true });
+    server = await createServeServer({
+      port: 0,
+      keys: KEYS,
+      convertImpl: slowConvert,
+      workdir: path.join(dir, 'work'),
+      maxEventStreamsPerTenant: 2,
+      concurrency: 2,
+    });
+    const post = async (headers, html) => {
+      const r = await fetch(`${server.url}/v1/jobs`, {
+        method: 'POST',
+        headers: { ...headers, 'content-type': 'application/json' },
+        body: JSON.stringify({ html }),
+      });
+      assert.equal(r.status, 202);
+      return r.json();
+    };
+    const jobA = await post(AUTH_A, '<p>a</p>');
+    const jobB = await post(AUTH_B, '<p>b</p>');
+    const urlA = `${server.url}/v1/jobs/${jobA.id}/events`;
+    const urlB = `${server.url}/v1/jobs/${jobB.id}/events`;
+
+    const a1 = connectSse(urlA, AUTH_A);
+    streams.push(a1);
+    assert.equal((await a1.ready).status, 200);
+    await a1.waitForEvent((e) => e.event === 'status');
+    const a2 = connectSse(urlA, AUTH_A);
+    streams.push(a2);
+    assert.equal((await a2.ready).status, 200);
+    await a2.waitForEvent((e) => e.event === 'status');
+
+    const third = await fetch(urlA, { headers: AUTH_A });
+    assert.equal(third.status, 429);
+    assert.match((await third.json()).error, /too many open event streams/);
+
+    // The bound is per tenant: globex still has its own stream.
+    const b1 = connectSse(urlB, AUTH_B);
+    streams.push(b1);
+    assert.equal((await b1.ready).status, 200);
+    await b1.waitForEvent((e) => e.event === 'status');
+
+    a1.abort();
+    const a3 = await waitFor(async () => {
+      const candidate = connectSse(urlA, AUTH_A);
+      const res = await candidate.ready;
+      if (res.status === 200) return candidate;
+      candidate.abort();
+      return null;
+    }, 2000);
+    streams.push(a3);
+    await a3.waitForEvent((e) => e.event === 'status');
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+  } finally {
+    release?.();
+    for (const s of streams) s.abort();
+    if (server) await server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('serve: SSE terminal events for a finished failed job are redacted', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tympan-serve-sse-failed-'));
+  let server;
+  let stream = null;
+  try {
+    fs.mkdirSync(path.join(dir, 'work'), { recursive: true });
+    server = await createServeServer({
+      port: 0,
+      keys: KEYS,
+      convertImpl: fakeStandardsConvert({ pass: false }),
+      workdir: path.join(dir, 'work'),
+      validatorPath: '/opt/server/verapdf',
+    });
+    const posted = await fetch(`${server.url}/v1/jobs`, {
+      method: 'POST',
+      headers: { ...AUTH_A, 'content-type': 'application/json' },
+      body: JSON.stringify({ html: '<p>x</p>', options: { profile: 'archive4' } }),
+    });
+    assert.equal(posted.status, 202);
+    const job = await posted.json();
+    await waitFor(async () => {
+      const body = await (await fetch(`${server.url}/v1/jobs/${job.id}`, { headers: AUTH_A })).json();
+      return body.status === 'failed' ? body : null;
+    });
+
+    stream = connectSse(`${server.url}/v1/jobs/${job.id}/events`, AUTH_A);
+    assert.equal((await stream.ready).status, 200);
+    await stream.waitClosed(3000);
+    const status = stream.events.find((e) => e.event === 'status');
+    assert.equal(status.data.status, 'failed');
+    const terminal = stream.events.find((e) => e.event === 'failed');
+    assert.ok(terminal, 'terminal failed event is emitted');
+    assert.equal(terminal.data.status, 'failed');
+    const raw = JSON.stringify(stream.events);
+    assert.equal(raw.includes('/opt/server'), false, 'server validator path is redacted from SSE events');
+    assert.match(raw, /verapdf/i);
+    assert.equal(raw.includes(path.join(dir, 'work')), false, 'server workdir path is redacted from SSE events');
+  } finally {
+    stream?.abort();
+    if (server) await server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('serve: a real Chromium job produces a real, measured PDF', async (t) => {
   if (!findChromium()) return t.skip('Chromium not available');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tympan-serve-real-'));
@@ -693,6 +1261,8 @@ test('servePolicy: the defaults a deploy is promising', () => {
   assert.equal(policy.concurrency, 2);
   assert.equal(policy.maxJobsPerTenant, 16);
   assert.equal(policy.ttlMs, 15 * 60 * 1000);
+  assert.equal(policy.maxEventStreamsPerTenant, MAX_EVENT_STREAMS_PER_TENANT);
   assert.equal(policy.offline, false);
   assert.equal(servePolicy({ concurrency: 4, ttlMs: 1000, offline: true }).concurrency, 4);
+  assert.equal(servePolicy({ maxEventStreamsPerTenant: 2 }).maxEventStreamsPerTenant, 2);
 });

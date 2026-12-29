@@ -7,6 +7,13 @@ filed, reviewed, or attached to a change request.
 > Shipped (0.10.0): `src/receipt.js`, CLI `--receipt <path>` and `--proof`,
 > library `buildReceipt`, `writeReceipt`, `buildProofSheetPdf`,
 > `writeProofSheet`. Receipt schema version **1.0**.
+>
+> Over HTTP (`colophon serve`), a finished job serves the same deterministic
+> receipt and proof sheet from `GET /v1/jobs/:id/receipt` and
+> `GET /v1/jobs/:id/proof`; server validator/workdir paths are redacted and the
+> artifacts follow the job's TTL and `DELETE` lifetime. The local UI writes the
+> same proof sheet beside each session conversion's receipt and serves it from
+> the token-gated batch/history proof routes. See [SERVE.md](SERVE.md).
 
 ## What a receipt is — and is not
 
@@ -68,6 +75,7 @@ Top-level fields:
 | `layout` | `"section" \| "flow" \| null` | Layout engine that produced the master |
 | `pageHeader` | string \| null | Resolved running header template (`{title}` substituted; `{page}`/`{pages}` remain per-page engine tokens), or null when no header was requested |
 | `pageHeaderSkipFirst` | boolean | True when the running header was omitted on page 1 |
+| `pageFooter` | string \| null | Resolved running footer template (`{title}` substituted; `{page}`/`{pages}` remain per-page engine tokens), or null when no footer was requested |
 | `input` | object | `{ label, contentHash }`; label is what the caller passed, not a stable identity |
 | `output` | object | `{ file, sha256, bytes, pages }`; `file` is the basename only |
 | `standards` | object | `{ tagged, pdfa, pdfa4, tagged2, print, einvoice }`; each is `{ applied: true, ... }` or `null`. `pdfa4` records `claim` (`PDF/A-4`, `PDF/A-4f`, or `PDF/A-4e`), `part`, `rev`, `conformance` (`E` for 4e, `F` for 4f), `profile`, and `flavour` (`4`/`4e`/`4f`); `print` records standard, bleed, crop marks, ICC profile, output intent, spot colors, pages, and `imposition` (the full plan: mode, grid/slots, gutter, source/sheet counts, folded sheets, blank slots, sheet size, 1-based placements); `einvoice` records Factur-X flavour/part, XML file name/version/inferred conformance/guideline/bytes, relationship and output intent |
@@ -77,7 +85,7 @@ Top-level fields:
 | `standardsValidation` | object \| null | Fail-closed gate when `pdfa4`/`tagged2`/`print`/`einvoice` was requested: `{ gate, ok, validatorOk, validator: { name, version, rawVersion }, claims, findings, error, preflight, structure }`; for einvoice it also has `additionalValidators` (Mustangproject Factur-X result), and for print with no external validator `preflightOnly: true`. `findings` holds the exact failed validator rules (specification, clause, test number, description, object, test, contexts) |
 | `preflight` | object \| null | Built-in print/e-invoice structural preflight when those profiles ran: `{ ok, findings }` with `severity`, `claim`, `code`, `description`, `detail`. Errors fail the gate; warnings are repeated in `warnings` |
 | `bundle` | object \| null | Bundle provenance when the result came from `bundle()` / `replay()`: `{ format, formatVersion, bundleHash, sourceHtmlSha256, expectedPdfSha256, engineMatch, ok, matches }`; `null` for a plain `convert()` |
-| `checks` | array | `{ id, ok, detail }` for verification, page budget, fit plan (strategy and scale), running page header when set, tagged, PDF/A, `pdfa4`, `tagged2`, `print`, `imposition` (grid/booklet shape, sheets, gutter), `einvoice`, `preflight`, and `standards-validation` |
+| `checks` | array | `{ id, ok, detail }` for verification, page budget, fit plan (strategy and scale), running page header and footer when set, tagged, PDF/A, `pdfa4`, `tagged2`, `print`, `imposition` (grid/booklet shape, sheets, gutter), `einvoice`, `preflight`, and `standards-validation` |
 | `warnings` | array | `{ code, count?, message }` for blocked requests, broken assets, TOC instability, a11y findings, quality flags, and print/e-invoice preflight warnings (RGB content, transparency, unused spot colors) |
 | `verification` | object \| null | Verification result from the pipeline; section output `file` paths are normalized to basenames so the receipt is reproducible from another output directory |
 | `deterministic` | object | `{ epoch, contentHash }` |
@@ -177,8 +185,8 @@ shows:
 - a status badge: `VERIFIED`, `FAILED`, or `UNVERIFIED`;
 - four facts: pages, layout, output size, profile;
 - the artifact file name, output SHA-256, and input content hash; when a
-  running page header was requested it also shows the resolved header and
-  whether the first page was skipped;
+  running page header or footer was requested it also shows the resolved text
+  (and whether the header's first page was skipped);
 - the checks with pass/fail/unknown marks (including the page budget, the
   chosen fit-plan strategy and scale when a budget was set, the PDF/A-4/4f/4e
   claim row, and the PDF 2.0 standards-validation row with the validator claim

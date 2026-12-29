@@ -55,6 +55,17 @@ test('hashInput: running page header and skip-first reach the digest', () => {
   );
 });
 
+test('hashInput: running page footer options reach the digest', () => {
+  const file = tmp();
+  const base = { flow: true, pageFooter: 'Footer {page} / {pages} {title}' };
+  assert.equal(hashInput(file, base), hashInput(file, { ...base }));
+  assert.notEqual(hashInput(file, { flow: true }), hashInput(file, base));
+  assert.notEqual(
+    hashInput(file, base),
+    hashInput(file, { flow: true, pageFooter: 'Other {page} / {pages} {title}' })
+  );
+});
+
 test('hashInput: fill presets reach the digest', () => {
   const file = tmp();
   assert.notEqual(hashInput(file, {}), hashInput(file, { fill: 'tight' }));

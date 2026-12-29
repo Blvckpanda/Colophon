@@ -81,9 +81,10 @@ export interface ConvertOptions {
    */
   fill?: 'balanced' | 'tight' | 'loose';
   /**
-   * Static running footer the engine prints in the bottom margin
-   * (Blink has no string-set, so it is static text; the book/contract
-   * presets resolve it from the document <title> instead).
+   * Flow-only running footer the engine prints in the bottom margin. Supports
+   * `{page}`, `{pages}`, and `{title}` placeholders: `{page}`/`{pages}` are CSS
+   * page counters, and `{title}` resolves from `title` or the source <title>.
+   * The book/contract presets resolve it from the document <title> instead.
    */
   pageFooter?: string;
   /**
@@ -857,13 +858,14 @@ export interface ConvertResult {
     overflowPx: number;
     widthPx: number;
     pageNumbers: boolean;
+    pageFooter?: string | null;
     pageHeader?: string | null;
     pageHeaderSkipFirst?: boolean;
     keepTogetherBlocks: number | null;
   };
   /** Flow mode: "n / total" printed in the bottom margin. */
   pageNumbers?: boolean;
-  /** Resolved running footer (from --page-footer or a preset's title). */
+  /** Resolved running footer (`{title}` substituted; `{page}`/`{pages}` stay per-page tokens; from --page-footer or a preset's title). */
   pageFooter?: string | null;
   /** Resolved running header (`{title}` substituted; `{page}`/`{pages}` stay per-page tokens). */
   pageHeader?: string | null;
@@ -1420,6 +1422,8 @@ export declare const SERVE_DEFAULT_PORT: number;
 export declare const MAX_BODY_BYTES: number;
 /** Jobs a single tenant may hold at once. */
 export declare const MAX_JOBS_PER_TENANT: number;
+/** Most concurrent SSE event streams one tenant may hold open. */
+export declare const MAX_EVENT_STREAMS_PER_TENANT: number;
 /** Design options a serve client may set; server policy is never client-set. */
 export declare const ALLOWED_JOB_OPTIONS: string[];
 /** Validator path keys clients may not set (server-configured; rejected with 400). */
@@ -1488,8 +1492,15 @@ export interface ServeJob {
     verdict?: Record<string, unknown> | null;
     pdfa4?: Record<string, unknown> | null;
     tagged2?: Record<string, unknown> | null;
+    artifacts?: {
+      pdf: { sha256: string; bytes: number; pages: number };
+      receipt: { sha256: string; bytes: number };
+      proof: { sha256: string; bytes: number };
+    } | null;
   };
   pdfUrl?: string;
+  receiptUrl?: string;
+  proofUrl?: string;
 }
 
 /** Start the conversion API server. */
@@ -1501,6 +1512,7 @@ export declare function createServeServer(options?: {
   ttlMs?: number;
   maxJobsPerTenant?: number;
   maxBodyBytes?: number;
+  maxEventStreamsPerTenant?: number;
   offline?: boolean;
   stateDir?: string;
   workdir?: string;
@@ -1525,6 +1537,7 @@ export declare function servePolicy(options?: object): {
   ttlMs: number;
   maxJobsPerTenant: number;
   maxBodyBytes: number;
+  maxEventStreamsPerTenant: number;
   offline: boolean;
   stateDir: string | null;
 };
@@ -1734,6 +1747,7 @@ export interface RenderReceipt {
   layout: 'section' | 'flow' | null;
   pageHeader?: string | null;
   pageHeaderSkipFirst?: boolean;
+  pageFooter?: string | null;
   input: { label: string | null; contentHash: string | null };
   output: { file: string; sha256: string; bytes: number; pages: number };
   standards: {

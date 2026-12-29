@@ -100,12 +100,15 @@ await writeProofSheet(result, { input: 'statement.html' }, 'dist/statement-proof
 | Capture bundle + deterministic offline replay (snapshot, assets, options, engine pins, tamper check) | `colophon bundle`, `colophon replay`, `bundle()`, `replay()` |
 | Tagged output (PDF/UA-1-shaped, flow-only) and PDF/A-2b-shaped output (flow-only) | `--tagged`, `--pdfa` (one claim per artifact) |
 | Lint + source accessibility audit; byte audit; pixel-golden regression | `colophon lint`, `lint --a11y`, `colophon bytes`, `colophon test` |
-| Live page-layout inspector + sheet preview and local UI (single convert, page inspector, batch screen) | `colophon preview`, `colophon-ui` |
+| Live page-layout inspector + sheet preview and local UI (single convert, page inspector, batch screen, history screen) | `colophon preview`, `colophon-ui` |
 | Finishing: deterministic minify, watermark, split | `--minify`, `--watermark`, `--split` |
 | Email-optimized variant | `--email` |
 | Batch: files, URLs, stdin, globs, stdout through one warm browser | multiple inputs / `-o` |
 | Variable-data batch conversion: one HTML template + CSV/JSON data file → one PDF per record, per-record receipts/proofs and page-budget fit, 500-record cap | `colophon batch <template> --data <file>`, `convertRecords()` |
-| Local UI batch screen: template + optional CSV/JSON drop zones, profile chips and page budget, per-record status/PDF/receipt inspection and retry, ZIP Download all | `colophon-ui` |
+| Local UI batch screen: template + optional CSV/JSON drop zones, profile chips and page budget, per-record status/PDF/receipt inspection, expandable verification/output/receipt/proof details, and retry, ZIP Download all with PDFs, receipts, proof sheets, and a deterministic manifest.json with byte sizes and SHA-256 hashes | `colophon-ui` |
+| Local UI history screen: newest-first session conversions with profile badge, page count, status pill, filters/search, expandable verification summary, Open PDF / View receipt / Proof sheet / Retry, Export JSON, Retry failed, Clear history with in-page confirmation | `colophon-ui` |
+| Local UI saved templates screen: save current batch template with profile/page budget, search, previews, Edit/rename, Export JSON, Import JSON, Use in batch, Delete | `colophon-ui` |
+| Local UI template editor screen: full-screen monospace HTML editor with live character/line counts, `{{field}}` placeholder detection with counts and malformed-name warnings, name/profile/page-budget settings, revision history with timestamps and Restore, inline validation, Save template/Use in batch/Cancel, saved status, loading/error states, sticky narrow action bar | `colophon-ui` |
 | HTTP service with per-tenant keys, queue, TTL, optional durable state, Dockerfile | `colophon serve` |
 | 52-document corpus benchmark | `npm run corpus` |
 | Paged Media Acid Test: public versioned 30-case corpus + per-engine/profile scorecards with pinned environment and honest pass/fail/skip reasons | `colophon acid`, `--scorecard-dir`, `--emit` |

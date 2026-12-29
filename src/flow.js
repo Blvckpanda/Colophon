@@ -69,20 +69,30 @@ export function cssString(text) {
 }
 
 /**
- * Resolve a running-header template's `{title}` placeholder (and only that
- * placeholder: `{page}`/`{pages}` are resolved per page by the print engine).
+ * Resolve a running page-furniture template's `{title}` placeholder (and only
+ * that placeholder: `{page}`/`{pages}` are resolved per page by the print engine).
  * @param {string|null|undefined} template
  * @param {string|null|undefined} [title]
  * @returns {string|null}
  */
-export function resolvePageHeader(template, title = '') {
+function resolvePageTemplate(template, title = '') {
   if (template == null) return null;
   const cleanTitle = String(title == null ? '' : title).trim();
   return String(template).replace(/\{title\}/g, () => cleanTitle);
 }
 
-/** CSS content value for a page header: strings + counter() placeholders. */
-function pageHeaderCssContent(template, title = '') {
+/** Resolve a running-header template's `{title}` placeholder. */
+export function resolvePageHeader(template, title = '') {
+  return resolvePageTemplate(template, title);
+}
+
+/** Resolve a running-footer template's `{title}` placeholder. */
+export function resolvePageFooter(template, title = '') {
+  return resolvePageTemplate(template, title);
+}
+
+/** CSS content value for a running header/footer: strings + counter() placeholders. */
+function pageFurnitureCssContent(template, title = '') {
   const text = String(template == null ? '' : template);
   const cleanTitle = String(title == null ? '' : title).trim();
   const parts = [];
@@ -110,7 +120,8 @@ function pageHeaderCssContent(template, title = '') {
  * and verification measures the ones that can be measured.
  * @param {{pageNumbers?: boolean, pageFooter?: string, pageHeader?: string,
  *   pageHeaderTitle?: string, pageHeaderSkipFirst?: boolean, title?: string,
- *   fill?: string}} [opts]
+ *   fill?: string}} [opts] `pageHeaderTitle` resolves `{title}` in both header
+ *   and footer templates.
  * @returns {string}
  */
 export function flowCss(opts = {}) {
@@ -126,19 +137,20 @@ export function flowCss(opts = {}) {
   // One @page rule hosts every margin box; a static running footer (Blink has
   // no string-set, so per-page dynamic text is not possible) goes left, the
   // counter center — verified extractable on the pinned engine by test. The
-  // running header uses the top-left box and resolves {title} in Node while
-  // {page}/{pages} become CSS counters; `:first` suppresses it on page 1.
+  // running header uses the top-left box and the footer the bottom-left box;
+  // both resolve {title} in Node while {page}/{pages} become CSS counters;
+  // `:first` suppresses the header on page 1.
   if (opts.pageNumbers || opts.pageFooter || opts.pageHeader) {
     const boxes = [];
     if (opts.pageHeader) {
       boxes.push(
-        '@top-left { content: ' + pageHeaderCssContent(opts.pageHeader, opts.pageHeaderTitle ?? opts.title ?? '') +
+        '@top-left { content: ' + pageFurnitureCssContent(opts.pageHeader, opts.pageHeaderTitle ?? opts.title ?? '') +
           '; font: 9pt system-ui, sans-serif; color: #555; font-variant-ligatures: none; font-feature-settings: "liga" 0, "clig" 0; }'
       );
     }
     if (opts.pageFooter) {
       boxes.push(
-        '@bottom-left { content: ' + cssString(opts.pageFooter) +
+        '@bottom-left { content: ' + pageFurnitureCssContent(opts.pageFooter, opts.pageHeaderTitle ?? opts.title ?? '') +
           '; font: 9pt system-ui, sans-serif; color: #555; font-variant-ligatures: none; font-feature-settings: "liga" 0, "clig" 0; }'
       );
     }

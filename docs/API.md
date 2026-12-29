@@ -57,6 +57,7 @@ options are described in [CLI.md](CLI.md); library-only options are:
 | `pdfa4` / `pdfa4Conformance` | Flow-only PDF/A-4 claim (`4`, `4e`, or `4f`); validator-gated fail-closed with veraPDF flavours `4`/`4e`/`4f`. `attachments` auto-select `4f` unless `4e` is explicit |
 | `tagged2` | Flow-only PDF/UA-2 claim; validator-gated fail-closed. Allowed combined with `pdfa4` (including `4e`) only when both validators pass |
 | `attachments` | Files embedded as Associated Files (`[{ name, data, encoding?, mimeType?, description?, afRelationship? }]`); requires `pdfa4` or `tagged2`. Under 4e engineering files carry a valid `AFRelationship` (`Source`/`Data`/`Supplement`/...), plus F/UF/EF and a MIME subtype |
+| `pageFooter` | Flow-only running footer in the bottom margin; supports `{page}`, `{pages}`, and `{title}` (title resolves from `title` or source `<title>`, page tokens are print-engine counters). Recorded as the resolved template (title substituted, page tokens retained) on the result, receipt, proof sheet, and JSON report |
 | `pageHeader` / `pageHeaderSkipFirst` | Flow-only running header in the top margin; supports `{page}`, `{pages}`, and `{title}` (title resolves from `title` or source `<title>`, page tokens are print-engine counters). `pageHeaderSkipFirst: true` omits it on page 1 and requires `pageHeader`. Recorded as the resolved template (title substituted, page tokens retained) and skip boolean on the result, receipt, proof sheet, and JSON report |
 | `validatorPath` / `validatorTimeoutMs` | External veraPDF-compatible CLI and timeout for the PDF 2.0 and einvoice (`3b`) gates (default `COLOPHON_VERAPDF` or `verapdf`) |
 | `print` / `pdfx` / `bleed` / `cropMarks` | Flow-only PDF/X print contract (`X-4` default or `X-6`; bleed 0..2 in, default 0.125; crop marks default true) |
@@ -110,10 +111,10 @@ throw before launching a browser.
   and ladder, skipped strategies, per-section overflow reasons);
 - `pages`, `quality`, `audit`;
 - `verification` (shape depends on layout; includes `pageBudget` when set);
-- flow furniture: `pageNumbers`, `pageFooter`, `pageHeader` (resolved template:
+- flow furniture: `pageNumbers`, `pageFooter`, `pageHeader` (resolved templates:
   `{title}` substituted; `{page}`/`{pages}` retained as per-page tokens), and
-  `pageHeaderSkipFirst`; the same header fields appear in the JSON report,
-  receipt, and proof sheet;
+  `pageHeaderSkipFirst`; the same header and footer fields appear in the JSON
+  report, receipt, and proof sheet;
 - `pdfa4` / `tagged2` tail records when requested (`pdfa4` carries `claim`, `part`, `rev`, `conformance`, `flavour`, including `PDF/A-4e` with `conformance: 'E'` and `flavour: '4e'`), and `standardsValidation`
   (the fail-closed validator gate: `{ ok, validator: { name, version },
   claims, findings, error, preflight, structure }`, plus
@@ -411,18 +412,125 @@ counts, never paths.
 | Route | Behavior |
 |---|---|
 | `POST /batch` | Body `{ template: { name, html }, data?: { name, text }, profile?, maxPages? }`. Validates everything before any browser work (400 with the real error on malformed data, missing placeholders, bad profile or budget, unsupported extension, or the 500-record cap). Returns `{ ok, batch }` with queued records. Without `data`, the template converts once as-is. |
-| `GET /batch/:id` | Batch snapshot: `status`, `template`, `data`, `options`, `counts` (`total`, `passed`, `failed`, `skipped`, `queued`, `converting`, `pending`, `pdfCount`), `records[]` (`index`, `label`, `status`, `pages`, `bytes`, `error`, `receiptStatus`, `receiptId`, `hasPdf`, `hasReceipt`, `pdfUrl`, `receiptUrl`), and `downloadUrl`. |
+| `GET /batch/:id` | Batch snapshot: `status`, `template`, `data`, `options`, `counts` (`total`, `passed`, `failed`, `skipped`, `queued`, `converting`, `pending`, `pdfCount`), `records[]` (`index`, `label`, `status`, `pages`, `bytes`, `error`, `receiptStatus`, `receiptId`, `verification` (`ok`, `status`, `passed`, `failed`, `total`, `summary`), `hasPdf`, `hasReceipt`, `hasProof`, `pdfUrl`, `receiptUrl`, `proofUrl`, `finishedAt`), and `downloadUrl`. |
 | `GET /batch/:id/records/:n/pdf` | One record's PDF (only after it is produced; failed verification still keeps its artifact for inspection). |
 | `GET /batch/:id/records/:n/receipt` | `{ ok, receipt }` — the full deterministic receipt for that record. |
+| `GET /batch/:id/records/:n/proof` | The deterministic one-page proof sheet PDF generated beside that record's receipt (404 when no receipt/proof exists). |
 | `POST /batch/:id/records/:n/retry` | Re-queues a finished record (409 while still queued/converting). |
-| `GET /batch/:id/download` | Deterministic store-only ZIP (`<template-base>-batch.zip`) of every produced PDF. |
+| `GET /batch/:id/download` | Deterministic store-only ZIP (`<template-base>-batch.zip`) with each ready record's PDF followed by its receipt JSON and proof sheet PDF beside it, in record order and with safe basenames (`<base>-NNN.pdf`, `<base>-NNN.receipt.json`, `<base>-NNN-proof.pdf`), followed last by `manifest.json`. Records without a ready PDF are omitted, only artifacts that exist are added (PDF-only fallback when receipts/proofs are absent), and repeated downloads are byte-identical. `manifest.json` (schema `colophon-batch-manifest`, version `1.0`) lists `template`, `profile`, `maxPages`, the included `records` (`index`, `label`, `status`, `receiptId`), and `files` in ZIP order (`name`, `kind` `pdf`/`receipt`/`proof`, `recordIndex`, `bytes`, `sha256`), omitting failed records without artifacts and excluding the manifest itself. |
 
 Every route requires the session token and loopback Host check, like the rest of
 the local UI. The batch screen provides template/data drop zones, profile chips,
 an optional page budget, record rows with thumbnails, status pills, page count,
-receipt status and Open PDF / View receipt / Retry actions, distinct
-empty/loading/error states, and a sticky summary bar with pass/fail/skip counts
-and Download all.
+receipt status and Open PDF / View receipt / Proof sheet / Retry / Details
+actions, distinct empty/loading/error states, and a sticky summary bar with
+pass/fail/skip counts and Download all. Each record's Details action expands an
+inline panel mirroring the History detail panel, showing its verification
+summary, output size, pages/checks, receipt status/id, proof sheet availability,
+and error while keeping the existing row actions and narrow two-line layout.
+
+## Local UI conversion history
+
+`colophon-ui` records completed single conversions and finished batch records in
+its in-session conversion history (newest first). The store is memory-backed for
+the session: PDFs, receipts, and proof sheets stay in the session temp workdir
+(single conversions and batch records get deterministic receipts and proof
+sheets through the same receipt library) and are deleted when the UI server
+closes; snapshots expose URLs and counts, never
+filesystem paths. A failed single conversion (or a retry whose source vanished)
+stays listed as `failed` with its error and no stale PDF/receipt/proof URLs.
+
+| Route | Behavior |
+|---|---|
+| `GET /history` | `{ ok, history }` — newest-first completed conversions with `id`, `kind` (`single`/`batch`), `source`, `profile`, `pages`, `bytes`, `status` (`passed`/`failed`), `receiptStatus`, `receiptId`, `error`, `verification` (`ok`, `status`, `passed`, `failed`, `total`, `summary`), `createdAt`, `finishedAt`, `pdfUrl`, `receiptUrl`, `proofUrl`, and `retryUrl`. |
+| `GET /history/:id/pdf` | The stored PDF for a single conversion or a finished batch record. |
+| `GET /history/:id/receipt` | `{ ok, receipt }` — the full deterministic receipt for that conversion. |
+| `GET /history/:id/proof` | The deterministic one-page proof sheet PDF generated beside that conversion's receipt (404 when no receipt/proof exists). |
+| `POST /history/:id/retry` | Re-runs a single conversion from its original source/options (updating the entry in place) or re-queues a finished batch record; returns `{ ok, entry }` or `{ ok, pending: true }`. |
+| `DELETE /history` | Clears all session history entries and removes their session PDF, receipt, and proof sheet copies (including session batches); returns `{ ok, cleared, history: [] }`. |
+| `GET /history/export?filter=all\|passed\|failed&q=<search>` | Token-gated downloadable JSON of the current history view as `{ ok, filter, query, count, history }` with `content-disposition: attachment; filename="colophon-history.json"`. Filtering and case-insensitive search match the History screen (source, profile, kind, status); each entry carries source, profile, status, pages, bytes, timestamps, receipt id, verification summary, and artifact URLs. Invalid filters return 400. |
+| `POST /history/retry-failed` | Re-runs every failed single conversion sequentially and re-queues every failed batch record; returns `{ ok, retried, pending, history }` with the refreshed newest-first history snapshot. |
+
+The History screen is a full-screen local UI view with the brand header and
+connection status, All/Passed/Failed filter chips and a search field, a
+single-column card list newest first (document icon, source name, profile badge,
+relative time, page count, verification status pill, and Open PDF / View
+receipt / Proof sheet / Retry actions), expandable detail with the verification
+summary and output size, distinct empty/loading/error states, and narrow-screen
+rows that collapse to two lines with the actions in a bottom row. It also
+provides an Export JSON action for the current filter/search view, a Retry
+failed action (disabled with no failed entries), and a Clear
+history button with an in-page confirmation panel; clearing removes every
+session entry and stored artifact and shows the empty state.
+
+## Local UI saved templates
+
+`colophon-ui` includes a Saved templates screen backed by the session store and
+token-gated `/templates` routes. Templates are stored in memory for the session
+(no files are written); saving captures a named HTML template with its default
+profile and page budget, listing is newest first, and templates can be edited in
+place, loaded into the batch setup, deleted, or exported and imported as a
+templates JSON file. Editing replaces the stored template name, HTML, profile,
+and page budget through the same validation as save, preserving `id`,
+`createdAt`, and list position while updating `updatedAt`, byte size, and
+preview, and archives the previous version into a newest-first revision history
+capped at five entries. Snapshots expose the template name, profile, page
+budget, byte size, timestamps, a short preview of the first lines of HTML, the
+HTML itself, and its `revisions` (`id`, `name`, `profile`, `maxPages`, `bytes`,
+`preview`, `html`, `updatedAt`); deleting a template clears its revision history.
+
+| Route | Behavior |
+|---|---|
+| `GET /templates` | `{ ok, templates }` — newest-first saved templates with `id`, `name`, `profile`, `maxPages`, `bytes`, `preview`, `html`, `createdAt`, `updatedAt`, `revisions`. |
+| `POST /templates` | Body `{ name, html, profile?, maxPages? }`. Validates the name (non-empty, 160 chars max), non-empty HTML, profile in the profile list (default `web`), and positive integer page budget (optional); returns `{ ok, template }` with an empty `revisions` list. The session holds at most 100 templates (`409` over the limit). |
+| `GET /templates/:id` | `{ ok, template }` for one saved template, including its HTML and `revisions` (newest previous revision first); `404` when missing. |
+| `PUT /templates/:id` | Body `{ name, html, profile?, maxPages? }`; replaces the saved template with the same validation as save, preserving `id`, `createdAt`, and list order while updating `bytes`, `preview`, and `updatedAt` (always later than the previous timestamp). The replaced version is archived as a revision (with its original `updatedAt` timestamp), keeping at most five newest revisions; returns `{ ok, template }`. `404` when missing, `400` for validation errors, `415` for non-JSON bodies; rejected updates leave the template and revisions untouched. |
+| `PATCH /templates/:id` | Same full-replacement update and revision-archiving semantics as `PUT /templates/:id`. |
+| `DELETE /templates/:id` | Removes one saved template (and clears its revision history) and returns `{ ok, deleted: true, id }`; `404` when missing. |
+| `GET /templates/export` | Downloads all saved templates as `colophon-templates.json` (`content-disposition: attachment; filename="colophon-templates.json"`): `{ ok, count, templates }` with each template reduced to `{ name, profile, maxPages, html }` in newest-first order. Repeated exports of the same saved templates are byte-identical. |
+| `POST /templates/import` | Body `{ templates: [...] }` with a non-empty array of template objects, each validated with the same rules as save. Valid entries are added to the session store while preserving the array's order as a block above existing templates, and invalid or over-limit entries are reported in `failures` (`{ index, name, error }`, 0-based `index`). Returns `200` with `{ ok, imported, failed, failures, templates }` when at least one entry is added (including partial imports) and `400` with `{ ok: false, error, imported: 0, failed, failures, templates }` when every entry fails or the body shape is invalid; `415` for non-JSON bodies. Exported files round-trip through this route. |
+
+The Saved templates screen has a full-width header with product mark and
+connection status, a toolbar with a search field, Import JSON, Export JSON, New
+template, and Save current template actions, and a single-column card list where
+each row shows a document icon, template name, profile badge, page-budget
+summary, size hint, and Use in batch / Edit / Preview / Delete actions. Import
+JSON reads a local JSON file and reports failed entries in the inline action
+error area; Export JSON downloads the saved templates file and is disabled when
+there are none. New template opens the Template editor blank; Edit opens it
+prefilled from `GET /templates/:id`. Rows expand to preview the first lines of
+HTML; distinct empty, loading, and error states are included, and on narrow
+screens rows collapse to two lines with the actions in a bottom row. Save
+current template captures the template, profile, and page budget currently
+loaded in the batch setup; Use in batch fetches the saved template and fills the
+batch setup with it. No new layout engine is introduced.
+
+The Template editor screen has a full-width header with product mark and
+connection status, a two-column workspace with a large monospace HTML editor and
+live character/line count on the left and template settings (name, profile
+chips, page budget) on the right, inline validation errors, Save template and
+Cancel actions, and a saved-status message after a successful save. The HTML
+editor also scans live for `{{field}}` placeholders and shows unique field names
+with occurrence counts plus inline warnings for empty or malformed placeholder
+names, updating as the user types. `Use in batch` forwards the current editor
+HTML, name, profile, and page budget through the existing
+`colophonUi.loadBatchTemplate` hook without saving first
+(validating non-empty HTML and a positive integer page budget, with a
+`template.html` name fallback), closes the editor, opens Batch conversion, and
+focuses its run action. The workspace also shows a Revision history panel with
+each previous revision's name, settings, and `updatedAt` timestamp plus a
+Restore action; Restore sends that revision's fields through
+`PUT /templates/:id`, so the replaced current version is kept as the newest
+history entry while the restored fields become current (capped at five). Saving
+a draft creates it through
+`POST /templates`; saving an existing template updates it in place through
+`PUT /templates/:id`, and the Saved templates list/preview refreshes when
+visible. Distinct loading (while fetching a saved template) and load-error
+states are included, and on narrow screens the editor stacks above the settings
+with a sticky bottom save/cancel bar. The editor uses the existing `/templates`
+routes, and saved templates remain loadable into the batch setup through the
+existing loading hooks (`colophonUi.getBatchTemplate` /
+`colophonUi.loadBatchTemplate`); no new layout engine is introduced.
 
 ## Paged Media Acid Test
 
@@ -496,8 +604,11 @@ COLOPHON_KEYS="key_live_abc:acme" colophon serve --port 8080
 | `GET /healthz` | no | `{ ok, queued, active, jobs }` |
 | `GET /v1/me` | yes | tenant, live job count, ceiling, concurrency, retention, meter |
 | `POST /v1/jobs` | yes | `{ html \| url, options? }` → `202 { id, status, ... }` |
-| `GET /v1/jobs/:id` | yes | status, report, `pdfUrl` |
+| `GET /v1/jobs/:id` | yes | status, report (including artifact hashes), `pdfUrl`, `receiptUrl`, `proofUrl` |
 | `GET /v1/jobs/:id/pdf` | yes | the PDF, or `409` while not done |
+| `GET /v1/jobs/:id/receipt` | yes | deterministic receipt JSON for a finished job, or `409` while not ready |
+| `GET /v1/jobs/:id/proof` | yes | one-page proof sheet PDF for a finished job, or `409` while not ready |
+| `GET /v1/jobs/:id/events` | yes | Server-Sent Events stream: immediate status/progress snapshot, then status/progress updates and a terminal `done`/`failed` event (or `closed` on DELETE/TTL), bounded per tenant |
 | `DELETE /v1/jobs/:id` | yes | release the job and bytes early |
 
 A job request never accepts a server file path. `options` may include design
@@ -509,14 +620,23 @@ options: `profile` (`web`, `document`, `accessible`, `archive`, `archive4`,
 `einvoiceXml` / `invoiceData` / `einvoiceConformance`. Network policy
 (`offline`, `allowNet`) is owned by the server and dropped from client options;
 `fit.alternateTemplate` remains unexposed. Bad profiles, claims, attachments,
-or conflicting contracts return `400` before queueing. Validator paths are
+headers/footers, or conflicting contracts return `400` before queueing. Validator paths are
 server-owned (`validatorPath`, `facturxValidatorPath`, `pdfxValidatorPath`,
 `mustangPath` supplied by a client return `400`); the server passes its
 configured `--validator` / `--facturx-validator` / `--pdfx-validator` commands
 (or env fallbacks) to the same fail-closed gates as the CLI, and every job
-report records `profile`, `standards`, `standardsValidation`, `claims`, and the
-compact `verdict` — including for failed-gate jobs. Receipts/proofs are still
-not exposed through the HTTP job API in 0.10.0.
+report records `profile`, `standards`, `standardsValidation`, `claims`, the
+compact `verdict`, and `artifacts` (PDF/receipt/proof SHA-256 and byte hashes) —
+including for failed-gate jobs. Finished jobs also serve their deterministic
+receipt JSON at `GET /v1/jobs/:id/receipt` and one-page proof sheet at
+`GET /v1/jobs/:id/proof` (including failed-verification results); both are
+tenant-isolated, redact server validator/workdir paths, follow the job's
+TTL/`DELETE` lifetime, and are listed as `receiptUrl` / `proofUrl` in the job
+response. `GET /v1/jobs/:id/events` streams the same public job view and stored
+progress event names as Server-Sent Events (`status`, `progress`, terminal
+`done`/`failed`, `closed`), sends the current snapshot immediately, closes on
+DELETE/TTL/terminal status, and bounds open streams per tenant (`429` over the
+configured `maxEventStreamsPerTenant`, default 4).
 
 A job that converts but fails its own verification is reported as **failed**:
 the contract is a verified PDF, not merely a PDF.
