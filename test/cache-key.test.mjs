@@ -40,6 +40,21 @@ test('hashInput: --page-numbers under flow reaches the digest', () => {
   assert.notEqual(hashInput(file, { flow: true }), hashInput(file, { flow: true, pageNumbers: true }));
 });
 
+test('hashInput: running page header and skip-first reach the digest', () => {
+  const file = tmp();
+  const base = { flow: true, pageHeader: 'Header {page} / {pages}' };
+  assert.equal(hashInput(file, base), hashInput(file, { ...base }));
+  assert.notEqual(hashInput(file, { flow: true }), hashInput(file, base));
+  assert.notEqual(
+    hashInput(file, base),
+    hashInput(file, { ...base, pageHeaderSkipFirst: true })
+  );
+  assert.notEqual(
+    hashInput(file, base),
+    hashInput(file, { flow: true, pageHeader: 'Other {page} / {pages}' })
+  );
+});
+
 test('hashInput: fill presets reach the digest', () => {
   const file = tmp();
   assert.notEqual(hashInput(file, {}), hashInput(file, { fill: 'tight' }));

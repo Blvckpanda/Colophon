@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { convert, resolveGeometry } from '../src/pipeline.js';
 import { findChromium } from '../src/browser.js';
 import { extractPages } from '../src/verify.js';
-import { analyzeFlowPdf, flowCss, verifyFlow, mapSectionsToPages, flowOutlineEntries } from '../src/flow.js';
+import { analyzeFlowPdf, flowCss, verifyFlow, mapSectionsToPages, flowOutlineEntries, resolvePageHeader } from '../src/flow.js';
 import { buildTocHtml, estimateTocPages, escapeHtml } from '../src/toc.js';
 import { applyPreset, PRESET_NAMES, PRESETS, presetDefaults } from '../src/presets.js';
 import { PDFDocument, PDFName } from 'pdf-lib';
@@ -52,6 +52,52 @@ test('a preset running footer resolves from the document title at run time', asy
   );
   assert.ok(pages[0].includes('1 /'), 'contract also carries page numbers');
   assert.equal(r.pageFooter, 'flow prose');
+});
+
+test('a running header prints placeholders in the top margin and can skip page 1', async (t) => {
+  if (!findChromium()) return t.skip('Chromium not available');
+  const src = path.join(OUT, 'header-flow.html');
+  const paragraphs = Array.from(
+    { length: 80 },
+    (_, i) => `<p>Running header flow line ${i + 1} keeps this document on several sheets.</p>`
+  ).join('');
+  fs.writeFileSync(
+    src,
+    '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Annual Report</title>' +
+      '<style>body{font:14px sans-serif;margin:0}main{max-width:698px;margin:0 auto}p{margin:0 0 10px}</style>' +
+      `</head><body><main>${paragraphs}</main></body></html>`
+  );
+  const r = await convert(src, {
+    out: out('header.pdf'),
+    flow: true,
+    pageHeader: 'RUNNING-HEAD {page} / {pages} {title}',
+  });
+  assert.equal(r.pageHeader, 'RUNNING-HEAD {page} / {pages} Annual Report');
+  assert.equal(r.pageHeaderSkipFirst, false);
+  const pages = await extractPages(r.master);
+  assert.ok(pages.length >= 2, `header fixture must span multiple sheets (got ${pages.length})`);
+  for (let i = 0; i < pages.length; i++) {
+    assert.ok(pages[i].includes('RUNNING-HEAD'), `header missing from sheet ${i + 1}`);
+    assert.ok(pages[i].includes(`${i + 1} / ${pages.length}`), `page counter missing from sheet ${i + 1}`);
+    assert.ok(pages[i].includes('Annual Report'), `title placeholder missing from sheet ${i + 1}`);
+  }
+
+  const skipped = await convert(src, {
+    out: out('header-skip.pdf'),
+    flow: true,
+    pageHeader: 'RUNNING-HEAD {page} / {pages} {title}',
+    pageHeaderSkipFirst: true,
+  });
+  assert.equal(skipped.pageHeader, r.pageHeader);
+  assert.equal(skipped.pageHeaderSkipFirst, true);
+  const skipPages = await extractPages(skipped.master);
+  assert.ok(skipPages.length >= 2);
+  assert.ok(!skipPages[0].includes('RUNNING-HEAD'), 'first page must not carry the running header');
+  for (let i = 1; i < skipPages.length; i++) {
+    assert.ok(skipPages[i].includes('RUNNING-HEAD'), `header missing from sheet ${i + 1}`);
+    assert.ok(skipPages[i].includes(`${i + 1} / ${skipPages.length}`), `page counter missing from sheet ${i + 1}`);
+    assert.ok(skipPages[i].includes('Annual Report'), `title placeholder missing from sheet ${i + 1}`);
+  }
 });
 
 /* ------------------------------------------------------------------ toc */
@@ -112,6 +158,45 @@ test('flowCss: loose extends the keep-together set, balanced does not', () => {
   assert.ok(balanced.includes('svg { break-inside: avoid }'));
   assert.ok(!balanced.includes('svg, li, dd, dt'));
   assert.ok(loose.includes('svg, li, dd, dt'));
+});
+
+test('page header: title resolves while page counters stay engine placeholders; skip-first CSS', () => {
+  assert.equal(
+    resolvePageHeader('ACME {title} — {page} / {pages}', 'Annual Report'),
+    'ACME Annual Report — {page} / {pages}'
+  );
+  assert.equal(resolvePageHeader('Static', 'Ignored'), 'Static');
+  assert.equal(resolvePageHeader(null, 'Ignored'), null);
+  const css = flowCss({
+    pageHeader: 'ACME {title} — {page} of {pages}',
+    pageHeaderTitle: 'Annual Report',
+    pageHeaderSkipFirst: true,
+  });
+  assert.match(css, /@top-left \{ content: /);
+  assert.match(css, /counter\(page\)/);
+  assert.match(css, /counter\(pages\)/);
+  assert.match(css, /"Annual Report"/);
+  assert.doesNotMatch(css, /\{title\}/);
+  assert.match(css, /@page :first \{ @top-left \{ content: none; \} \}/);
+  const noSkip = flowCss({ pageHeader: 'Header {page}' });
+  assert.match(noSkip, /@top-left \{ content: /);
+  assert.match(noSkip, /counter\(page\)/);
+  assert.doesNotMatch(noSkip, /@page :first/);
+});
+
+test('page header options are flow-only and skip-first requires a header', async () => {
+  await assert.rejects(
+    () => convert(fixture('flow-prose.html'), { out: out('header-no-flow.pdf'), pageHeader: 'Header {page}' }),
+    /pageHeader applies to --flow only/
+  );
+  await assert.rejects(
+    () => convert(fixture('flow-prose.html'), { out: out('header-no-text.pdf'), flow: true, pageHeaderSkipFirst: true }),
+    /pageHeaderSkipFirst requires pageHeader/
+  );
+  await assert.rejects(
+    () => convert(fixture('flow-prose.html'), { out: out('header-empty.pdf'), flow: true, pageHeader: '   ' }),
+    /pageHeader must be a non-empty string/
+  );
 });
 
 test('verifyFlow carries the tight candidate instead of assuming scale 1', () => {

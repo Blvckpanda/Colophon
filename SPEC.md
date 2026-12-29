@@ -113,10 +113,12 @@ env compatibility.
   clipping overlays, a predicted tag/reading-order view, findings linked to the
   DOM nodes that cause them, and an exportable JSON trace. It reuses the
   printer's measurement pass; no separate layout engine.
-- **Proof:** deterministic render receipt (schema 1.0), separate proof sheet,
-  and capture bundles with deterministic offline replay (`colophon bundle` /
-  `colophon replay`, tamper-evident integrity hash, engine-pin check, verified
-  PDF bytes + receipt id).
+- **Proof:** deterministic render receipt (schema 1.0), offline receipt
+  verification against the PDF bytes (`colophon verify-receipt` /
+  `verifyReceipt()`), separate proof sheet, and capture bundles with
+  deterministic offline replay (`colophon bundle` / `colophon replay`,
+  tamper-evident integrity hash, engine-pin check, verified PDF bytes +
+  receipt id).
 - **Paged Media Acid Test:** public versioned 30-case corpus and `colophon
   acid` runner across modern CSS, paged media, international text, standards,
   security and scale, with per-engine/profile scorecards, pinned environment,

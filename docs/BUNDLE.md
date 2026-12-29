@@ -93,9 +93,9 @@ canonicalized record with `bundleHash` removed (object keys sorted recursively).
 | `source.label` | The input label as passed (path, URL, or `-` for stdin) |
 | `source.kind` | `"file"`, `"url"`, or `"stdin"` |
 | `source.baseUrl` | The captured document's `document.baseURI` (informational; also pinned in the snapshot) |
-| `source.html` | Captured post-load DOM snapshot: scripts removed, meta-refresh removed, local sibling images already data URIs, resolved `<base href>` inserted first in `<head>` |
+| `source.html` | Captured post-load DOM snapshot: scripts removed, meta-refresh removed, local sibling images already data URIs, resolved `<base href>` inserted first in `<head>`; on `archive4e`, resolved `data-engineering-model` bytes are attached beside their element so replay needs no local files |
 | `source.htmlSha256` / `source.htmlBytes` | Hash and UTF-8 byte length of `source.html` |
-| `options` | Allowlisted pure render options (presets/profiles/flags as passed), with `out`, `emailOut`, `bundleOut`, `browser`, `onProgress`, `executablePath`, `split`, network policy, runtime `validatorPath` and internal keys removed; RegExp probes encoded. PDF 2.0 claims (`pdfa4`, `pdfa4Conformance`, `tagged2`), print imposition options (`impose`, `gutter`), structured invoice data (`invoiceData`, re-authored deterministically on replay), and attachment data are stored so replay reproduces them |
+| `options` | Allowlisted pure render options (presets/profiles/flags as passed), with `out`, `emailOut`, `bundleOut`, `browser`, `onProgress`, `executablePath`, `split`, network policy, runtime `validatorPath` and internal keys removed; RegExp probes encoded. PDF 2.0 claims (`pdfa4`, `pdfa4Conformance`, `tagged2`), print imposition options (`impose`, `gutter`), structured invoice data (`invoiceData`, re-authored deterministically on replay), running header options (`pageHeader`, `pageHeaderSkipFirst`), and attachment data are stored so replay reproduces them |
 | `contentHash` | The deterministic content hash the PDF metadata was built from (restored on replay so `/ID` and keyword match) |
 | `assets.requests` | Map of absolute URL → `{ status, headers, body }`; `body` is base64 of the response bytes; headers are lower-cased and drop `content-encoding`, `content-length`, `transfer-encoding`, `connection`, `keep-alive` |
 | `expected.pdfSha256` | SHA-256 of the captured master PDF bytes |
@@ -114,13 +114,17 @@ attached to every page's request gate:
   removed so replay cannot re-run time-, network-, or random-dependent code;
   the final DOM (including runtime-injected styles and JS-built markup) is
   kept. A resolved `<base>` pins relative URLs to the original document URL.
+  On the `archive4e` path, resolved `.u3d`/`.prc` model bytes are attached to
+  their `data-engineering-model` elements in the snapshot so replay rebuilds
+  the same 3D annotations without the original directory.
 - Every allowed **HTTP(S) GET** response is fetched once through the route,
   recorded (status, sanitized headers, base64 body), and served from that
   record for the rest of the conversion — source page and print passes see
   identical bytes. Redirects are recorded with `maxRedirects: 0` so relative
   URLs resolve against their real URLs.
 - Local sibling images are not network requests: they are already inlined as
-  data URIs in the snapshot by the normal asset pass.
+  data URIs in the snapshot by the normal asset pass. `archive4e` engineering
+  model bytes are likewise carried in the snapshot for replay.
 - Blocked requests remain blocked by the normal security policy and are not
   captured.
 - The expected PDF hash, byte length, page count and receipt id are computed

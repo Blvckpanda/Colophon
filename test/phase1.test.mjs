@@ -79,6 +79,8 @@ test('buildJsonReport: stable machine-readable shape', () => {
   assert.equal(report.toc, null);
   assert.equal(report.outline, null);
   assert.equal(report.pageFooter, null);
+  assert.equal(report.pageHeader, null);
+  assert.equal(report.pageHeaderSkipFirst, false);
 });
 
 test('buildJsonReport: the flow facts a caller can gate on travel with the report', () => {
@@ -89,12 +91,16 @@ test('buildJsonReport: the flow facts a caller can gate on travel with the repor
     toc: { pages: 1, entries: 8, stable: true, iterations: 1, numbers: [2, 3, 4] },
     outline: { entries: 8, mappedBy: 'text-layer' },
     pageFooter: 'Q3 report',
+    pageHeader: 'ACME {page} / {pages}',
+    pageHeaderSkipFirst: true,
   }, { input: '/tmp/in.html', totalMs: 10 });
   assert.deepEqual(report.layoutChoice, { picked: 'flow', reason: 'deck fill 0.31 below target', deckFill: 0.31, flowFill: 0.81, deckPages: 9, flowPages: 7 });
   assert.deepEqual(report.fillPolicy, { policy: 'tight', scaleApplied: 0.97, candidates: [1, 0.98, 0.97], attempts: [{ scale: 1, pages: 8 }, { scale: 0.97, pages: 7 }] });
   assert.deepEqual(report.toc, { pages: 1, entries: 8, stable: true, iterations: 1, numbers: [2, 3, 4] });
   assert.deepEqual(report.outline, { entries: 8, mappedBy: 'text-layer' });
   assert.equal(report.pageFooter, 'Q3 report');
+  assert.equal(report.pageHeader, 'ACME {page} / {pages}');
+  assert.equal(report.pageHeaderSkipFirst, true);
 });
 
 test('wait-for: conversion waits for JS-mounted content before printing', async (t) => {

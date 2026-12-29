@@ -79,7 +79,7 @@ invariants that bind them.
 | `src/preview.js` | Sheet preview HTML, page inspector UI, and local measurement server (sheets and `/trace`) | Promise the initial shrink estimate is final |
 | `src/ui/server.js` | Token-gated local UI: single convert + inspector/trace, batch conversion screen and routes, SSE stream | Listen on non-loopback addresses |
 | `src/ui/batch.js` | Local UI batch jobs: request validation via the records parsers, queued per-record `convertMany()` on `createJobQueue()`, per-record receipts, stored ZIP downloads | Add a layout engine or expose server paths in snapshots |
-| `src/serve.js` | HTTP API, per-tenant jobs, queue, TTL, auth, metering, durable state wiring | Accept server paths from callers |
+| `src/serve.js` | HTTP API, per-tenant jobs, queue, TTL, auth, metering, durable state wiring, contract/PDF 2.0 job options with server-owned validator paths | Accept server paths or client validator commands |
 | `src/serve-state.js` | Durable key store, job journal, meter (atomic JSON files) | Provide multi-machine coordination |
 | `src/toc.js` | Deterministic Contents HTML/CSS and page estimate | Decide page numbers itself |
 | `src/receipt.js` | Receipt construction, receipt JSON write, proof-sheet PDF, proof write | Modify the master PDF |
@@ -133,7 +133,9 @@ In `convert(inputPath, raw)`:
 
 ### 3.3 Layout branching
 
-- **Flow** (`useFlow`): build a flow document with page numbers/footer/fill CSS,
+- **Flow** (`useFlow`): build a flow document with page numbers/footer/header/fill CSS
+  (the running header/optional skip-first rule is resolved in Node and printed
+  via the top-margin box),
   print it once (or try the bounded tight candidates 1, 0.98, 0.97; with
   `maxPages`, run the bounded fit plan: baseline → readable shrink ladder down
   to 0.9 → optional alternate template), analyze the resulting PDF pages,
@@ -200,8 +202,13 @@ output-affecting options. Exact scope and caveats are in
   Associated Files, normalises the structure tree to one Document root in
   `http://iso.org/pdf2/ssn` with `FENote` notes, adds `/SD` structure
   destinations to internal links, OpenAction and outline items, and for 4e
-  inspects engineering content (3D stream U3D/PRC subtypes, Annex B annotation
-  types, valid Associated File relationships). `finalize.js` rewrites the
+  embeds source `data-engineering-model` `.u3d`/`.prc` references (resolved by
+  `pipeline.js` against the local source directory, or from captured snapshot
+  data on replay) as `/Subtype /3D` annotations with a `/Type /3D` stream,
+  `/3DD`, Print flag, appearance Form XObject and `/AF` FileSpec carrying
+  `/AFRelationship /Source`. For 4e it inspects engineering content (3D stream
+  U3D/PRC subtypes, Annex B annotation types, 3D annotation `/3DD` and `/AF`
+  Source, valid Associated File relationships). `finalize.js` rewrites the
   header to `%PDF-2.0` and runs the structural preflight; `validator.js` runs
   veraPDF flavours `4`/`4f`/`4e`/`ua2` fail-closed and the pipeline records
   name/version/findings in `result.standardsValidation`. Combined
@@ -230,11 +237,14 @@ output-affecting options. Exact scope and caveats are in
   `3b` and Mustangproject Factur-X validation, both mandatory and fail-closed,
   recording the Factur-X result in `standardsValidation.additionalValidators`.
 
-`src/serve.js` allows `maxPages` in job options (so jobs get the bounded
-shrink/reflow fit plan; `fit.alternateTemplate` is not exposed); standards flags
-(including the PDF 2.0 pack, print, and einvoice) and contract profiles are not
-exposed through the
-HTTP job API yet (they remain on the CLI/library side of the current spike).
+`src/serve.js` accepts contract profiles, PDF 2.0 claims, attachments, and the
+einvoice inputs in job options (validated before queueing, with the fail-closed
+standards gates run on the server). Validator paths are server-owned:
+`validatorPath` / `facturxValidatorPath` / `pdfxValidatorPath` supplied by a
+client are rejected 400, while `createServeServer` and `colophon serve`
+configure the commands. Job reports carry the applied standards tails and the
+validator claim/verdict record, including on failed-gate jobs. `fit` is not
+exposed, and `maxPages` gets the bounded shrink/reflow fit plan.
 
 ## 6. Receipts, proof sheets, capture bundles
 
@@ -297,7 +307,10 @@ Per-tenant API keys, a bounded FIFO queue, worker pool, TTL retention, request
 size cap, job isolation, and optional durable state in a directory of JSON files
 (keys hashed, journal, payloads, meter). The server owns the network policy:
 clients send `html` or `url`, never paths; `offline` and `allowNet` are dropped
-from client options.
+from client options. Contract profiles, PDF 2.0 claims, attachments, and
+server-configured validator paths are accepted; client-supplied validator paths
+are refused 400, and job reports retain the standards claim/verdict data even
+when the gate fails.
 
 ### Preview and local UI
 

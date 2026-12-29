@@ -19,7 +19,7 @@ over both, via a nullish merge.
 | `accessible` | `flow`, `tagged` | Flow | Tagged tail: structure tree (from Chromium), `/Lang`, window-title preference, deterministic XMP, PDF/UA-1 identifier, link alt descriptions | Tagged, accessibility-oriented output (PDF 1.7) |
 | `archive` | `flow`, `pdfa` | Flow | PDF/A-2b-shaped tail: sRGB OutputIntent + pdfaid XMP | Archival-oriented output (PDF 1.7) |
 | `archive4` | `flow`, `pdfa4` | Flow | PDF 2.0 tail: `%PDF-2.0`, pdfaid:part 4 / rev 2020 (conformance F for 4f), sRGB OutputIntent, embedded-font and embedded-file rules; **veraPDF 4/4f gate** | PDF/A-4 / PDF/A-4f archive, validator-gated fail-closed |
-| `archive4e` | `flow`, `pdfa4`, `pdfa4Conformance: '4e'` | Flow | PDF 2.0 tail: `%PDF-2.0`, pdfaid:part 4 / rev 2020 / **conformance E**, sRGB OutputIntent, embedded-font preflight, engineering-file Associated Files with `AFRelationship`/F/UF/EF, 3D/annotation engineering rules; **veraPDF 4e gate** | PDF/A-4e engineering archive, validator-gated fail-closed |
+| `archive4e` | `flow`, `pdfa4`, `pdfa4Conformance: '4e'` | Flow | PDF 2.0 tail: `%PDF-2.0`, pdfaid:part 4 / rev 2020 / **conformance E**, sRGB OutputIntent, embedded-font preflight, engineering-file Associated Files with `AFRelationship`/F/UF/EF, source `data-engineering-model` `.u3d`/`.prc` files embedded as 3D annotations with `/3DD` and `/AFRelationship /Source`, 3D/annotation engineering rules; **veraPDF 4e gate** | PDF/A-4e engineering archive, validator-gated fail-closed |
 | `accessible2` | `flow`, `tagged2` | Flow | PDF 2.0 tail: `%PDF-2.0`, pdfuaid:part 2 / rev 2024, single Document root in the PDF 2.0 namespace, FENote notes, Associated Files (MathML), structure destinations; **veraPDF ua2 gate** | PDF/UA-2 accessibility, validator-gated fail-closed |
 | `print` | `flow`, `print`, `pdfx: 'X-4'`, `bleed: 0.125`, `cropMarks: true` | Flow | PDF/X tail: `GTS_PDFX` output intent with an embedded ICC profile (vendored sRGB or `--icc-profile`), deterministic XMP (`pdfxid:GTS_PDFXVersion` PDF/X-4 or PDF/X-6 via `--pdfx`, `pdf:Trapped`, title), expanded MediaBox with TrimBox/BleedBox/CropBox, background-matched RGB bleed fill, DeviceCMYK crop marks, optional spot-color separations, structural preflight; `X-6` writes `%PDF-2.0`. Optional external validator via `--pdfx-validator` (fail-closed when configured) | Print production PDF/X-4/X-6 with recorded preflight |
 | `einvoice` | `flow`, `einvoice` | Flow | Factur-X/ZUGFeRD on the **PDF/A-3b** archival path: embedded CII XML (`factur-x.xml`, `/AFRelationship /Alternative`, MIME `application/xml`), PDF/A-3b + Factur-X extension schema XMP (`fx:DocumentType`, `DocumentFileName`, `Version`, `ConformanceLevel`), sRGB `GTS_PDFA1` output intent, structural preflight; **mandatory veraPDF `3b` + Mustangproject Factur-X gates** (fail-closed) | Hybrid e-invoice, validator-gated |
@@ -53,7 +53,8 @@ The word "guarantee" is only as strong as the checks behind it. In 0.10.0:
   findings. Under 4e the preflight also requires pdfaid:conformance `E`,
   embedded fonts, engineering-file Associated Files with a valid
   `AFRelationship`, and PDF/A-4e engineering content (3D streams use U3D or PRC;
-  annotation types are restricted to the Annex B set).
+  annotation types are restricted to the Annex B set; 3D annotations require a
+  `/3DD` 3D stream and an `/AF` Associated File with `/AFRelationship /Source`).
 - **PDF 1.7 tails are applied, not run through a validator in-process.**
   `accessible`/`archive` apply their tails and record them as applied; running
   a validator on the artifact remains the user's step for high-stakes claims.
@@ -94,6 +95,7 @@ The word "guarantee" is only as strong as the checks behind it. In 0.10.0:
 | `--profile archive4e --tagged` | Usage error: mixed-generation claims (use `tagged2`) |
 | `--profile archive4 --attach file` | Flow + PDF/A-4f (attachments select `4f` automatically); validator-gated |
 | `--profile archive4e --attach model.step` | Flow + PDF/A-4e; engineering file embedded as an Associated File with `/AFRelationship /Source`; validator-gated |
+| `<figure data-engineering-model="pump.u3d">` + `--profile archive4e` | Flow + PDF/A-4e; local `.u3d`/`.prc` file (confined to the source directory) embedded as a 3D annotation with a `/Type /3D` stream and `/AFRelationship /Source`; validator-gated |
 | `--profile archive4e --pdfa4f` | Explicit flags win over profile defaults; claims PDF/A-4f with the same `4f` gate |
 | `--profile archive4e --pdfa` | Usage error: pick one archival claim (PDF/A-2b or PDF/A-4e) |
 | `--profile archive4e --layout auto` | Usage error: the profile requires flow; auto could pick section |

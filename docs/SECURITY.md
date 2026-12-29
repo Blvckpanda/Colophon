@@ -49,6 +49,12 @@ The server adds a separate boundary on top of conversion:
   `allowNet` are dropped, not honored; the server decides. Submitted `http(s)`
   URLs go through the same address gate (including when the URL is the
   top-level document), and local-file image inlining is disabled for jobs.
+- **Validator commands belong to the server.** Client job options that name
+  `validatorPath`, `facturxValidatorPath`, `pdfxValidatorPath`, or
+  `mustangPath` are rejected with `400` rather than silently dropped; the
+  server passes only its own configured commands (flags or env) to the
+  fail-closed standards gates, and validator paths are redacted from public job
+  reports/errors.
 - **Per-tenant keys** are required on every route except `/healthz`.
   Comparisons are timing-safe; with durable state, keys are stored as SHA-256
   digests and revocation is live (re-read per request).

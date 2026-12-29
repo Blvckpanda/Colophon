@@ -68,13 +68,48 @@ export function cssString(text) {
 }
 
 /**
+ * Resolve a running-header template's `{title}` placeholder (and only that
+ * placeholder: `{page}`/`{pages}` are resolved per page by the print engine).
+ * @param {string|null|undefined} template
+ * @param {string|null|undefined} [title]
+ * @returns {string|null}
+ */
+export function resolvePageHeader(template, title = '') {
+  if (template == null) return null;
+  const cleanTitle = String(title == null ? '' : title).trim();
+  return String(template).replace(/\{title\}/g, () => cleanTitle);
+}
+
+/** CSS content value for a page header: strings + counter() placeholders. */
+function pageHeaderCssContent(template, title = '') {
+  const text = String(template == null ? '' : template);
+  const cleanTitle = String(title == null ? '' : title).trim();
+  const parts = [];
+  let last = 0;
+  const re = /\{(page|pages|title)\}/g;
+  let match;
+  while ((match = re.exec(text))) {
+    if (match.index > last) parts.push(cssString(text.slice(last, match.index)));
+    const token = match[1];
+    if (token === 'page') parts.push('counter(page)');
+    else if (token === 'pages') parts.push('counter(pages)');
+    else parts.push(cssString(cleanTitle));
+    last = re.lastIndex;
+  }
+  if (last < text.length) parts.push(cssString(text.slice(last)));
+  return parts.length ? parts.join(' ') : cssString('');
+}
+
+/**
  * CSS injected into the clean template for flow printing.
  *
  * `break-inside: avoid` is an avoidance request, not a guarantee (CSS Break 3):
  * Chromium will still split a block taller than a page, because fragmentation
  * has to make progress. The rules below are therefore about ordinary cases,
  * and verification measures the ones that can be measured.
- * @param {{pageNumbers?: boolean, pageFooter?: string, fill?: string}} [opts]
+ * @param {{pageNumbers?: boolean, pageFooter?: string, pageHeader?: string,
+ *   pageHeaderTitle?: string, pageHeaderSkipFirst?: boolean, title?: string,
+ *   fill?: string}} [opts]
  * @returns {string}
  */
 export function flowCss(opts = {}) {
@@ -89,9 +124,17 @@ export function flowCss(opts = {}) {
   // by the print engine and the merge step that used to rebuild pages is gone.
   // One @page rule hosts every margin box; a static running footer (Blink has
   // no string-set, so per-page dynamic text is not possible) goes left, the
-  // counter center — verified extractable on the pinned engine by test.
-  if (opts.pageNumbers || opts.pageFooter) {
+  // counter center — verified extractable on the pinned engine by test. The
+  // running header uses the top-left box and resolves {title} in Node while
+  // {page}/{pages} become CSS counters; `:first` suppresses it on page 1.
+  if (opts.pageNumbers || opts.pageFooter || opts.pageHeader) {
     const boxes = [];
+    if (opts.pageHeader) {
+      boxes.push(
+        '@top-left { content: ' + pageHeaderCssContent(opts.pageHeader, opts.pageHeaderTitle ?? opts.title ?? '') +
+          '; font: 9pt system-ui, sans-serif; color: #555; font-variant-ligatures: none; font-feature-settings: "liga" 0, "clig" 0; }'
+      );
+    }
     if (opts.pageFooter) {
       boxes.push(
         '@bottom-left { content: ' + cssString(opts.pageFooter) +
@@ -106,6 +149,9 @@ export function flowCss(opts = {}) {
     }
     rules.push('@page { ' + boxes.join(' ') + ' }');
   }
+  if (opts.pageHeader && opts.pageHeaderSkipFirst) {
+    rules.push('@page :first { @top-left { content: none; } }');
+  }
   return rules.join('\n');
 }
 
@@ -117,11 +163,19 @@ export function flowCss(opts = {}) {
  * source carried (the template's own reset is added at build time too).
  * @param {string} templateHtml output of buildCleanTemplate (empty <main>)
  * @param {string} bodyHtml prelude + sections + footer, concatenated
- * @param {{pageNumbers?: boolean}} [opts]
+ * @param {{pageNumbers?: boolean, pageFooter?: string, pageHeader?: string,
+ *   pageHeaderTitle?: string, pageHeaderSkipFirst?: boolean, fill?: string}} [opts]
  * @returns {string}
  */
 export function buildFlowDocument(templateHtml, bodyHtml, opts = {}) {
-  const style = '<style id="colophon-flow">\n' + flowCss({ pageNumbers: opts.pageNumbers, pageFooter: opts.pageFooter, fill: opts.fill }) + '\n</style>';
+  const style = '<style id="colophon-flow">\n' + flowCss({
+    pageNumbers: opts.pageNumbers,
+    pageFooter: opts.pageFooter,
+    pageHeader: opts.pageHeader,
+    pageHeaderTitle: opts.pageHeaderTitle,
+    pageHeaderSkipFirst: opts.pageHeaderSkipFirst,
+    fill: opts.fill,
+  }) + '\n</style>';
   let doc = templateHtml.replace('<main></main>', '<main>' + bodyHtml + '</main>');
   if (!doc.includes('</head>')) doc = doc + style;
   else doc = doc.replace('</head>', style + '</head>');

@@ -43,7 +43,7 @@ contract profiles, render receipts, and proof sheets. Commands: `colophon`,
 | `src/brand.js` | product identity, version, Producer, receipt schema, legacy env fallback |
 | `src/profiles.js` | contract profiles (`web`, `document`, `accessible`, `archive`, `archive4`, `archive4e`, `accessible2`, `print`, `einvoice`) |
 | `src/presets.js` | document-furniture presets (`deck`, `report`, `book`, `invoice`, `contract`) |
-| `src/receipt.js` | deterministic render receipt + separate proof-sheet PDF |
+| `src/receipt.js` | deterministic render receipt, offline receipt verification (`verifyReceipt`), and separate proof-sheet PDF |
 | `src/bundle.js` | capture bundles (`bundle()`), offline replay (`replay()`), integrity hash + engine-pin verification |
 | `src/records.js` | variable-data batch conversion: CSV/JSON parsing, `{{field}}` substitution, record cap, per-record outputs/receipts, machine summary |
 | `src/ui/batch.js` | local UI batch jobs: request validation (shared records parsers), queued per-record `convertMany()` on `createJobQueue()`, receipts, stored ZIP downloads |

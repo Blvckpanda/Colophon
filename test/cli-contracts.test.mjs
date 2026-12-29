@@ -33,7 +33,7 @@ test('CLI: --help names the new commands and contract flags', () => {
   withInput((dir) => {
     const r = run(['--help'], dir);
     assert.equal(r.status, 0, r.stderr);
-    for (const needle of ['Usage: colophon', 'colophon bundle', 'colophon replay', '--profile', '--max-pages', '--receipt', '--proof', '--bundle-out', '--allow-engine-mismatch', '--host', 'colophon lint', 'colophon test', 'colophon preview', 'colophon serve']) {
+    for (const needle of ['Usage: colophon', 'colophon bundle', 'colophon replay', '--profile', '--max-pages', '--receipt', '--proof', '--bundle-out', '--allow-engine-mismatch', '--host', 'colophon lint', 'colophon test', 'colophon preview', 'colophon serve', '--page-header']) {
       assert.ok(r.stdout.includes(needle), `help should mention ${needle}`);
     }
   });
@@ -52,6 +52,26 @@ test('CLI: unknown profile is a usage error (exit 2)', () => {
     const r = run([file, '--profile', 'pdfx'], dir);
     assert.equal(r.status, 2);
     assert.match(r.stderr, /--profile must be one of web\|document\|accessible\|archive/);
+  });
+});
+
+test('CLI: running page header is flow-only and validates value and skip flag', () => {
+  withInput((dir, file) => {
+    const noFlow = run([file, '--page-header', 'Header {page}'], dir);
+    assert.equal(noFlow.status, 2);
+    assert.match(noFlow.stderr, /--page-header applies to --flow only/);
+
+    const missing = run([file, '--flow', '--page-header'], dir);
+    assert.equal(missing.status, 2);
+    assert.match(missing.stderr, /missing value for --page-header/);
+
+    const empty = run([file, '--flow', '--page-header='], dir);
+    assert.equal(empty.status, 2);
+    assert.match(empty.stderr, /--page-header expects a non-empty string/);
+
+    const skipNoHeader = run([file, '--flow', '--skip-first-page-header'], dir);
+    assert.equal(skipNoHeader.status, 2);
+    assert.match(skipNoHeader.stderr, /--skip-first-page-header requires --page-header/);
   });
 });
 

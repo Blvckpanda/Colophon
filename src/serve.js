@@ -39,6 +39,11 @@ import crypto from 'node:crypto';
 import { convert, resolveGeometry } from './pipeline.js';
 import { env } from './brand.js';
 import { formatQualityLine } from './metrics.js';
+import { applyProfile, PROFILE_NAMES } from './profiles.js';
+import { normalizePdf2Options } from './pdf2.js';
+import { normalizePrintOptions } from './print.js';
+import { normalizeEinvoiceOptions } from './einvoice.js';
+import { buildCrossIndustryInvoiceXml } from './invoice.js';
 import {
   openServeState,
   hashKey,
@@ -79,8 +84,37 @@ export const ALLOWED_JOB_OPTIONS = [
   'fill',
   'toc',
   'pageFooter',
+  'pageHeader',
+  'pageHeaderSkipFirst',
   'preset',
   'maxPages',
+  'profile',
+  'pdfa4',
+  'pdfa4Conformance',
+  'tagged2',
+  'attachments',
+  'einvoiceXml',
+  'invoiceData',
+  'einvoiceConformance',
+];
+
+/**
+ * Validator paths are runtime commands the SERVER owns. A client that names
+ * one is rejected (400), not silently ignored, so a tenant cannot choose a
+ * binary for the host to execute.
+ */
+export const CLIENT_FORBIDDEN_JOB_OPTIONS = Object.freeze([
+  'validatorPath',
+  'facturxValidatorPath',
+  'pdfxValidatorPath',
+  'mustangPath',
+]);
+
+/** Validator path keys a server may configure, with their environment fallback names. */
+const SERVER_VALIDATOR_KEYS = [
+  ['validatorPath', 'VERAPDF'],
+  ['facturxValidatorPath', 'MUSTANG'],
+  ['pdfxValidatorPath', 'PDFX_VALIDATOR'],
 ];
 
 /**
@@ -164,6 +198,16 @@ export function validateJobRequest(body) {
   if (body.path !== undefined || body.file !== undefined) {
     return { ok: false, status: 400, error: 'this API converts html or url, never a server file path' };
   }
+  const topValidatorPaths = CLIENT_FORBIDDEN_JOB_OPTIONS.filter((k) =>
+    Object.prototype.hasOwnProperty.call(body, k)
+  );
+  if (topValidatorPaths.length) {
+    return {
+      ok: false,
+      status: 400,
+      error: `validator paths are server-configured; remove ${topValidatorPaths.map((k) => `body.${k}`).join(', ')}`,
+    };
+  }
   const keys = Object.keys(body);
   const unknown = keys.filter((k) => k !== 'html' && k !== 'url' && k !== 'options');
   if (unknown.length) return { ok: false, status: 400, error: `unknown field(s): ${unknown.join(', ')}` };
@@ -174,31 +218,90 @@ export function validateJobRequest(body) {
     if (typeof body.html !== 'string' || !body.html.trim()) {
       return { ok: false, status: 400, error: 'html must be a non-empty string' };
     }
-    return { ok: true, input: { kind: 'html', value: body.html }, options: validateOptions(body.options) };
+    const opts = validateOptions(body.options);
+    if (!opts.ok) return { ok: false, status: 400, error: opts.error };
+    return { ok: true, input: { kind: 'html', value: body.html }, options: opts.options };
   }
   if (body.url !== undefined) {
     if (typeof body.url !== 'string' || !/^https?:\/\//i.test(body.url)) {
       return { ok: false, status: 400, error: 'url must be an absolute http(s) URL' };
     }
-    return { ok: true, input: { kind: 'url', value: body.url }, options: validateOptions(body.options) };
+    const opts = validateOptions(body.options);
+    if (!opts.ok) return { ok: false, status: 400, error: opts.error };
+    return { ok: true, input: { kind: 'url', value: body.url }, options: opts.options };
   }
   return { ok: false, status: 400, error: 'send html or url' };
 }
 
-/** Design options only; the server owns the network policy. Pure. */
+/**
+ * Client options only; the server owns network policy and validator commands.
+ * Pure. Unknown keys are dropped; validator path keys and malformed contract
+ * options are refused (400) rather than silently ignored.
+ * @returns {{ok: true, options: object}|{ok: false, error: string}}
+ */
 function validateOptions(options) {
-  if (options === undefined) return {};
+  if (options === undefined) return { ok: true, options: {} };
   if (!options || typeof options !== 'object' || Array.isArray(options)) {
-    return {};
+    return { ok: true, options: {} };
+  }
+  for (const key of CLIENT_FORBIDDEN_JOB_OPTIONS) {
+    if (Object.prototype.hasOwnProperty.call(options, key)) {
+      return {
+        ok: false,
+        error: `validator paths are server-configured; remove options.${key}`,
+      };
+    }
   }
   const out = {};
   for (const [k, v] of Object.entries(options)) {
-    if (!ALLOWED_JOB_OPTIONS.includes(k)) continue; // server-owned keys are DROPPED, never honored
+    if (!ALLOWED_JOB_OPTIONS.includes(k)) continue; // server-owned/unknown keys are dropped, never honored
     if (k === 'format' && v !== 'a4' && v !== 'letter') continue;
     if (k === 'orientation' && v !== 'portrait' && v !== 'landscape') continue;
     out[k] = v;
   }
-  return out;
+  if (out.profile !== undefined) {
+    if (typeof out.profile !== 'string' || !PROFILE_NAMES.includes(out.profile)) {
+      return {
+        ok: false,
+        error: `profile must be one of ${PROFILE_NAMES.join(', ')} (got ${JSON.stringify(out.profile)})`,
+      };
+    }
+  }
+  if (out.einvoiceXml !== undefined) {
+    if (typeof out.einvoiceXml !== 'string' || !out.einvoiceXml.trim()) {
+      return { ok: false, error: 'einvoiceXml must be a non-empty string' };
+    }
+    if (out.invoiceData !== undefined) {
+      return { ok: false, error: 'einvoiceXml and invoiceData cannot combine' };
+    }
+  }
+  if (out.invoiceData !== undefined) {
+    const v = out.invoiceData;
+    if (v == null || (typeof v !== 'string' && (typeof v !== 'object' || Array.isArray(v)))) {
+      return { ok: false, error: 'invoiceData must be a JSON object or a string source' };
+    }
+  }
+  // Contract options are validated before queueing: apply the profile defaults
+  // (they add claims such as pdfa4/tagged2) and run the same PDF 2.0 option
+  // validator the converter uses, so bad claims/attachments fail as 400s.
+  try {
+    const effective = applyProfile(out.profile, out);
+    normalizePdf2Options(effective);
+    normalizePrintOptions(effective);
+    if (effective.einvoiceXml != null || effective.invoiceData != null) {
+      let einvoiceOptions = effective;
+      if (effective.invoiceData != null) {
+        const xml = buildCrossIndustryInvoiceXml(effective.invoiceData, {
+          conformance: effective.einvoiceConformance ?? undefined,
+        });
+        einvoiceOptions = { ...effective, einvoice: true, einvoiceXml: xml };
+      }
+      normalizeEinvoiceOptions(einvoiceOptions);
+    }
+  } catch (e) {
+    return { ok: false, error: e && e.message ? e.message : String(e) };
+  }
+  return { ok: true, options: out };
 }
 
 /**
@@ -312,6 +415,161 @@ export function createJobQueue({ concurrency = 2, run, maxQueued = 32, onStatus 
   };
 }
 
+/** Configure the validator commands a server owns (CLI/lib options, then env). */
+function configuredServerValidators(options = {}) {
+  const out = {};
+  for (const [key, envName] of SERVER_VALIDATOR_KEYS) {
+    const explicit = options[key] ?? (key === 'facturxValidatorPath' ? options.mustangPath : undefined);
+    let value;
+    if (explicit !== undefined) {
+      if (typeof explicit !== 'string' || !explicit.trim()) {
+        throw new Error(`${key} must be a non-empty string`);
+      }
+      value = explicit.trim();
+    } else {
+      const fromEnv = env(envName);
+      value = typeof fromEnv === 'string' && fromEnv.trim() ? fromEnv.trim() : null;
+    }
+    if (value) out[key] = value;
+  }
+  if (options.validatorTimeoutMs != null) {
+    const n = Number(options.validatorTimeoutMs);
+    if (!Number.isFinite(n) || n <= 0) throw new Error('validatorTimeoutMs must be a positive number');
+    out.validatorTimeoutMs = Math.floor(n);
+  }
+  return out;
+}
+
+/** Paths that must not leak into a public job report (replace with their basename). */
+function validatorPathSecrets(config) {
+  const secrets = [];
+  for (const key of ['validatorPath', 'facturxValidatorPath', 'pdfxValidatorPath']) {
+    const value = config[key];
+    if (typeof value !== 'string') continue;
+    if (/[\\/]/.test(value) || /\.[cm]?js$|\.jar$/i.test(value)) {
+      secrets.push({ from: value, to: path.basename(value) });
+    }
+  }
+  return secrets.sort((a, b) => b.from.length - a.from.length);
+}
+
+function redactText(text, secrets) {
+  let out = String(text);
+  for (const secret of secrets) {
+    if (out.includes(secret.from)) out = out.split(secret.from).join(secret.to);
+  }
+  return out;
+}
+
+function redactServerPaths(value, secrets, depth = 0) {
+  if (!secrets.length || depth > 20) return value;
+  if (typeof value === 'string') return redactText(value, secrets);
+  if (Array.isArray(value)) return value.map((v) => redactServerPaths(v, secrets, depth + 1));
+  if (Buffer.isBuffer(value) || value instanceof Uint8Array) return value;
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) out[k] = redactServerPaths(v, secrets, depth + 1);
+    return out;
+  }
+  return value;
+}
+
+function standardsSummaryOf(result) {
+  const applied = (v) => !!(v && v.applied === true);
+  return {
+    tagged: applied(result.tagged) ? { applied: true, lang: result.tagged.lang ?? null } : null,
+    pdfa: applied(result.pdfa)
+      ? {
+          applied: true,
+          part: result.pdfa.part ?? null,
+          conformance: result.pdfa.conformance ?? null,
+          profile: result.pdfa.profile ?? null,
+        }
+      : null,
+    pdfa4: applied(result.pdfa4)
+      ? {
+          applied: true,
+          claim: result.pdfa4.claim ?? null,
+          part: result.pdfa4.part ?? null,
+          rev: result.pdfa4.rev ?? null,
+          conformance: result.pdfa4.conformance ?? null,
+          profile: result.pdfa4.profile ?? null,
+          flavour: result.pdfa4.flavour ?? null,
+        }
+      : null,
+    tagged2: applied(result.tagged2) ? { applied: true, lang: result.tagged2.lang ?? null } : null,
+    print: applied(result.print)
+      ? {
+          applied: true,
+          standard: result.print.standard ?? null,
+          pdfx: result.print.pdfx ?? null,
+          pages: result.print.pages ?? null,
+          preflight: result.print.preflight
+            ? { ok: result.print.preflight.ok === true, findings: result.print.preflight.findings ?? [] }
+            : null,
+          imposition: result.print.imposition ?? null,
+        }
+      : null,
+    einvoice: applied(result.einvoice)
+      ? {
+          applied: true,
+          profile: result.einvoice.profile ?? null,
+          flavour: result.einvoice.flavour ?? null,
+          part: result.einvoice.part ?? null,
+          conformance: result.einvoice.conformance ?? null,
+          xmlFileName: result.einvoice.xmlFileName ?? null,
+          xmlVersion: result.einvoice.xmlVersion ?? null,
+          xmlConformance: result.einvoice.xmlConformance ?? null,
+          xmlGuideline: result.einvoice.xmlGuideline ?? null,
+          xmlBytes: result.einvoice.xmlBytes ?? null,
+          afRelationship: result.einvoice.afRelationship ?? null,
+          outputIntent: result.einvoice.outputIntent ?? null,
+        }
+      : null,
+  };
+}
+
+/**
+ * Build the public job report, including the applied standards tails and the
+ * validator claim/verdict record (also on a failed gate, so the reason is
+ * inspectable through GET /v1/jobs/:id).
+ */
+function buildServeJobReport(result, sizeBytes, fallbackProfile = null) {
+  const standardsValidation = result.standardsValidation ?? null;
+  const claims = standardsValidation && Array.isArray(standardsValidation.claims)
+    ? standardsValidation.claims
+    : [];
+  const verdict = standardsValidation
+    ? {
+        gate: standardsValidation.gate ?? 'fail-closed',
+        ok: standardsValidation.ok === true,
+        validator: standardsValidation.validator ?? null,
+        claims,
+        findings: standardsValidation.findings ?? [],
+        error: standardsValidation.error ?? null,
+        preflight: standardsValidation.preflight ?? null,
+        ...(standardsValidation.preflightOnly ? { preflightOnly: true } : {}),
+        ...(standardsValidation.additionalValidators
+          ? { additionalValidators: standardsValidation.additionalValidators }
+          : {}),
+      }
+    : null;
+  return {
+    pages: result.quality?.pages ?? null,
+    sizeBytes,
+    qualityLine: result.quality ? formatQualityLine(result.quality) : null,
+    quality: result.quality ?? null,
+    verification: result.verification ? { ok: result.verification.ok } : null,
+    profile: result.profile || fallbackProfile || 'web',
+    standards: standardsSummaryOf(result),
+    standardsValidation,
+    claims,
+    verdict,
+    pdfa4: result.pdfa4 ?? null,
+    tagged2: result.tagged2 ?? null,
+  };
+}
+
 /**
  * Start the API server.
  * @param {object} options
@@ -323,6 +581,11 @@ export function createJobQueue({ concurrency = 2, run, maxQueued = 32, onStatus 
  *   convertImpl?: Function        injected for tests (default: the real convert)
  *   workdir?: string              where result PDFs live
  *   stateDir?: string             opt-in durable state (keys, job journal, meter)
+ *   offline?: boolean             server-owned network policy
+ *   validatorPath?: string        server-configured veraPDF-compatible command
+ *   facturxValidatorPath?: string server-configured Mustangproject command
+ *   pdfxValidatorPath?: string    server-configured PDF/X validator command
+ *   validatorTimeoutMs?: number   validator timeout for server-run gates
  * @returns {Promise<{url, port, close(), jobs: Map, stats(), queue(), meter()}>}
  */
 export async function createServeServer(options = {}) {
@@ -351,6 +614,8 @@ export async function createServeServer(options = {}) {
   const maxJobsPerTenant = options.maxJobsPerTenant ?? MAX_JOBS_PER_TENANT;
   const maxBody = options.maxBodyBytes ?? MAX_BODY_BYTES;
   const convertImpl = options.convertImpl || convert;
+  const serverValidators = configuredServerValidators(options);
+  const validatorSecrets = validatorPathSecrets(serverValidators);
   // With a state dir the payloads ARE the durable store: submitted HTML and
   // result PDFs sit beside the journal and survive the process.
   const workdir =
@@ -368,30 +633,52 @@ export async function createServeServer(options = {}) {
   const runJob = async (job) => {
     const out = path.join(workdir, `${job.id}.pdf`);
     const input = job.input.kind === 'html' ? job.htmlPath : job.input.value;
-    const result = await convertImpl(input, {
-      ...job.options,
-      out,
-      // The server's policy, never the client's: no allowlist, no file access.
-      offline: !!options.offline,
-      _noLocalAssets: true,
-      verify: true,
-      onProgress: (event) => job.progress.push(event),
-    });
+    let result;
+    try {
+      result = await convertImpl(input, {
+        ...job.options,
+        // Server-owned validator commands win (and clients cannot name one).
+        ...serverValidators,
+        out,
+        // The server's policy, never the client's: no allowlist, no file access.
+        offline: !!options.offline,
+        _noLocalAssets: true,
+        verify: true,
+        onProgress: (event) => job.progress.push(event),
+      });
+    } catch (e) {
+      throw new Error(redactText(e && e.message ? e.message : String(e), validatorSecrets));
+    }
+    let stats = null;
+    try {
+      stats = fs.statSync(out);
+    } catch {
+      stats = null;
+    }
+    const report = redactServerPaths(
+      buildServeJobReport(result, stats ? stats.size : null, job.options.profile || null),
+      validatorSecrets
+    );
+    // Record the report before any failure throw: a failed standards gate or
+    // verification still has to expose its claims/verdict through GET /jobs/:id.
+    job.report = report;
+    if (stats) job.pdfPath = out;
     // A job that converts but fails its own verification is a FAILED job: the
     // API's contract is a verified PDF, not merely a PDF.
     if (result.verification && result.verification.ok === false) {
+      const sv = result.standardsValidation;
+      if (sv && sv.ok === false) {
+        const reason = redactText(sv.error || 'standards validation failed', validatorSecrets);
+        throw new Error(`verification failed: standards validation failed: ${reason}`);
+      }
       const failed = (result.verification.outputs || []).find((o) => o.pagesOk === false || o.probeOk === false);
-      throw new Error(`verification failed${failed ? ` for ${path.basename(failed.file)} (${failed.pages}/${failed.expected} pages)` : ''}`);
+      throw new Error(
+        redactText(
+          `verification failed${failed ? ` for ${path.basename(failed.file)} (${failed.pages}/${failed.expected} pages)` : ''}`,
+          validatorSecrets
+        )
+      );
     }
-    const stats = fs.statSync(out);
-    job.pdfPath = out;
-    job.report = {
-      pages: result.quality?.pages ?? null,
-      sizeBytes: stats.size,
-      qualityLine: result.quality ? formatQualityLine(result.quality) : null,
-      quality: result.quality ?? null,
-      verification: result.verification ? { ok: result.verification.ok } : null,
-    };
     return job.report;
   };
 

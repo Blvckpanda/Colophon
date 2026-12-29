@@ -25,7 +25,9 @@ import {
   createServeServer,
   servePolicy,
   ALLOWED_JOB_OPTIONS,
+  CLIENT_FORBIDDEN_JOB_OPTIONS,
 } from '../src/serve.js';
+import { PROFILE_NAMES } from '../src/profiles.js';
 import { findChromium } from '../src/browser.js';
 
 const KEY_A = 'k_test_aaaaaaaaaaaaaaaa';
@@ -55,6 +57,61 @@ function fakeConvert(map = new Map()) {
         overflowPages: [],
       },
       verification: { ok: true, sectionCount: 3, outputs: [{ file: options.out, pages: 3, expected: 3, pagesOk: true, probeOk: null, sizeBytes: 14 }] },
+    };
+  };
+}
+
+function fakeStandardsConvert({ pass = true } = {}) {
+  return async (input, options) => {
+    void input;
+    if (options.out) fs.writeFileSync(options.out, Buffer.from('%PDF-1.4\nfake\n'));
+    const finding = {
+      severity: 'error',
+      specification: 'ISO 19005-4',
+      clause: '6.1',
+      testNumber: '1',
+      description: 'Synthetic failure',
+      contexts: ['root'],
+    };
+    const serverPath = typeof options.validatorPath === 'string' && options.validatorPath.includes('/')
+      ? options.validatorPath
+      : null;
+    const errorMessage = pass ? null : `PDF/A-4: synthetic failure${serverPath ? ` (${serverPath})` : ''}`;
+    return {
+      profile: 'archive4',
+      pdfa4: { applied: true, claim: 'PDF/A-4', part: '4', rev: '2020', conformance: null, profile: 'sRGB', flavour: '4' },
+      quality: {
+        pages: 1,
+        targetFill: 0.7,
+        meanFill: 0.5,
+        minFill: 0.5,
+        underfilledPages: [],
+        strandedHeadings: [],
+        splitKeepTogether: [],
+        shrunkPages: [],
+        overflowPages: [],
+      },
+      verification: { mode: 'flow', ok: pass, pages: 1, pagesOk: true, blankPages: [], clippedPages: [], overflowPx: 0, probeOk: null },
+      standardsValidation: {
+        gate: 'fail-closed',
+        ok: pass,
+        validatorOk: pass,
+        validator: { name: 'veraPDF', version: '1.30.4', rawVersion: 'veraPDF 1.30.4' },
+        claims: [
+          {
+            claim: 'PDF/A-4',
+            flavour: '4',
+            ok: pass,
+            compliant: pass,
+            error: pass ? null : errorMessage,
+            findings: pass ? [] : [finding],
+          },
+        ],
+        findings: pass ? [] : [finding],
+        error: errorMessage,
+        preflight: { ok: true, findings: [] },
+        structure: {},
+      },
     };
   };
 }
@@ -113,11 +170,79 @@ test('validateJobRequest: html or url, never a server path, never a policy overr
     options: { allowNet: ['*'], offline: true, format: 'letter', margins: { top: 1 }, profile: 'archive', nope: 1 },
   });
   assert.equal(job.ok, true);
-  assert.deepEqual(job.options, { format: 'letter', margins: { top: 1 } });
+  assert.deepEqual(job.options, { format: 'letter', margins: { top: 1 }, profile: 'archive' });
   assert.equal(ALLOWED_JOB_OPTIONS.includes('allowNet'), false);
   assert.equal(ALLOWED_JOB_OPTIONS.includes('offline'), false);
-  assert.equal(ALLOWED_JOB_OPTIONS.includes('profile'), false, 'standards profiles stay off the HTTP job API');
+  assert.equal(ALLOWED_JOB_OPTIONS.includes('profile'), true);
+  assert.equal(ALLOWED_JOB_OPTIONS.includes('validatorPath'), false, 'validator paths are rejected, not forwarded');
   assert.equal(validateJobRequest({ html: '<p>x</p>', options: { format: 'A3' } }).options.format, undefined);
+});
+
+test('validateJobRequest: profiles, PDF 2.0 claims and attachments are accepted; bad requests and validator paths rejected', () => {
+  for (const profile of PROFILE_NAMES) {
+    const r = validateJobRequest({ html: '<p>x</p>', options: { profile } });
+    assert.equal(r.ok, true, `${profile}: ${r.error}`);
+    assert.equal(r.options.profile, profile);
+  }
+  const claims = validateJobRequest({
+    html: '<p>x</p>',
+    options: { pdfa4: true, pdfa4Conformance: '4e', tagged2: true },
+  });
+  assert.equal(claims.ok, true, claims.error);
+  assert.equal(claims.options.pdfa4, true);
+  assert.equal(claims.options.pdfa4Conformance, '4e');
+  assert.equal(claims.options.tagged2, true);
+
+  const attached = validateJobRequest({
+    html: '<p>x</p>',
+    options: {
+      profile: 'archive4e',
+      attachments: [
+        { name: 'model.u3d', data: 'VTMzRA==', encoding: 'base64', mimeType: 'model/u3d', description: 'model', afRelationship: 'Source' },
+      ],
+    },
+  });
+  assert.equal(attached.ok, true, attached.error);
+  assert.equal(attached.options.profile, 'archive4e');
+  assert.equal(attached.options.attachments.length, 1);
+
+  const profileAttachment = validateJobRequest({
+    html: '<p>x</p>',
+    options: { profile: 'archive4', attachments: [{ name: 'note.txt', data: 'hi', encoding: 'utf8' }] },
+  });
+  assert.equal(profileAttachment.ok, true, profileAttachment.error);
+
+  const badProfile = validateJobRequest({ html: '<p>x</p>', options: { profile: 'pdfx' } });
+  assert.equal(badProfile.ok, false);
+  assert.equal(badProfile.status, 400);
+  assert.match(badProfile.error, /profile must be one of/);
+
+  const orphanConformance = validateJobRequest({ html: '<p>x</p>', options: { pdfa4Conformance: '4e' } });
+  assert.equal(orphanConformance.ok, false);
+  assert.equal(orphanConformance.status, 400);
+  assert.match(orphanConformance.error, /requires pdfa4/);
+
+  const attachmentWithoutClaim = validateJobRequest({
+    html: '<p>x</p>',
+    options: { attachments: [{ name: 'note.txt', data: 'hi', encoding: 'utf8' }] },
+  });
+  assert.equal(attachmentWithoutClaim.ok, false);
+  assert.match(attachmentWithoutClaim.error, /attachments require pdfa4 or tagged2/);
+
+  const badAttachment = validateJobRequest({
+    html: '<p>x</p>',
+    options: { pdfa4: true, pdfa4Conformance: '4f', attachments: [{ name: '../note.txt', data: 'hi' }] },
+  });
+  assert.equal(badAttachment.ok, false);
+  assert.match(badAttachment.error, /plain file name/);
+
+  for (const key of CLIENT_FORBIDDEN_JOB_OPTIONS) {
+    const r = validateJobRequest({ html: '<p>x</p>', options: { [key]: '/tmp/client-validator' } });
+    assert.equal(r.ok, false, key);
+    assert.equal(r.status, 400, key);
+    assert.match(r.error, /server-configured/);
+    assert.ok(r.error.includes(key), `error should name ${key}`);
+  }
 });
 
 test('publicJob: no tenant, no paths, no internal fields', () => {
@@ -304,6 +429,161 @@ test('serve: an oversized body is refused before it is parsed', async () => {
     });
     assert.equal(res.status, 413);
     assert.match((await res.json()).error, /too large/);
+  } finally {
+    if (server) await server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('serve: contract profiles, claims, attachments and server validator paths reach the converter', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tympan-serve-contract-'));
+  const seen = new Map();
+  let server;
+  try {
+    fs.mkdirSync(path.join(dir, 'work'), { recursive: true });
+    server = await createServeServer({
+      port: 0,
+      keys: KEYS,
+      convertImpl: fakeConvert(seen),
+      workdir: path.join(dir, 'work'),
+      validatorPath: '/opt/server/verapdf',
+      facturxValidatorPath: '/opt/server/mustang.jar',
+      pdfxValidatorPath: '/opt/server/pdfx',
+      validatorTimeoutMs: 1234,
+    });
+    const bad = await fetch(`${server.url}/v1/jobs`, {
+      method: 'POST',
+      headers: { ...AUTH_A, 'content-type': 'application/json' },
+      body: JSON.stringify({ html: '<p>x</p>', options: { validatorPath: '/tmp/client-verapdf' } }),
+    });
+    assert.equal(bad.status, 400);
+    const badBody = await bad.json();
+    assert.match(badBody.error, /server-configured/);
+    assert.match(badBody.error, /validatorPath/);
+
+    const options = {
+      profile: 'archive4e',
+      tagged2: true,
+      attachments: [
+        {
+          name: 'model.u3d',
+          data: 'VTMzRA==',
+          encoding: 'base64',
+          mimeType: 'model/u3d',
+          description: 'model',
+          afRelationship: 'Source',
+        },
+      ],
+    };
+    const posted = await fetch(`${server.url}/v1/jobs`, {
+      method: 'POST',
+      headers: { ...AUTH_A, 'content-type': 'application/json' },
+      body: JSON.stringify({ html: '<main><section><p>contract job</p></section></main>', options }),
+    });
+    assert.equal(posted.status, 202);
+    const job = await posted.json();
+    assert.equal(job.options.profile, 'archive4e');
+    assert.equal(job.options.tagged2, true);
+    assert.equal(job.options.attachments.length, 1);
+    const done = await waitFor(async () => {
+      const body = await (await fetch(`${server.url}/v1/jobs/${job.id}`, { headers: AUTH_A })).json();
+      return body.status === 'done' ? body : null;
+    });
+    assert.equal(done.report.profile, 'archive4e');
+    const used = [...seen.values()][0];
+    assert.ok(used, 'the converter was called');
+    assert.equal(used.profile, 'archive4e');
+    assert.equal(used.tagged2, true);
+    assert.equal(used.attachments.length, 1);
+    assert.equal(used.attachments[0].name, 'model.u3d');
+    assert.equal(used.validatorPath, '/opt/server/verapdf');
+    assert.equal(used.facturxValidatorPath, '/opt/server/mustang.jar');
+    assert.equal(used.pdfxValidatorPath, '/opt/server/pdfx');
+    assert.equal(used.validatorTimeoutMs, 1234);
+    assert.equal(JSON.stringify(done).includes('/opt/server'), false, 'server validator paths do not leak to clients');
+  } finally {
+    if (server) await server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('serve: a passing standards gate records claims and verdict in the job report', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tympan-serve-gate-pass-'));
+  let server;
+  try {
+    fs.mkdirSync(path.join(dir, 'work'), { recursive: true });
+    server = await createServeServer({
+      port: 0,
+      keys: KEYS,
+      convertImpl: fakeStandardsConvert({ pass: true }),
+      workdir: path.join(dir, 'work'),
+      validatorPath: '/opt/server/verapdf',
+    });
+    const posted = await fetch(`${server.url}/v1/jobs`, {
+      method: 'POST',
+      headers: { ...AUTH_A, 'content-type': 'application/json' },
+      body: JSON.stringify({ html: '<p>x</p>', options: { profile: 'archive4' } }),
+    });
+    assert.equal(posted.status, 202);
+    const job = await posted.json();
+    const done = await waitFor(async () => {
+      const body = await (await fetch(`${server.url}/v1/jobs/${job.id}`, { headers: AUTH_A })).json();
+      if (body.status === 'failed') throw new Error(`job failed: ${body.error}`);
+      return body.status === 'done' ? body : null;
+    });
+    assert.equal(done.report.profile, 'archive4');
+    assert.equal(done.report.standards.pdfa4.claim, 'PDF/A-4');
+    assert.equal(done.report.pdfa4.claim, 'PDF/A-4');
+    assert.equal(done.report.standardsValidation.ok, true);
+    assert.equal(done.report.claims[0].claim, 'PDF/A-4');
+    assert.equal(done.report.claims[0].ok, true);
+    assert.equal(done.report.verdict.ok, true);
+    assert.equal(done.report.verdict.validator.name, 'veraPDF');
+    assert.equal(JSON.stringify(done).includes('/opt/server'), false);
+  } finally {
+    if (server) await server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('serve: a failed standards gate is a failed job with its report and redacted verdict', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tympan-serve-gate-fail-'));
+  let server;
+  try {
+    fs.mkdirSync(path.join(dir, 'work'), { recursive: true });
+    server = await createServeServer({
+      port: 0,
+      keys: KEYS,
+      convertImpl: fakeStandardsConvert({ pass: false }),
+      workdir: path.join(dir, 'work'),
+      validatorPath: '/opt/server/verapdf',
+    });
+    const posted = await fetch(`${server.url}/v1/jobs`, {
+      method: 'POST',
+      headers: { ...AUTH_A, 'content-type': 'application/json' },
+      body: JSON.stringify({ html: '<p>x</p>', options: { profile: 'archive4' } }),
+    });
+    assert.equal(posted.status, 202);
+    const job = await posted.json();
+    const failed = await waitFor(async () => {
+      const body = await (await fetch(`${server.url}/v1/jobs/${job.id}`, { headers: AUTH_A })).json();
+      return body.status === 'failed' ? body : null;
+    });
+    assert.match(failed.error, /standards validation failed/);
+    assert.match(failed.error, /verification failed/);
+    assert.match(failed.error, /PDF\/A-4/);
+    assert.equal(failed.report.profile, 'archive4');
+    assert.equal(failed.report.verification.ok, false);
+    assert.equal(failed.report.standards.pdfa4.claim, 'PDF/A-4');
+    assert.equal(failed.report.pdfa4.claim, 'PDF/A-4');
+    assert.equal(failed.report.standardsValidation.ok, false);
+    assert.equal(failed.report.claims[0].claim, 'PDF/A-4');
+    assert.equal(failed.report.claims[0].ok, false);
+    assert.equal(failed.report.verdict.ok, false);
+    assert.match(failed.report.verdict.error, /PDF\/A-4/);
+    const text = JSON.stringify(failed);
+    assert.equal(text.includes('/opt/server/verapdf'), false, 'server validator paths are redacted from reports/errors');
+    assert.match(text, /verapdf/);
   } finally {
     if (server) await server.close();
     fs.rmSync(dir, { recursive: true, force: true });

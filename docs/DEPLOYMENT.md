@@ -61,7 +61,11 @@ Routes and behavior are in [SERVE.md](SERVE.md). In brief:
 - jobs are queued, bounded, isolated by tenant, and retained for 15 minutes by
   default;
 - `--state-dir` makes keys (hashed), job journal, payloads/results, and meter
-  durable across restarts on one machine.
+  durable across restarts on one machine;
+- standards contracts are available as job options; configure server-owned
+  validator commands with `--validator`, `--facturx-validator`, and
+  `--pdfx-validator` (or `COLOPHON_VERAPDF` / `COLOPHON_MUSTANG` /
+  `COLOPHON_PDFX_VALIDATOR`); clients cannot supply validator paths.
 
 ### Durable state
 

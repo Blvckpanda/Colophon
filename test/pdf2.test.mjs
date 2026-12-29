@@ -28,6 +28,8 @@ import {
   normalizeAttachments,
   normalizePdf2Options,
   normalizeMathMlText,
+  normalizeEngineeringModels,
+  resolveEngineeringModels,
   setPdf2Header,
   readPdfVersion,
   checkPdf2Structure,
@@ -549,6 +551,163 @@ test('pdfa4e preflight: wrong conformance, invalid AFRelationship and illegal en
   assert.deepEqual(inspectEngineeringContent(doc).streams, ['Bogus']);
 });
 
+test('engineering models: format validation and local resolution are fail-closed', () => {
+  const base64 = Buffer.from('U3D-model').toString('base64');
+  const normalized = normalizeEngineeringModels([
+    { name: 'pump.u3d', data: base64, description: 'Pump assembly' },
+    { name: 'valve.prc', bytes: Buffer.from('PRC-model') },
+  ]);
+  assert.deepEqual(normalized.map((m) => [m.name, m.subtype, m.mimeType]), [
+    ['pump.u3d', 'U3D', 'model/u3d'],
+    ['valve.prc', 'PRC', 'application/vnd.prc'],
+  ]);
+  assert.equal(normalized[0].description, 'Pump assembly');
+  assert.throws(
+    () => normalizeEngineeringModels([{ name: 'part.step', bytes: Buffer.from('ISO-10303-21;') }]),
+    /Unsupported engineering model format.*\.u3d or \.prc/
+  );
+  assert.throws(
+    () => normalizeEngineeringModels([{ name: 'empty.u3d', bytes: Buffer.alloc(0) }]),
+    /is empty/
+  );
+  assert.throws(
+    () => normalizeEngineeringModels([
+      { name: 'same.u3d', bytes: Buffer.from('a') },
+      { name: 'same.u3d', bytes: Buffer.from('b') },
+    ]),
+    /unique names/
+  );
+
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'colophon-models-'));
+  try {
+    const srcDir = path.join(parent, 'src');
+    fs.mkdirSync(path.join(srcDir, 'models'), { recursive: true });
+    fs.writeFileSync(path.join(srcDir, 'pump.u3d'), Buffer.from('U3D-file'));
+    fs.writeFileSync(path.join(srcDir, 'models', 'valve.prc'), Buffer.from('PRC-file'));
+    fs.writeFileSync(path.join(parent, 'outside.u3d'), Buffer.from('outside'));
+    const resolved = resolveEngineeringModels(
+      [
+        { src: 'pump.u3d', description: 'Pump assembly' },
+        { src: 'models/valve.prc', description: 'Valve body' },
+      ],
+      { baseDir: srcDir }
+    );
+    assert.deepEqual(resolved.map((m) => [m.name, m.subtype]), [
+      ['pump.u3d', 'U3D'],
+      ['valve.prc', 'PRC'],
+    ]);
+    assert.deepEqual(Buffer.from(resolved[0].bytes), Buffer.from('U3D-file'));
+    assert.equal(resolved[0].description, 'Pump assembly');
+
+    const inline = resolveEngineeringModels([
+      { name: 'inline.prc', data: Buffer.from('PRC-inline').toString('base64') },
+    ]);
+    assert.equal(inline[0].subtype, 'PRC');
+    assert.deepEqual(Buffer.from(inline[0].bytes), Buffer.from('PRC-inline'));
+
+    assert.throws(
+      () => resolveEngineeringModels([{ src: 'part.step' }], { baseDir: srcDir }),
+      /Unsupported engineering model format "\.step".*\.u3d or \.prc/
+    );
+    assert.throws(
+      () => resolveEngineeringModels([{ src: 'missing.u3d' }], { baseDir: srcDir }),
+      /not found in the source document directory/
+    );
+    assert.throws(
+      () => resolveEngineeringModels([{ src: '../outside.u3d' }], { baseDir: srcDir }),
+      /outside the source document directory/
+    );
+    assert.throws(
+      () => resolveEngineeringModels([{ src: 'pump.u3d' }]),
+      /requires a local HTML input/
+    );
+    assert.throws(
+      () => resolveEngineeringModels([{ src: 'pump.u3d' }], { baseDir: srcDir, maxBytes: 3 }),
+      /larger than 3 bytes/
+    );
+  } finally {
+    fs.rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+test('pdfa4e engineering models: 3D stream, annotation /3DD, /AF Source and preflight', async () => {
+  const build = async () => {
+    const doc = await PDFDocument.create();
+    const page = doc.addPage([300, 300]);
+    const tail = applyStandardsTail(doc, {
+      pdfa4: true,
+      pdfa4Conformance: '4e',
+      title: '3D engineering models',
+      sourceFeatures: {
+        math: [],
+        notes: [],
+        models: [
+          { name: 'pump.u3d', bytes: Buffer.from('U3D-model-bytes'), description: 'Pump assembly' },
+          { name: 'valve.prc', data: Buffer.from('PRC-model-bytes').toString('base64'), description: 'Valve body' },
+        ],
+      },
+    });
+    return { doc, page, tail };
+  };
+  const { doc, page, tail } = await build();
+  assert.deepEqual(tail.pdf2.engineeringModels, ['pump.u3d', 'valve.prc']);
+  const engineering = inspectEngineeringContent(doc);
+  assert.deepEqual(engineering.streams, ['U3D', 'PRC']);
+  assert.equal(engineering.annotations.filter((s) => s === '3D').length, 2);
+  assert.deepEqual(engineering.issues, []);
+  const preflight = checkPdf2Structure(doc, { pdfa4: true, pdfa4Conformance: '4e' }, { tail: tail.pdf2 });
+  assert.equal(preflight.ok, true, JSON.stringify(preflight.findings));
+  assert.deepEqual(preflight.structure.engineering.streams, ['U3D', 'PRC']);
+  assert.equal(preflight.structure.engineering.issues.length, 0);
+  assert.equal(preflight.structure.embeddedFiles.files.filter((f) => f.afRelationship === 'Source').length, 2);
+
+  const annots = page.node.Annots();
+  assert.equal(annots.size(), 2);
+  for (let i = 0; i < annots.size(); i++) {
+    const annot = doc.context.lookup(annots.get(i), PDFDict);
+    assert.equal(String(annot.get(PDFName.of('Subtype'))), '/3D');
+    const dd = annot.get(PDFName.of('3DD'));
+    assert.ok(dd instanceof PDFRef, '3D annotation carries /3DD stream reference');
+    const stream = doc.context.lookup(dd);
+    assert.ok(stream && stream.dict, '/3DD resolves to a stream');
+    assert.equal(String(stream.dict.get(PDFName.of('Type'))), '/3D');
+    assert.ok(['/U3D', '/PRC'].includes(String(stream.dict.get(PDFName.of('Subtype')))));
+    const af = annot.lookup(PDFName.of('AF'), PDFArray);
+    assert.ok(af && af.size() === 1, '3D annotation carries /AF');
+    const spec = doc.context.lookup(af.get(0), PDFDict);
+    assert.equal(String(spec.get(PDFName.of('AFRelationship'))), '/Source');
+    assert.ok(annot.has(PDFName.of('AP')), '3D annotation carries an appearance dictionary');
+  }
+  const saved = setPdf2Header(await doc.save({ useObjectStreams: false, updateMetadata: false }));
+  const text = Buffer.from(saved).toString('latin1');
+  assert.match(text, /\/Type\s*\/3D\b/);
+  assert.match(text, /\/Subtype\s*\/U3D\b/);
+  assert.match(text, /\/Subtype\s*\/PRC\b/);
+  assert.match(text, /\/Subtype\s*\/3D\b/);
+  assert.match(text, /\/3DD\s+\d+\s+0\s+R/);
+  assert.match(text, /\/AFRelationship\s*\/Source/);
+  assert.match(text, /\/AF\s*\[/);
+  assert.match(text, /\/F\s+4\b/);
+
+  const second = await build();
+  const savedSecond = setPdf2Header(
+    await second.doc.save({ useObjectStreams: false, updateMetadata: false })
+  );
+  assert.deepEqual(saved, savedSecond, '3D annotation output is deterministic');
+
+  const bad = await PDFDocument.create();
+  const badPage = bad.addPage([200, 200]);
+  const badCtx = bad.context;
+  const badTail = applyStandardsTail(bad, { pdfa4: true, pdfa4Conformance: '4e', title: 'Bad 3D' });
+  badPage.node.set(PDFName.of('Annots'), badCtx.obj([
+    badCtx.register(badCtx.obj({ Type: 'Annot', Subtype: '3D', Rect: [0, 0, 10, 10] })),
+  ]));
+  const badPreflight = checkPdf2Structure(bad, { pdfa4: true, pdfa4Conformance: '4e' }, { tail: badTail.pdf2 });
+  const rules = badPreflight.findings.map((f) => f.description).join('; ');
+  assert.match(rules, /3D annotation is missing a \/3DD 3D stream/);
+  assert.match(rules, /3D annotation is missing an Associated File with AFRelationship \/Source/);
+});
+
 test('inspectFonts: detects unembedded fonts inside Form XObjects', async () => {
   const doc = await PDFDocument.create();
   const page = doc.addPage([200, 200]);
@@ -791,6 +950,77 @@ test('archive4e validator gate is fail-closed: 4e non-compliance fails verificat
     assert.equal(receipt.status, 'failed');
     assert.equal(receipt.standards.pdfa4.claim, 'PDF/A-4e');
     assert.equal(receipt.checks.find((c) => c.id === 'standards-validation').ok, false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('archive4e: source data-engineering-model embeds local U3D/PRC 3D annotations', { skip }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'colophon-pdf2-3d-'));
+  try {
+    const validatorPath = writeFakeValidator(dir, 'pass.mjs', {});
+    fs.writeFileSync(path.join(dir, 'pump.u3d'), Buffer.from('U3D\0fixture-model'));
+    fs.mkdirSync(path.join(dir, 'models'));
+    fs.writeFileSync(path.join(dir, 'models', 'valve.prc'), Buffer.from('PRC\0fixture-model'));
+    const src = path.join(dir, 'engineering3d.html');
+    fs.writeFileSync(
+      src,
+      '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>3D fixture</title>' +
+        '<style>body{font:16px sans-serif;margin:40px}figure{margin:24px 0}</style></head><body>' +
+        '<h1>Engineering package</h1><p>Pump and valve models.</p>' +
+        '<figure data-engineering-model="pump.u3d" data-engineering-description="Pump assembly">' +
+        '<figcaption>Pump assembly (U3D)</figcaption></figure>' +
+        '<figure data-engineering-model="models/valve.prc"><figcaption>Valve body (PRC)</figcaption></figure>' +
+        '</body></html>'
+    );
+    const result = await convert(src, {
+      out: path.join(dir, 'engineering3d.pdf'),
+      profile: 'archive4e',
+      validatorPath,
+      title: 'Engineering 3D test',
+    });
+    assert.equal(result.layout, 'flow');
+    assert.equal(result.pdfa4.claim, 'PDF/A-4e');
+    assert.equal(result.verification.ok, true, JSON.stringify(result.standardsValidation));
+    assert.equal(result.standardsValidation.ok, true);
+    const engineering = result.standardsValidation.structure.engineering;
+    assert.deepEqual(engineering.streams, ['U3D', 'PRC']);
+    assert.equal(engineering.annotations.filter((s) => s === '3D').length, 2);
+    assert.equal(engineering.issues.length, 0);
+    const bytes = fs.readFileSync(result.master);
+    const facts = inspectTagged(bytes);
+    assert.equal(facts.pdf2Header, true);
+    assert.equal(facts.pdfaConformance, 'E');
+    assert.ok(facts.embeddedFileCount >= 2);
+    const text = bytes.toString('latin1');
+    assert.match(text, /\/Type\s*\/3D\b/);
+    assert.match(text, /\/Subtype\s*\/U3D\b/);
+    assert.match(text, /\/Subtype\s*\/PRC\b/);
+    assert.match(text, /\/Subtype\s*\/3D\b/);
+    assert.match(text, /\/3DD\s+\d+\s+0\s+R/);
+    assert.ok((text.match(/\/AFRelationship\s*\/Source/g) || []).length >= 2);
+    assert.match(text, /\/AP\b/);
+
+    const badSrc = path.join(dir, 'unsupported.html');
+    fs.writeFileSync(
+      badSrc,
+      '<!DOCTYPE html><html><body><figure data-engineering-model="part.step">Part</figure></body></html>'
+    );
+    fs.writeFileSync(path.join(dir, 'part.step'), 'ISO-10303-21;');
+    await assert.rejects(
+      () => convert(badSrc, { out: path.join(dir, 'bad.pdf'), profile: 'archive4e', validatorPath }),
+      /Unsupported engineering model format "\.step".*\.u3d or \.prc/
+    );
+
+    const missingSrc = path.join(dir, 'missing.html');
+    fs.writeFileSync(
+      missingSrc,
+      '<!DOCTYPE html><html><body><figure data-engineering-model="missing.u3d">Missing</figure></body></html>'
+    );
+    await assert.rejects(
+      () => convert(missingSrc, { out: path.join(dir, 'missing.pdf'), profile: 'archive4e', validatorPath }),
+      /not found in the source document directory/
+    );
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

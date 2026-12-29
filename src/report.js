@@ -90,6 +90,8 @@ function jsonReportFor(result, meta = {}) {
     // Contents metadata and sheet numbers, the outline mapping, and the
     // fill ladder (`--fill tight`) with the candidate that won.
     pageFooter: result.pageFooter ?? null,
+    pageHeader: result.pageHeader ?? null,
+    pageHeaderSkipFirst: result.pageHeaderSkipFirst === true,
     toc: result.toc ?? null,
     outline: result.outline ?? null,
     fillPolicy: result.fillPolicy ?? null,

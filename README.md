@@ -96,6 +96,7 @@ await writeProofSheet(result, { input: 'statement.html' }, 'dist/statement-proof
 | E-invoice Factur-X/ZUGFeRD profile: embedded CII XML (`/AFRelationship /Alternative`) on the PDF/A-3b archival path with Factur-X extension-schema XMP and fail-closed veraPDF `3b` + Mustangproject gates; structured JSON/HTML invoice data can author the CII XML at the `MINIMUM` or `EN 16931` level with validated seller, buyer, line, tax and total fields | `--profile einvoice`, `--einvoice-xml`, `--invoice-data`, `--einvoice-conformance`, `--facturx-validator`, `colophon invoice` |
 | Page-budget fitting: bounded shrink ladder (floor 90%), reflow to flow, optional alternate template/slot; result/receipt/proof record the chosen strategy and scale | `--max-pages`, `--fit-template`, `--fit-slot` |
 | Deterministic render receipt + separate proof sheet | `--receipt`, `--proof` |
+| Offline receipt verification: recomputes PDF SHA-256 and byte count, receipt id, schema, status, and standards claim fields | `colophon verify-receipt <receipt.json> --pdf <file>`, `verifyReceipt()` |
 | Capture bundle + deterministic offline replay (snapshot, assets, options, engine pins, tamper check) | `colophon bundle`, `colophon replay`, `bundle()`, `replay()` |
 | Tagged output (PDF/UA-1-shaped, flow-only) and PDF/A-2b-shaped output (flow-only) | `--tagged`, `--pdfa` (one claim per artifact) |
 | Lint + source accessibility audit; byte audit; pixel-golden regression | `colophon lint`, `lint --a11y`, `colophon bytes`, `colophon test` |

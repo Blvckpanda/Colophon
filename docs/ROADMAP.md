@@ -113,24 +113,51 @@ yet built; "Later" means valuable but not scheduled.
 - PDF/A-4e engineering profile (`archive4e`, `--pdfa4e`,
   `pdfa4Conformance: '4e'`): PDF/A-4 XMP with `pdfaid:conformance E`, embedded
   fonts, engineering-file Associated Files carrying the required
-  `AFRelationship` plus F/UF/EF/MIME subtype, 3D stream U3D/PRC and Annex B
-  annotation preflight, and a fail-closed veraPDF `4e` gate. The claim and
-  validator verdict are recorded in the result, receipt, proof sheet, and JSON
-  report; incompatible standards claims (PDF/A-2b, PDF/UA-1, print, e-invoice,
-  and 4f versus 4e) are refused. Covered by `test/pdf2.test.mjs` (verification
-  status in [PROGRESS.md](PROGRESS.md)).
+  `AFRelationship` plus F/UF/EF/MIME subtype, source HTML
+  `data-engineering-model` references to local `.u3d`/`.prc` files embedded as
+  3D annotations with a `/Type /3D` stream, `/3DD`, appearance stream and an
+  Associated File carrying `/AFRelationship /Source`, 3D stream U3D/PRC and
+  Annex B annotation preflight, and a fail-closed veraPDF `4e` gate. Model
+  references must be local `.u3d`/`.prc` paths confined to the source
+  directory; unsupported formats, missing files and escapes are rejected. The
+  claim and validator verdict are recorded in the result, receipt, proof sheet,
+  and JSON report; incompatible standards claims (PDF/A-2b, PDF/UA-1, print,
+  e-invoice, and 4f versus 4e) are refused. Covered by `test/pdf2.test.mjs`
+  (verification status in [PROGRESS.md](PROGRESS.md)).
+- Offline receipt verification (`colophon verify-receipt <receipt.json> --pdf
+  <file>`, pure `verifyReceipt(receipt, pdfBytes)` helper): recomputes the PDF
+  SHA-256/byte count and receipt id and validates schema, status, standards
+  claim fields, and standards validation consistency; mismatches print clear
+  diagnostics and exit non-zero. Covered by `test/receipt.test.mjs`
+  (verification status in [PROGRESS.md](PROGRESS.md)).
+- Running page headers (`--page-header <text>` / `pageHeader`,
+  `--skip-first-page-header` / `pageHeaderSkipFirst`): flow-only top-margin
+  header with `{page}`, `{pages}`, and `{title}` placeholders, optional
+  first-page suppression, flow-only/value CLI validation, and resolved-header
+  records in the result, receipt, proof sheet, and JSON report; header options
+  enter the content digest and bundle allowlist. Covered by
+  `test/w3.test.mjs`, `test/cli-contracts.test.mjs`, `test/cache-key.test.mjs`,
+  and `test/receipt.test.mjs` (verification status in
+  [PROGRESS.md](PROGRESS.md)).
 - Finishing passes: deterministic minify, watermark, split.
 - HTTP service (`colophon serve`) with per-tenant keys, queue, TTL, optional
-  durable single-machine state, metering, Dockerfile.
+  durable single-machine state, metering, Dockerfile, and validator-gated
+  standards contracts: job options accept contract profiles, PDF 2.0 claims,
+  attachments, and server-configured validator paths (client-supplied validator
+  paths are rejected 400; job reports record claims and verdicts, including
+  failed gates). Covered by `test/serve.test.mjs` (verification status in
+  [PROGRESS.md](PROGRESS.md)).
 - Engineering foundation: corpus benchmark, docs system with drift checks,
   brand module, compatibility aliases, migration guide.
 
 ## Next — milestone 7
 
-All app roadmap milestones through the PDF/A-4e engineering profile are
-implemented in the working tree (verification pending; see
-[PROGRESS.md](PROGRESS.md)). Follow-on feature milestones are tracked in the
-app's roadmap; the candidates below remain deliberate later work.
+All app roadmap milestones through the PDF/A-4e engineering profile (including
+3D model annotations), running page headers, HTTP contract profiles, and
+offline receipt verification are implemented in the working tree (verification
+pending; see [PROGRESS.md](PROGRESS.md)). Follow-on feature milestones are
+tracked in the app's roadmap; the candidates below remain deliberate later
+work.
 
 ## Later
 

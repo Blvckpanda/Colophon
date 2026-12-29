@@ -13,7 +13,7 @@ current state.
 | PDF/A-2b-shaped archive output | `--pdfa` / `--profile archive` | pdfaid XMP + `GTS_PDFA1` OutputIntent bound to the vendored sRGB profile | Shipped; measured fully compliant on artifacts tried |
 | PDF/UA-2 | `--tagged2` / `--profile accessible2` | PDF 2.0 header, pdfuaid:part 2/rev 2024 XMP, single Document root in the PDF 2.0 namespace, FENote notes, Associated Files (MathML), structure destinations; veraPDF `ua2` gate | Shipped; validator-gated fail-closed |
 | PDF/A-4 and PDF/A-4f | `--pdfa4` / `--pdfa4f` / `--profile archive4` | PDF 2.0 header, pdfaid:part 4/rev 2020 XMP (`conformance F` for 4f), trailer `/Info` omitted without `/PieceInfo` (ISO 19005-4 §6.1.3), sRGB OutputIntent, embedded-font preflight (including Form XObjects), sorted `/EmbeddedFiles` name tree; veraPDF `4`/`4f` gate | Shipped; validator-gated fail-closed |
-| PDF/A-4e engineering | `--pdfa4e` / `--profile archive4e` | PDF 2.0 header, pdfaid:part 4/rev 2020/`conformance E` XMP, trailer `/Info` omitted without `/PieceInfo`, sRGB OutputIntent, embedded-font preflight, engineering-file Associated Files with MIME subtype + F/UF/EF + valid `AFRelationship`, 3D stream U3D/PRC and Annex B annotation-type preflight; veraPDF `4e` gate | Shipped; validator-gated fail-closed |
+| PDF/A-4e engineering | `--pdfa4e` / `--profile archive4e` | PDF 2.0 header, pdfaid:part 4/rev 2020/`conformance E` XMP, trailer `/Info` omitted without `/PieceInfo`, sRGB OutputIntent, embedded-font preflight, engineering-file Associated Files with MIME subtype + F/UF/EF + valid `AFRelationship`, 3D stream U3D/PRC and Annex B annotation-type preflight; source HTML `data-engineering-model` `.u3d`/`.prc` references embedded as `/Subtype /3D` annotations with `/3DD` and `/AFRelationship /Source`; veraPDF `4e` gate | Shipped; validator-gated fail-closed |
 | Combined PDF/A-4/4e + PDF/UA-2 | `--profile archive4`/`archive4e --tagged2` (or both flags) | Both PDF 2.0 tails and XMP claims together; both veraPDF flavours must pass | Shipped; allowed only when both validations pass |
 | PDF/X-4 / PDF/X-6 | `--profile print` / `--print` + `--pdfx X-4\|X-6` | GTS_PDFX OutputIntent with embedded ICC profile, PDF/X XMP (`pdfxid:GTS_PDFXVersion`, `pdf:Trapped`, title), bleed/trim/crop boxes, background-matched DeviceRGB bleed fill (inside `BleedBox` only) and DeviceCMYK crop marks, optional spot-color Separation rewrite, optional prepress imposition (fixed N-up grid or saddle-stitch booklet with gutter and per-placement crop ticks; plan recorded in result, receipt, and preflight), structural preflight; optional external `--pdfx-validator` (fail-closed when configured). `X-4` uses `%PDF-1.6` (ISO 15930-7) with `/Trapped /False` in `/Info`; `X-6` uses `%PDF-2.0` (ISO 15930-9) and omits trailer `/Info` without `/PieceInfo` | Shipped; preflight always recorded, external validator optional |
 | Factur-X / ZUGFeRD | `--profile einvoice` / `--einvoice` + `--einvoice-xml <file>` or `--invoice-data <file>` | PDF/A-3b archival path: embedded CII XML (caller XML or authored from JSON/HTML invoice data at `MINIMUM`/`EN 16931` with validated seller, buyer, line, tax and total fields) as `factur-x.xml` with `/AFRelationship /Alternative`, PDF/A-3b + Factur-X extension schema XMP (`fx:DocumentType`, `DocumentFileName`, `Version`, `ConformanceLevel`), inferred conformance recorded in the result and receipt, sRGB `GTS_PDFA1` intent; structural preflight; **mandatory veraPDF `3b` + Mustangproject gates** | Shipped; validator-gated fail-closed |
@@ -146,6 +146,12 @@ artifact.
 - `--pdfa4`: flow only (profile `archive4` sets flow).
 - `--pdfa4e`: flow only (profile `archive4e` sets flow); PDF/A-4e engineering
   conformance with pdfaid:conformance E and engineering-file Associated Files.
+  Local `.u3d`/`.prc` files referenced from source HTML with
+  `data-engineering-model` are embedded as PDF 3D annotations (3D stream,
+  `/3DD`, appearance stream, and an Associated File carrying
+  `/AFRelationship /Source`); unsupported formats, missing files and path
+  escapes are refused, and URL/service inputs need model data captured in a
+  bundle snapshot.
 - `--tagged2`: flow only (profile `accessible2` sets flow).
 - `--tagged` + `--pdfa`: refused (PDF 1.7 one-claim XMP constraint).
 - `--tagged` + `--tagged2` / `--pdfa` + `--pdfa4`/`--pdfa4e` / `--pdfa4`/`--pdfa4e` + `--tagged` /
@@ -171,7 +177,8 @@ PDF/A-4, PDF/UA-2, print and e-invoice profiles: `standards-pdfua1`,
 (`print`), and `standards-facturx` (`einvoice`). Validator-gated cases skip
 with an exact reason when the required validator is unavailable (veraPDF for
 `archive4`/`accessible2`/`einvoice`, Mustangproject as well for `einvoice`).
-The PDF/A-4e profile is covered by its own pure and browser-backed tests in
+The PDF/A-4e profile (including local `data-engineering-model` `.u3d`/`.prc`
+3D annotations) is covered by its own pure and browser-backed tests in
 `test/pdf2.test.mjs` (including the fail-closed `4e` gate) rather than a
 separate Acid case. See [ACID.md](ACID.md).
 
@@ -197,6 +204,7 @@ verapdf -f 2b out/report-a.pdf
 # PDF 2.0 profiles — Colophon runs the validator gate itself
 colophon report.html --profile archive4 --attach data.xml -o out/report-a4f.pdf
 colophon report.html --profile archive4e --attach model.step -o out/report-a4e.pdf
+colophon model.html --profile archive4e -o out/model-a4e.pdf  # <figure data-engineering-model="pump.u3d">
 colophon report.html --profile accessible2 -o out/report-ua2.pdf
 colophon report.html --profile archive4 --tagged2 -o out/report-a4ua2.pdf
 

@@ -17,6 +17,7 @@ colophon bytes <input...> [options]  # produced-PDF size audit
 colophon test <input...> [options]   # pixel-golden regression
 colophon batch <template> --data <file> [options]  # one PDF per CSV/JSON record
 colophon invoice <data.json|data.html> [options]  # author Factur-X CII XML
+colophon verify-receipt <receipt.json> --pdf <file>  # verify a receipt offline
 ```
 
 Run `colophon --help` for the generated usage text. For options that change
@@ -50,8 +51,8 @@ Exit codes:
 | Code | Meaning |
 |---|---|
 | `0` | Success (and verification passed, when enabled); for `acid`, no unexpected failure |
-| `1` | Conversion, verification, lint (`--strict`), test, acid (unexpected failure, fatal prerequisite, or `--strict` failure), or serve startup failure |
-| `2` | Bad invocation: unknown flag, missing value, contradictory options, missing input, bad acid filter |
+| `1` | Conversion, verification, lint (`--strict`), test, acid (unexpected failure, fatal prerequisite, or `--strict` failure), receipt verification mismatch, or serve startup failure |
+| `2` | Bad invocation: unknown flag, missing value, contradictory options, missing input, missing required files, bad acid filter |
 
 Progress and human-readable messages go to **stderr**. `--json` writes the
 machine-readable report as the only **stdout** content.
@@ -73,6 +74,8 @@ machine-readable report as the only **stdout** content.
 | `--page-numbers` | off | Flow-only `n / total` page numbers in the bottom margin |
 | `--toc` | off | Generate a Contents page with sheet numbers |
 | `--page-footer <text>` | none | Flow-only static running footer in the bottom margin |
+| `--page-header <text>` | none | Flow-only running header in the top margin; supports `{page}`, `{pages}`, and `{title}` placeholders (`{title}` uses `--title` or the source `<title>`; page placeholders are print-engine counters) |
+| `--skip-first-page-header` | off | With `--flow --page-header`: omit the running header on page 1 |
 | `--preset <deck\|report\|book\|invoice\|contract>` | none | Document-furniture defaults; explicit flags win |
 | `--profile <web\|document\|accessible\|archive\|archive4\|archive4e\|accessible2\|print\|einvoice>` | `web` | Contract profile; see [PROFILES.md](PROFILES.md) |
 | `--max-pages <n>` | none | Page budget: fit a bounded plan (readable shrink ladder to 90%, reflow to flow, optional alternate template) and fail verification only if still over N pages; requires verification |
@@ -84,7 +87,7 @@ machine-readable report as the only **stdout** content.
 | `--pdfa` | off | Flow-only PDF/A-2b-shaped tail (sRGB OutputIntent + pdfaid XMP) |
 | `--pdfa4` | off | Flow-only PDF 2.0 path + PDF/A-4 claim (PDF/A-4f when attachments are supplied); requires a passing veraPDF `4`/`4f` gate |
 | `--pdfa4f` | off | Claim PDF/A-4f explicitly (embedded files), with the same fail-closed `4f` gate |
-| `--pdfa4e` | off | Claim PDF/A-4e engineering conformance (`pdfaid:conformance E`, embedded fonts, engineering-file Associated Files with `AFRelationship`); requires a passing veraPDF `4e` gate |
+| `--pdfa4e` | off | Claim PDF/A-4e engineering conformance (`pdfaid:conformance E`, embedded fonts, engineering-file Associated Files with `AFRelationship`); source HTML `data-engineering-model` references to local `.u3d`/`.prc` files become 3D annotations with `/AFRelationship /Source`; requires a passing veraPDF `4e` gate |
 | `--tagged2` | off | Flow-only PDF 2.0 tagged path + PDF/UA-2 claim; requires a passing veraPDF `ua2` gate |
 | `--attach <file>` | none | With `--pdfa4`/`--pdfa4f`/`--pdfa4e` or `--tagged2`: embed a file as an Associated File (repeatable). Under `--pdfa4`, attachments select PDF/A-4f; under `--pdfa4e` CLI engineering files use `/AFRelationship /Source` |
 | `--validator <path>` | `verapdf` | veraPDF-compatible CLI used by the PDF 2.0 and einvoice (`3b`) gates (default: `COLOPHON_VERAPDF` or `verapdf` on PATH) |
@@ -165,6 +168,27 @@ invocation. See [BUNDLE.md](BUNDLE.md) for the format, guarantees and limits.
   explicit. Under 4e, CLI attachments default to `/AFRelationship /Source` and
   the tail records `pdfaid:conformance E`; the validator gate fails closed:
   missing/invalid validator or non-compliance makes verification fail and exits 1.
+- On the `--pdfa4e` / `--profile archive4e` path, an element carrying
+  `data-engineering-model` (for example
+  `<figure data-engineering-model="models/pump.u3d">`) embeds that local
+  `.u3d` or `.prc` file as a PDF 3D annotation (`/Type /3D` stream,
+  `/Subtype /3D` annotation with `/3DD`, an appearance stream, and an
+  Associated File with `/AFRelationship /Source`). Model paths (relative, or
+  absolute inside that directory) are confined to a local HTML input's real
+  directory (including symlinks), and
+  capped at 16 models / 64 MiB each; unsupported extensions, missing files and
+  path escapes fail the conversion. URL and service inputs have no local source
+  directory, while a capture bundle snapshot carries resolved model bytes for
+  replay. The annotation's 3D stream and Associated File are checked by the
+  built-in 4e preflight and the fail-closed veraPDF `4e` gate.
+- `--page-header <text>` applies to `--flow` only, requires a non-empty value,
+  and accepts `{page}`, `{pages}`, and `{title}` placeholders (`{title}`
+  resolves from `--title` or the source `<title>`; `{page}`/`{pages}` become
+  print-engine page counters in the top margin). `--skip-first-page-header`
+  omits the header on page 1 and requires `--page-header`; both are usage
+  errors (exit 2) when misused. The resolved header (with `{title}`
+  substituted; `{page}`/`{pages}` retained as per-page tokens) and skip flag
+  are recorded in the result, receipt, proof sheet, and JSON report.
 - `--email` is section-mode only; flow profiles (`document`, `accessible`,
   `archive`, `archive4`, `archive4e`, `accessible2`) conflict with `--email` unless the
   user overrides the flags.
@@ -227,6 +251,7 @@ colophon policy.html --preset contract --profile accessible
 colophon records.html --profile archive -o dist/
 
 # Receipts, proof sheets, page budget (bounded fit plan)
+colophon report.html --flow --page-header 'ACME {title} — {page} / {pages}' --skip-first-page-header -o out/report.pdf
 colophon statement.html --flow --max-pages 2 --receipt out/statement.receipt.json --proof
 colophon statement.html --max-pages 2 --fit-template compact.html --fit-slot '<!-- colophon-slot -->' --json
 colophon "docs/*.html" -o dist/ --receipt receipts/ --proof
@@ -234,6 +259,7 @@ colophon "docs/*.html" -o dist/ --receipt receipts/ --proof
 # PDF 2.0 standards pack (validator-gated fail-closed)
 colophon report.html --profile archive4 --attach data.xml --validator /opt/verapdf/verapdf
 colophon report.html --profile archive4e --attach model.step --validator /opt/verapdf/verapdf
+colophon model.html --profile archive4e --validator /opt/verapdf/verapdf  # data-engineering-model="pump.u3d"
 colophon report.html --profile accessible2 -o out/report-ua2.pdf
 colophon report.html --profile archive4 --tagged2 -o out/report-a4ua2.pdf
 
@@ -343,6 +369,28 @@ The same authoring is available to conversions with `--invoice-data <file>`
 (flow-only, inside the existing einvoice profile). The generated guideline URN
 is inferred by the e-invoice profile and recorded in the result and receipt
 (`standards.einvoice.xmlConformance` / `xmlGuideline`).
+
+## `colophon verify-receipt <receipt.json> --pdf <file>`
+
+Verifies a deterministic render receipt against the PDF it describes without
+rendering, using the pure library helper `verifyReceipt(receipt, pdfBytes)`.
+It recomputes the PDF SHA-256 and byte count and the receipt id, and checks
+the schema version, status, standards claim fields, and standards validation
+record for consistency. It does not run an external PDF validator.
+
+```bash
+colophon verify-receipt dist/report.receipt.json --pdf dist/report.pdf
+```
+
+| Option | Description |
+|---|---|
+| `--pdf <file>` | Required. Local PDF file the receipt describes. |
+
+On success the command exits `0` and prints the verified receipt id, status,
+and PDF SHA-256 to stderr. A SHA-256/byte mismatch, a tampered receipt field or
+id, an invalid status/schema, or an inconsistent standards claim prints each
+mismatch to stderr and exits `1`. Missing arguments or files exit `2`. See
+[RECEIPT.md](RECEIPT.md) for the receipt fields and check list.
 
 ## `colophon acid [options]`
 
@@ -513,10 +561,15 @@ colophon serve keys list --state-dir /var/lib/colophon
 colophon serve keys revoke <key|hash-prefix> --state-dir /var/lib/colophon
 ```
 
-Flags: `--host`, `--port`, `--concurrency`, `--offline`, `--state-dir`. `--host`
-defaults to `127.0.0.1` (env `COLOPHON_SERVE_HOST`); the Docker image passes
-`--host 0.0.0.0`. With no keys configured and no stored keys, the server refuses
-to start.
+Flags: `--host`, `--port`, `--concurrency`, `--offline`, `--state-dir`,
+`--validator`, `--facturx-validator`, `--pdfx-validator`. `--host` defaults to
+`127.0.0.1` (env `COLOPHON_SERVE_HOST`); the Docker image passes `--host
+0.0.0.0`. With no keys configured and no stored keys, the server refuses to
+start. The validator flags configure server-owned commands for jobs that
+request standards contracts; clients cannot supply validator paths, and job
+reports record the standards claims and validator verdicts (including failed
+gates). Job options, server-configured validators, and report fields are
+documented in [SERVE.md](SERVE.md).
 
 ## Environment variables
 

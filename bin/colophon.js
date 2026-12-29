@@ -34,6 +34,7 @@ const USAGE = `Usage: colophon <input...> [options]
        colophon test <input...> [--update] [--golden <dir>] [--json]
        colophon batch <template> --data <file> [options]
        colophon invoice <data.json|data.html> [options]
+       colophon verify-receipt <receipt.json> --pdf <file>
 
 Inputs are file paths, http(s) URLs, quoted glob patterns ("docs/*.html",
 "docs/**/*.html"), or "-" to read the document from stdin. Several inputs
@@ -66,6 +67,10 @@ Options:
                        wins, gaps accepted)
   --toc                Generate a Contents page with per-section sheet numbers
   --page-footer <t>   With --flow: static running footer in the bottom margin
+  --page-header <t>   With --flow: running header in the top margin; supports
+                       {page}, {pages}, and {title} placeholders
+  --skip-first-page-header
+                       With --flow --page-header: omit the header on page 1
   --tagged            With --flow: tagged (accessible) PDF — the engine's
                        structure tag tree plus the pipeline's own tail:
                        /Lang, title shown in the reader's window, and a
@@ -249,6 +254,15 @@ colophon serve (HTTP API - the first slice of a hosted tier):
   --state-dir <dir>    Opt-in durable state (env COLOPHON_SERVE_STATE_DIR): keys
                        hashed at rest, a job journal re-queued on restart,
                        and per-tenant metering that survives the process
+  --validator <path>   Server-configured veraPDF-compatible verdict CLI for
+                       PDF/A-4/4f/4e, PDF/UA-2, and e-invoice jobs (clients
+                       cannot supply validator paths)
+  --facturx-validator <path>
+                       Server-configured Mustangproject Factur-X CLI for
+                       e-invoice jobs
+  --pdfx-validator <path>
+                       Server-configured optional PDF/X validator CLI for
+                       print jobs
   colophon serve keys add <key:tenant> | list | revoke <key|hash-prefix>
                        Manage the durable key store (needs --state-dir)
 
@@ -342,6 +356,13 @@ colophon invoice (author Factur-X CII XML from structured invoice data):
   -o, --out <file.xml> Write the XML to a file instead of stdout
   --quiet              Suppress the written-file message on stderr
 
+colophon verify-receipt (verify a receipt against a PDF offline):
+  Recomputes the PDF SHA-256 and byte count and the receipt id, and checks the
+  schema version, status, standards claim fields, and standards validation
+  record. Exits 0 when every check matches; 1 on a mismatch or malformed
+  receipt; 2 on bad invocation or a missing file.
+  --pdf <file>         PDF file the receipt describes (required)
+
 colophon acid (Paged Media Acid Test - public versioned corpus + scorecards):
   Runs the public, versioned Acid Test corpus through one warm browser, grouped
   by layout engine (section, flow) and profile (web, document, accessible,
@@ -399,7 +420,7 @@ const SPEC = {
     '--concurrency',
     '--state-dir',
     '--layout',
-    '--fill',    '--page-footer',
+    '--fill',    '--page-footer',    '--page-header',
     '--preset',
     '--profile',
     '--max-pages',
@@ -412,6 +433,7 @@ const SPEC = {
     '--impose',
     '--gutter',
     '--spot-color',
+    '--pdf',
     '--einvoice-xml',
     '--invoice-data',
     '--einvoice-conformance',
@@ -445,6 +467,10 @@ const SPEC = {
     '--proof',
     '--allow-engine-mismatch',
     '--page-numbers',    '--toc',
+    '--skip-first-page-header',
+    '--page-header-skip-first',
+    '--no-first-page-header',
+    '--skip-first-page',
     '--a11y',
     '--minify',
     '--split',
@@ -857,6 +883,25 @@ function convertOptions() {
   if ((opts.pageFooter || opts.footerFromTitle) && !opts.flow) {
     usageError('--page-footer (and a preset running footer) applies to --flow only');
   }
+  if (args.has('--page-header')) {
+    const header = args.value('--page-header');
+    if (!String(header || '').trim()) usageError('--page-header expects a non-empty string');
+    opts.pageHeader = header;
+  }
+  if (
+    args.has('--skip-first-page-header') ||
+    args.has('--page-header-skip-first') ||
+    args.has('--no-first-page-header') ||
+    args.has('--skip-first-page')
+  ) {
+    opts.pageHeaderSkipFirst = true;
+  }
+  if (opts.pageHeaderSkipFirst && !opts.pageHeader) {
+    usageError('--skip-first-page-header requires --page-header');
+  }
+  if ((opts.pageHeader || opts.pageHeaderSkipFirst) && !opts.flow) {
+    usageError('--page-header applies to --flow only: running headers are printed in the top margin of the single flow print (pass --flow, or --layout flow)');
+  }
   if (opts.pageNumbers && !opts.flow) {
     usageError('--page-numbers applies to --flow only (section mode numbers pages itself)');
   }
@@ -1221,6 +1266,55 @@ if (positionals[0] === 'doctor') {
   process.exit(rep.summary.ok ? 0 : 1);
 }
 
+// ------------------------------------------------------- verify-receipt
+if (positionals[0] === 'verify-receipt') {
+  const { verifyReceipt } = await import('../src/receipt.js');
+  const rest = positionals.slice(1);
+  if (rest.length === 0) usageError('colophon verify-receipt needs one receipt JSON file');
+  if (rest.length > 1) usageError(`colophon verify-receipt takes one receipt JSON file, got ${rest.length}`);
+  const receiptPath = rest[0];
+  if (isUrlInput(receiptPath)) {
+    usageError(`colophon verify-receipt takes a local receipt JSON file, not a URL: ${receiptPath}`);
+  }
+  if (!fs.existsSync(receiptPath)) usageError(`receipt file not found: ${receiptPath}`);
+  if (!fs.statSync(receiptPath).isFile()) usageError(`receipt path is not a file: ${receiptPath}`);
+  const pdfArg = args.value('--pdf');
+  if (pdfArg === undefined || !String(pdfArg).trim()) {
+    usageError('colophon verify-receipt requires --pdf <file>');
+  }
+  const pdfPath = String(pdfArg);
+  if (isUrlInput(pdfPath)) {
+    usageError(`colophon verify-receipt --pdf takes a local PDF file, not a URL: ${pdfPath}`);
+  }
+  if (!fs.existsSync(pdfPath)) usageError(`PDF file not found: ${pdfPath}`);
+  if (!fs.statSync(pdfPath).isFile()) usageError(`PDF path is not a file: ${pdfPath}`);
+  let receipt;
+  try {
+    receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+  } catch (e) {
+    fail(`invalid receipt JSON ${receiptPath}: ${e && e.message ? e.message : e}`);
+  }
+  let report;
+  try {
+    report = verifyReceipt(receipt, fs.readFileSync(pdfPath));
+  } catch (e) {
+    fail(e && e.message ? e.message : String(e));
+  }
+  if (report.ok) {
+    console.error(
+      `colophon verify-receipt: verified ${path.basename(receiptPath)} against ${path.basename(pdfPath)}`
+    );
+    console.error(`  receiptId ${report.receiptId ?? '-'}`);
+    console.error(`  status ${report.status ?? '-'}`);
+    console.error(`  pdf sha256 ${report.pdfSha256 ?? '-'}`);
+    process.exit(0);
+  }
+  for (const error of report.errors) {
+    console.error(`colophon verify-receipt: ${error}`);
+  }
+  fail('receipt verification failed');
+}
+
 // ---------------------------------------------------------------- bundle
 if (positionals[0] === 'bundle') {
   const { bundle, defaultBundlePath } = await import('../src/bundle.js');
@@ -1398,10 +1492,28 @@ if (positionals[0] === 'serve') {
       'no API keys configured. Set COLOPHON_KEYS="key:tenant,key2:tenant2", or add one with `colophon serve keys add key:tenant --state-dir <dir>`.'
     );
   }
+  const readServeValidator = (flag) => {
+    if (!args.has(flag)) return undefined;
+    const value = args.value(flag);
+    if (!String(value || '').trim()) usageError(`${flag} expects a path or command`);
+    return String(value);
+  };
+  const validatorPath = readServeValidator('--validator');
+  const facturxValidatorPath = readServeValidator('--facturx-validator');
+  const pdfxValidatorPath = readServeValidator('--pdfx-validator');
   const policy = servePolicy({ concurrency, offline: args.has('--offline'), stateDir });
   let serve;
   try {
-    serve = await createServeServer({ host, port, concurrency, offline: args.has('--offline'), stateDir });
+    serve = await createServeServer({
+      host,
+      port,
+      concurrency,
+      offline: args.has('--offline'),
+      stateDir,
+      ...(validatorPath ? { validatorPath } : {}),
+      ...(facturxValidatorPath ? { facturxValidatorPath } : {}),
+      ...(pdfxValidatorPath ? { pdfxValidatorPath } : {}),
+    });
   } catch (e) {
     fail(e && e.message ? e.message : String(e));
   }

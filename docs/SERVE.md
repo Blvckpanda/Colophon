@@ -23,7 +23,7 @@ Legacy `TYMPAN_KEYS` is still read as a fallback; `COLOPHON_KEYS` wins.
 | **Quota/billing** | Per-tenant job ceiling plus a meter (submitted/succeeded/failed, pages, bytes, convert ms), persisted with `--state-dir`, reported on `/v1/me` | Plans, invoices, rate limits, fair-share |
 | **Observability** | `/healthz`, startup line, job progress | Request logs, metrics, traces |
 | **Receipts/proofs** | Not exposed through the HTTP job API; use the CLI/library | Job receipts/proofs as downloadable artifacts |
-| **Standards flags** | Not exposed as job options (jobs do not accept `tagged`, `pdfa`, `pdfa4`, `tagged2`, attachments, or contract `profile`; the PDF 2.0 validator gate is CLI/library-only); `maxPages` is accepted and jobs get the bounded shrink/reflow fit plan | Expose validator-gated profiles and attachment/validator options over HTTP |
+| **Standards contracts** | Contract profiles, PDF 2.0 claims, and attachments may be requested as job options; clients cannot supply validator paths. The server owns `--validator` / `--facturx-validator` / `--pdfx-validator` (and their env fallbacks), runs the same fail-closed standards gate as the CLI/library, and records claim/verdict data in each job report (including failed gates). `maxPages` is accepted and jobs get the bounded shrink/reflow fit plan | Purchase orders / receipt artifacts, per-plan validator quotas |
 
 It is a spike with production-shaped seams; those seams show where a paid
 tier's hard questions live.
@@ -97,18 +97,43 @@ the project does not already ship.
 `selector`, `format`, `orientation`, `margins`, `contentWidth`, `background`,
 `probe`, `outline`, `title`, `author`, `subject`, `teaser`, `waitFor`,
 `waitTimeout`, `targetFill`, `flow`, `pageNumbers`, `layout`, `fill`, `toc`,
-`pageFooter`, `preset`, and `maxPages`. Anything else is dropped
-(`allowNet` and `offline` are dropped because the server owns policy; `profile`,
-`pdfa`, `pdfa4`, `pdfa4Conformance`, `tagged`, `tagged2`, `print`, `pdfx`,
-`bleed`, `cropMarks`, `spotColors`, `iccProfile`, `einvoice`, `einvoiceXml`,
-`attachments`, and `validatorPath`/`facturxValidatorPath`/`pdfxValidatorPath`
-are dropped so standards tails and validator gates are not reachable over HTTP;
-`fit` is dropped so alternate templates are not accepted
-over HTTP). A `maxPages` job gets the bounded shrink/reflow fit plan.
+`pageFooter`, `pageHeader`, `pageHeaderSkipFirst`, `preset`, and `maxPages`.
+Contract options are also accepted: `profile` (any of `web`, `document`,
+`accessible`, `archive`, `archive4`, `archive4e`, `accessible2`, `print`,
+`einvoice`), the PDF 2.0 claims `pdfa4`, `pdfa4Conformance` (`4`/`4e`/`4f`),
+and `tagged2`, and `attachments` (the same `{ name, data, encoding?, mimeType?,
+description?, afRelationship? }` objects as the library; validated before
+queueing, including against the profile's claim defaults). For the `einvoice`
+profile the optional `einvoiceXml` / `invoiceData` / `einvoiceConformance`
+inputs are accepted as well. Unknown design options are dropped; a bad
+`profile`, malformed claims/attachments, or a conflicting contract is a `400`
+before a job is queued.
+
+**Validator paths are server-owned.** A client that sends `validatorPath`,
+`facturxValidatorPath`, `pdfxValidatorPath`, or `mustangPath` in `options` gets
+`400` ("validator paths are server-configured"), not a silent drop, so a tenant
+cannot choose a binary for the host to execute. Configure the server with
+`colophon serve --validator <verapdf> --facturx-validator <mustang>
+--pdfx-validator <pdfx>` or the `COLOPHON_VERAPDF` / `COLOPHON_MUSTANG` /
+`COLOPHON_PDFX_VALIDATOR` environment variables (the equivalent
+`createServeServer({ validatorPath, facturxValidatorPath, pdfxValidatorPath })`
+options exist for embedding). Server paths never appear in public job
+responses or reports. Network policy (`allowNet` and `offline`) is dropped
+because the server owns policy; `fit` is dropped so alternate templates are not
+accepted over HTTP. A `maxPages` job gets the bounded shrink/reflow fit plan;
 `contentWidth` can narrow the layout but is capped at the printable column, so a
 tenant cannot ask for a page Chromium would have to scale down.
 
-Status codes: `400` bad request (including "never a server file path"), `401`
+A job report carries `profile`, the applied `standards` tails (`tagged`, `pdfa`,
+`pdfa4`, `tagged2`, `print`, `einvoice`), `standardsValidation` (the full
+fail-closed gate record), `claims`, and a compact `verdict` (`ok`, `validator`,
+`claims`, `findings`, `error`). A standards-gate failure makes the job
+**failed** and keeps the report available through `GET /v1/jobs/:id`; the PDF
+route still returns `409` for a failed job. The job error names the failed
+claim/verdict, not a server path.
+
+Status codes: `400` bad request (including "never a server file path", bad
+profile/claims/attachments, and client-supplied validator paths), `401`
 missing/invalid key, `404` unknown route or another tenant's job, `405` wrong
 method, `409` PDF requested before the job is done, `413` body over the limit
 (2 MB), `429` tenant over its job ceiling, `503` the queue is full.
@@ -145,6 +170,9 @@ correctness guard, not a substitute for one.
 | `COLOPHON_SERVE_HOST` | Bind address (default `127.0.0.1`; `--host` overrides) |
 | `COLOPHON_SERVE_CONCURRENCY` | Jobs in flight (default 2; `--concurrency` overrides) |
 | `COLOPHON_SERVE_STATE_DIR` | Opt-in durable state dir (`--state-dir` overrides); absent = pure spike, nothing written |
+| `COLOPHON_VERAPDF` | Server-owned veraPDF-compatible validator for PDF 2.0 / PDF/A-3b standards jobs (`--validator` overrides) |
+| `COLOPHON_MUSTANG` | Server-owned Mustangproject Factur-X validator for `einvoice` jobs (`--facturx-validator` overrides) |
+| `COLOPHON_PDFX_VALIDATOR` | Optional server-owned external PDF/X validator for `print` jobs (`--pdfx-validator` overrides) |
 | `COLOPHON_CHROMIUM` | Path to a Chrome/Chromium executable (else the Playwright cache) |
 
 Legacy `TYMPAN_*` names are still read as fallbacks.
@@ -164,7 +192,7 @@ Legacy `TYMPAN_*` names are still read as fallbacks.
    tenant submitting hostile HTML or URLs.
 6. Per-job resource limits / process isolation beyond the current single Node
    process, and reverse-proxy timeouts.
-7. Receipts and proof sheets for hosted jobs, and exposing the validator-gated
-   PDF 2.0 standards profiles over HTTP.
+7. Receipts and proof sheets for hosted jobs (job reports already carry standards
+   claims/verdicts).
 8. A pricing question answered with the corpus numbers ([BENCHMARKS.md](BENCHMARKS.md)):
    what a page costs in CPU time and bytes, measured, not guessed.

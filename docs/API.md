@@ -57,6 +57,7 @@ options are described in [CLI.md](CLI.md); library-only options are:
 | `pdfa4` / `pdfa4Conformance` | Flow-only PDF/A-4 claim (`4`, `4e`, or `4f`); validator-gated fail-closed with veraPDF flavours `4`/`4e`/`4f`. `attachments` auto-select `4f` unless `4e` is explicit |
 | `tagged2` | Flow-only PDF/UA-2 claim; validator-gated fail-closed. Allowed combined with `pdfa4` (including `4e`) only when both validators pass |
 | `attachments` | Files embedded as Associated Files (`[{ name, data, encoding?, mimeType?, description?, afRelationship? }]`); requires `pdfa4` or `tagged2`. Under 4e engineering files carry a valid `AFRelationship` (`Source`/`Data`/`Supplement`/...), plus F/UF/EF and a MIME subtype |
+| `pageHeader` / `pageHeaderSkipFirst` | Flow-only running header in the top margin; supports `{page}`, `{pages}`, and `{title}` (title resolves from `title` or source `<title>`, page tokens are print-engine counters). `pageHeaderSkipFirst: true` omits it on page 1 and requires `pageHeader`. Recorded as the resolved template (title substituted, page tokens retained) and skip boolean on the result, receipt, proof sheet, and JSON report |
 | `validatorPath` / `validatorTimeoutMs` | External veraPDF-compatible CLI and timeout for the PDF 2.0 and einvoice (`3b`) gates (default `COLOPHON_VERAPDF` or `verapdf`) |
 | `print` / `pdfx` / `bleed` / `cropMarks` | Flow-only PDF/X print contract (`X-4` default or `X-6`; bleed 0..2 in, default 0.125; crop marks default true) |
 | `iccProfile` / `iccProfileName` | Base64-encoded custom ICC output profile and display name for print (default vendored sRGB) |
@@ -72,6 +73,20 @@ options are described in [CLI.md](CLI.md); library-only options are:
 | `executablePath` | Explicit Chromium executable path |
 | `onProgress` | `(event, data) => void` |
 | `perInput` | In `convertMany` only: per-input option overrides |
+
+On the `pdfa4` + `pdfa4Conformance: '4e'` path, elements in a local source HTML
+document carrying `data-engineering-model` (for example
+`<figure data-engineering-model="models/pump.u3d">`) have their local `.u3d` or
+`.prc` file embedded as a PDF 3D annotation: a `/Type /3D` stream (`Subtype`
+`U3D`/`PRC`), a `/Subtype /3D` annotation with `/3DD`, `/Rect`, Print flag,
+appearance stream and `/AF` Associated File carrying
+`/AFRelationship /Source`. Local paths (relative, or absolute inside that
+directory) are confined to the source document's real directory (symlinks
+included), capped at 16 models and 64 MiB each, and reject unsupported
+extensions, missing files and escapes. The source file must be a local input;
+capture bundles inline resolved model bytes for replay. Annotation placement
+and output bytes are deterministic, and model names/descriptions/bytes enter
+the input content hash when present.
 
 `convert` applies `options.preset` and then `options.profile` before rendering;
 explicit values win through nullish merging. `maxPages` requires verification.
@@ -95,6 +110,10 @@ throw before launching a browser.
   and ladder, skipped strategies, per-section overflow reasons);
 - `pages`, `quality`, `audit`;
 - `verification` (shape depends on layout; includes `pageBudget` when set);
+- flow furniture: `pageNumbers`, `pageFooter`, `pageHeader` (resolved template:
+  `{title}` substituted; `{page}`/`{pages}` retained as per-page tokens), and
+  `pageHeaderSkipFirst`; the same header fields appear in the JSON report,
+  receipt, and proof sheet;
 - `pdfa4` / `tagged2` tail records when requested (`pdfa4` carries `claim`, `part`, `rev`, `conformance`, `flavour`, including `PDF/A-4e` with `conformance: 'E'` and `flavour: '4e'`), and `standardsValidation`
   (the fail-closed validator gate: `{ ok, validator: { name, version },
   claims, findings, error, preflight, structure }`, plus
@@ -280,7 +299,7 @@ const opts = applyProfile('accessible', applyPreset('book', {}));
 
 ```js
 import {
-  buildReceipt, writeReceipt,
+  buildReceipt, writeReceipt, verifyReceipt,
   buildProofSheetPdf, writeProofSheet,
   sha256Hex, applyPageBudget,
   RECEIPT_SCHEMA_VERSION,
@@ -291,6 +310,7 @@ import {
 |---|---|
 | `buildReceipt(result, meta?)` | Returns the deterministic receipt object; reads the finished PDF to hash it. `meta` accepts `{ input, renderedAt }`. |
 | `writeReceipt(result, meta, outPath)` | Writes pretty JSON (creating parent dirs) and returns `{ path, receipt }`. |
+| `verifyReceipt(receipt, pdfBytes)` | Pure; verifies a parsed receipt against the PDF bytes (SHA-256, byte count, receipt id, schema, status, standards claims, standards validation consistency). Returns `{ ok, receiptId, expectedReceiptId, pdfSha256, status, checks, errors }` without filesystem or validator access. |
 | `buildProofSheetPdf(receipt)` | Async; returns the one-page proof PDF bytes. |
 | `writeProofSheet(result, meta, outPath, receipt?)` | Async; writes the proof PDF using the supplied receipt or a freshly built one. Returns `{ path, receipt, bytes }`. |
 | `sha256Hex(value)` | Lowercase SHA-256 hex of a string or bytes. |
@@ -298,14 +318,15 @@ import {
 | `prepareFit(fit, maxPages)` | Pure; validates/normalizes fit options and materializes the alternate template's slot. |
 | `buildCandidates`, `pickBestAttempt`, `overflowReasons`, `buildFitRecord` | Pure page-budget fit-plan arithmetic: candidate order, selection, per-section overflow reasons, recorded plan. |
 | `FIT_FLOOR`, `FIT_LADDER`, `FIT_STRATEGIES`, `DEFAULT_FIT_SLOT`, `MAX_FIT_ATTEMPTS` | Readable floor (0.9), fixed ladder, strategy names, default slot marker, and attempt cap. |
-| `normalizePdf2Options`, `normalizeAttachments`, `applyPdf2Tail`, `applyPdf2Destinations`, `inspectEngineeringContent`, `checkPdf2Structure` | PDF 2.0 claim validation, attachment normalization, structured tail, structure destinations, PDF/A-4e engineering inspection (3D streams/annotations), and structural preflight. |
+| `normalizePdf2Options`, `normalizeAttachments`, `applyPdf2Tail`, `applyPdf2Destinations`, `inspectEngineeringContent`, `checkPdf2Structure` | PDF 2.0 claim validation, attachment normalization, structured tail, structure destinations, PDF/A-4e engineering inspection (3D streams/annotations, `/3DD`, `/AF` Source), and structural preflight. |
+| `collectPdf2SourceInPage`, `inlineEngineeringModelsInPage`, `normalizeEngineeringModels`, `resolveEngineeringModels` | Source feature collection (MathML, notes, `data-engineering-model` references), bundle-snapshot model inlining, engineering model validation, and confined local `.u3d`/`.prc` resolution. |
 | `validateWithVeraPdf`, `parseVeraPdfXml`, `claimsForPdf2`, `resolveValidatorCommand` | Fail-closed external validator runner and exact-findings parser for PDF/A-4/4f/4e, PDF/UA-2, and PDF/A-3b. |
 | `normalizePrintOptions`, `parseSpotColor`, `normalizeSpotColors`, `validateIccProfileBytes`, `buildPrintXmp`, `rewriteSpotColors`, `applyPrintTail`, `checkPrintStructure` | Print contract validation, spot-color parsing and content rewriting, ICC header validation, PDF/X XMP, tail application (output intent, boxes, bleed/marks, imposition), and structural preflight. |
 | `normalizeImposeOption`, `planImposition`, `validateImpositionPlan` | Pure imposition option parsing, N-up/booklet sheet math and page-order planning, and plan validation (arithmetic, ordering, geometry) used by print preflight. |
 | `normalizeEinvoiceOptions`, `inferFacturxConformance`, `isCrossIndustryInvoiceXml`, `buildEinvoiceXmp`, `applyEinvoiceTail`, `checkEinvoiceStructure` | Factur-X option/XML validation, conformance inference, PDF/A-3b + Factur-X XMP, embedded Alternative XML tail, and structural preflight. |
 | `parseInvoiceJson`, `parseInvoiceHtml`, `parseInvoiceSource`, `normalizeInvoiceData`, `loadInvoiceData`, `buildCrossIndustryInvoiceXml`, `FACTURX_MINIMUM_GUIDELINE`, `FACTURX_EN16931_GUIDELINE`, `INVOICE_AUTHORING_LEVELS`, `MAX_INVOICE_SOURCE_BYTES` | Factur-X CII XML authoring from JSON or HTML invoice data at the `MINIMUM` or `EN 16931` level, with required seller/buyer/line/tax/total validation and deterministic arithmetic. |
 | `parseMustangXml`, `validateWithFacturx`, `probeFacturxValidator`, `resolveFacturxCommand`, `validateWithPdfx`, `resolvePdfxCommand`, `probeValidator` | Fail-closed Mustangproject Factur-X gate, optional PDF/X external gate, and validator availability probes. |
-| `PDF2_VERSION`, `PDF2_HEADER`, `PDF2_NAMESPACE`, `PDF_A4_PART`, `PDF_A4_REV`, `PDF_A4F_CONFORMANCE`, `PDF_A4E_CONFORMANCE`, `PDF_UA2_VERSION`, `PDF_UA2_REV`, `AF_RELATIONSHIPS`, `VALIDATOR_NAME`, `FACTURX_FILENAME`, `FACTURX_VERSION`, `FACTURX_NAMESPACE`, `FACTURX_CONFORMANCE_LEVELS`, `PDFX_STANDARDS`, `PRINT_OUTPUT_INTENT` | PDF 2.0, Factur-X, and print identification/namespace/relationship and validator constants. |
+| `PDF2_VERSION`, `PDF2_HEADER`, `PDF2_NAMESPACE`, `PDF_A4_PART`, `PDF_A4_REV`, `PDF_A4F_CONFORMANCE`, `PDF_A4E_CONFORMANCE`, `PDF_UA2_VERSION`, `PDF_UA2_REV`, `AF_RELATIONSHIPS`, `ENGINEERING_MODEL_FORMATS`, `MAX_ENGINEERING_MODELS`, `MAX_ENGINEERING_MODEL_BYTES`, `VALIDATOR_NAME`, `FACTURX_FILENAME`, `FACTURX_VERSION`, `FACTURX_NAMESPACE`, `FACTURX_CONFORMANCE_LEVELS`, `PDFX_STANDARDS`, `PRINT_OUTPUT_INTENT` | PDF 2.0, engineering model, Factur-X, and print identification/namespace/relationship and validator constants. |
 | `buildInspectorReport`, `buildLayoutTrace`, `formatLayoutTrace`, `writeLayoutTrace`, `traceFileName` | Page-layout inspector model from existing measurements; standalone layout trace (schema `colophon-layout-trace`), serialization, and file write. |
 | `buildPageBoxes`, `predictedPdfTag`, `headingLevel`, `linkFindings`, `collectInspectorInPage` | Page/margin/content box geometry, expected PDF tag mapping, finding-to-DOM linking, and the serialized in-page element collector. |
 | `INSPECTOR_SCHEMA`, `INSPECTOR_TRACE_SCHEMA`, `INSPECTOR_VERSION`, `INSPECTOR_MAX_ELEMENTS` | Inspector/trace schema and version constants, and the per-page element cap. |
@@ -481,14 +502,21 @@ COLOPHON_KEYS="key_live_abc:acme" colophon serve --port 8080
 
 A job request never accepts a server file path. `options` may include design
 values plus `flow`, `pageNumbers`, `layout`, `fill`, `toc`, `pageFooter`,
-`preset`, and `maxPages`. Network policy (`offline`, `allowNet`) is owned by the
-server and is dropped from client options. A `maxPages` job gets the bounded
-shrink/reflow fit plan; `fit.alternateTemplate` is not exposed over HTTP in
-0.10.0. Standards flags (`tagged`, `pdfa`, `pdfa4`, `tagged2`, `print`,
-`einvoice`), contract profiles, attachments, the validator gates, and
-receipts/proofs are not exposed through the HTTP job API in 0.10.0. The same
-applies to `--pdfa4e` / `archive4e` (represented by `pdfa4` +
-`pdfa4Conformance: '4e'` in the library).
+`pageHeader`, `pageHeaderSkipFirst`, `preset`, and `maxPages`, and contract
+options: `profile` (`web`, `document`, `accessible`, `archive`, `archive4`,
+`archive4e`, `accessible2`, `print`, `einvoice`), PDF 2.0 claims (`pdfa4`,
+`pdfa4Conformance`, `tagged2`), `attachments`, and the einvoice inputs
+`einvoiceXml` / `invoiceData` / `einvoiceConformance`. Network policy
+(`offline`, `allowNet`) is owned by the server and dropped from client options;
+`fit.alternateTemplate` remains unexposed. Bad profiles, claims, attachments,
+or conflicting contracts return `400` before queueing. Validator paths are
+server-owned (`validatorPath`, `facturxValidatorPath`, `pdfxValidatorPath`,
+`mustangPath` supplied by a client return `400`); the server passes its
+configured `--validator` / `--facturx-validator` / `--pdfx-validator` commands
+(or env fallbacks) to the same fail-closed gates as the CLI, and every job
+report records `profile`, `standards`, `standardsValidation`, `claims`, and the
+compact `verdict` — including for failed-gate jobs. Receipts/proofs are still
+not exposed through the HTTP job API in 0.10.0.
 
 A job that converts but fails its own verification is reported as **failed**:
 the contract is a verified PDF, not merely a PDF.

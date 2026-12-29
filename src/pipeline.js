@@ -50,7 +50,7 @@ import { downscaleImagesInPage, mergeFooter } from './email.js';
 import { armRequestPolicy } from './security.js';
 import { finalizePdf, applyDeterministicMetadata, dedupeIdenticalStreams, writeOutline } from './finalize.js';import { minifyPdf } from './minify.js';import { stampPdf } from './stamp.js';
 import { splitPdf } from './split.js';
-import { buildFlowDocument, printFlow, analyzeFlowPdf, verifyFlow, mapSectionsToPages, flowOutlineEntries } from './flow.js';
+import { buildFlowDocument, printFlow, analyzeFlowPdf, verifyFlow, mapSectionsToPages, flowOutlineEntries, resolvePageHeader } from './flow.js';
 import { PDF_A_PART, PDF_A_CONFORMANCE } from './tagged.js';
 import { inlineLocalAssets } from './assets.js';
 import { estimateTocPages, buildTocHtml } from './toc.js';
@@ -62,6 +62,8 @@ import {
   PDF_A4F_CONFORMANCE,
   PDF_A4E_CONFORMANCE,
   collectPdf2SourceInPage,
+  inlineEngineeringModelsInPage,
+  resolveEngineeringModels,
   normalizePdf2Options,
 } from './pdf2.js';
 import { normalizePrintOptions, normalizeImposeOption, PRINT_DEFAULT_GUTTER_IN } from './print.js';
@@ -174,6 +176,24 @@ export async function loadAndExtract(browser, inputPath, selector, opts = {}) {
   // asks for it: `colophon lint --a11y`. Nothing here changes output either.
   const a11y = opts.auditA11y ? await page.evaluate(auditAccessibilityInPage) : null;
   const pdf2Source = opts.collectPdf2 ? await page.evaluate(collectPdf2SourceInPage) : null;
+  if (pdf2Source && opts.collectEngineeringModels) {
+    try {
+      pdf2Source.models = resolveEngineeringModels(pdf2Source.models || [], {
+        baseDir: opts.localAssetRoot,
+      });
+      if (opts.capture && pdf2Source.models.length) {
+        await page.evaluate(
+          inlineEngineeringModelsInPage,
+          pdf2Source.models.map((m) => ({ name: m.name, data: m.bytes.toString('base64') }))
+        );
+      }
+    } catch (err) {
+      await page.close().catch(() => {});
+      throw err;
+    }
+  } else if (pdf2Source) {
+    pdf2Source.models = [];
+  }
   const footerHtml = await page.evaluate(() => {
     // Trailing band that becomes part of the last page. Ordered: deck-style
     // centered block, semantic <footer>, landing-style trailing .footer div
@@ -633,6 +653,22 @@ export function hashInput(inputPath, options) {
   // fill presets never reached the digest: two competing configurations
   // could report the same input hash. This line must execute.
   if (options.flow) h.update('flow\0' + (options.pageNumbers ? 'page-numbers' : ''));
+  if (
+    options.flow &&
+    (options.pageHeader != null ||
+      options.pageHeaderSkipFirst ||
+      options.skipFirstPageHeader ||
+      options.pageHeaderSkipFirstPage ||
+      options.skipFirstPage)
+  ) {
+    h.update(
+      'page-header\0' +
+        JSON.stringify({
+          text: options.pageHeader ?? null,
+          skipFirst: !!(options.pageHeaderSkipFirst || options.skipFirstPageHeader || options.pageHeaderSkipFirstPage || options.skipFirstPage),
+        })
+    );
+  }
 
   // W2/W3 options change bytes too, but they are all opt-in: hashing them
   // only when set keeps the digest (and therefore every byte) of a default
@@ -849,6 +885,29 @@ export async function convert(inputPath, raw = {}) {
   // furniture (book/contract/invoice) without either silently winning.
   let options = raw.preset ? applyPreset(raw.preset, raw) : raw;
   options = applyProfile(options.profile, options);
+  // Flow-only running header: validate options and normalize the skip-first
+  // aliases before any render work. {title} resolves at print time once the
+  // source document's title is known; {page}/{pages} stay print-engine counters.
+  {
+    const headerSkipFirst = options.pageHeaderSkipFirst ?? options.skipFirstPageHeader ?? options.pageHeaderSkipFirstPage ?? options.skipFirstPage ?? false;
+    if (options.pageHeader != null) {
+      if (typeof options.pageHeader !== 'string') {
+        throw new Error('pageHeader must be a string');
+      }
+      if (!options.pageHeader.trim()) {
+        throw new Error('pageHeader must be a non-empty string');
+      }
+      if (typeof headerSkipFirst !== 'boolean') {
+        throw new Error('pageHeaderSkipFirst must be a boolean');
+      }
+      if (options.flow !== true) {
+        throw new Error('pageHeader applies to --flow only: running headers are printed in the top margin of the single flow print. Pass --flow (or --layout flow).');
+      }
+      options = { ...options, pageHeaderSkipFirst: headerSkipFirst };
+    } else if (headerSkipFirst) {
+      throw new Error('pageHeaderSkipFirst requires pageHeader');
+    }
+  }
   // Structured invoice data authors the CII XML before the einvoice contract
   // is validated, so the generated XML goes through the same inference,
   // preflight and receipt path as a caller-supplied --einvoice-xml.
@@ -1022,6 +1081,7 @@ export async function convert(inputPath, raw = {}) {
           waitTimeout: options.waitTimeout,
           auditA11y: !!options.auditA11y,
           collectPdf2: !!(pdf2.pdfa4 || pdf2.tagged2),
+          collectEngineeringModels: pdf2.pdfa4 && pdf2.pdfa4Conformance === '4e',
           localAssetRoot,
           ...secOpts,
         });
@@ -1063,6 +1123,28 @@ export async function convert(inputPath, raw = {}) {
       // runs of the same input with the same auto options could share a /ID
       // while producing a different number of pages.
       const hashedOpts = useFlow && !options.flow ? { ...options, flow: true } : options;
+      // Resolved source models change the output bytes too (3D streams and
+      // annotations), so fold their names/descriptions/bytes into the digest.
+      // Only when models are present, so every existing digest stays stable.
+      let effectiveContentHash = options._contentHash || hashInput(inputPath, hashedOpts);
+      if (
+        !options._contentHash &&
+        pdf2Source &&
+        Array.isArray(pdf2Source.models) &&
+        pdf2Source.models.length
+      ) {
+        const h = crypto.createHash('sha256');
+        h.update(effectiveContentHash);
+        for (const model of pdf2Source.models) {
+          h.update('\0engineering-model\0');
+          h.update(String(model.name || ''));
+          h.update('\0');
+          h.update(String(model.description || ''));
+          h.update('\0');
+          h.update(model.bytes);
+        }
+        effectiveContentHash = h.digest('hex').slice(0, 16);
+      }
       const docOpts = {
         title: options.title || docTitle || null,
         author: options.author || null,
@@ -1077,7 +1159,7 @@ export async function convert(inputPath, raw = {}) {
         bgColor: cssColorToRgb(background),
         // Replay supplies the captured content hash: the snapshot temp path is
         // not the original input, and the PDF /ID + keyword must match exactly.
-        contentHash: options._contentHash || hashInput(inputPath, hashedOpts),
+        contentHash: effectiveContentHash,
         offline: options.offline,
         allowNet: options.allowNet,
         capture: options._capture || null,
@@ -1089,6 +1171,11 @@ export async function convert(inputPath, raw = {}) {
       // page record is measured from that file rather than from the DOM (the
       // DOM has no idea where Chromium broke the pages).
       const runningFooter = options.pageFooter || (options.footerFromTitle && docTitle ? docTitle : null);
+      const headerTitle = options.title || docTitle || '';
+      const runningHeader = options.pageHeader != null
+        ? resolvePageHeader(options.pageHeader, headerTitle)
+        : null;
+      const pageHeaderSkipFirst = options.pageHeaderSkipFirst === true;
       let flowCandidateSeq = 0;
 
       /** Print one complete flow candidate and analyze its pages. */
@@ -1099,6 +1186,9 @@ export async function convert(inputPath, raw = {}) {
           buildFlowDocument(template, bodyHtml, {
             pageNumbers: !!options.pageNumbers,
             pageFooter: runningFooter,
+            pageHeader: options.pageHeader ?? null,
+            pageHeaderTitle: headerTitle,
+            pageHeaderSkipFirst,
             fill: options.fill,
             lang: sourceLang,
           });
@@ -1132,6 +1222,9 @@ export async function convert(inputPath, raw = {}) {
           buildFlowDocument(template, bodyHtml, {
             pageNumbers: !!options.pageNumbers,
             pageFooter: runningFooter,
+            pageHeader: options.pageHeader ?? null,
+            pageHeaderTitle: headerTitle,
+            pageHeaderSkipFirst,
             fill: options.fill,
             lang: sourceLang,
           });
@@ -1531,6 +1624,8 @@ export async function convert(inputPath, raw = {}) {
           a11y,
           pageNumbers: !!options.pageNumbers,
           pageFooter: runningFooter || null,
+          pageHeader: runningHeader ?? null,
+          pageHeaderSkipFirst,
           toc: tocInfo,
           fillPolicy: fillPolicy,
           ...(fitPlan ? { fitPlan } : {}),
@@ -1542,6 +1637,8 @@ export async function convert(inputPath, raw = {}) {
             overflowPx: printedDom.overflowPx,
             widthPx: printedDom.widthPx,
             pageNumbers: !!options.pageNumbers,
+            pageHeader: runningHeader ?? null,
+            pageHeaderSkipFirst,
             keepTogetherBlocks: printedDom.keepTogetherBlocks,
           },
           verification,          minify: minifyResult,

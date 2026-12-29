@@ -10,9 +10,12 @@
  *     deterministic Params dates, a name-tree entry, and catalog /AF
  *     association. Attachments are sufficient data for 4f; without them the
  *     profile claims base PDF/A-4.
- *   - PDF/A-4e engineering rules: 3D streams use U3D or PRC, annotation types
- *     are restricted to the Annex B set (3D/RichMedia/Projection allowed),
- *     and engineering-file Associated Files carry a valid AFRelationship.
+ *   - PDF/A-4e engineering rules: 3D streams use U3D or PRC, source
+ *     `data-engineering-model` `.u3d`/`.prc` files become 3D annotations with
+ *     `/3DD` and an Associated File carrying `AFRelationship /Source`,
+ *     annotation types are restricted to the Annex B set
+ *     (3D/RichMedia/Projection allowed), and engineering-file Associated Files
+ *     carry a valid AFRelationship.
  *   - PDF/UA-2 structure rules the engine cannot provide: a single Document
  *     root element in the PDF 2.0 namespace (`http://iso.org/pdf2/ssn`), a
  *     root /Namespaces list, notes normalised to `/FENote` with stable IDs,
@@ -26,6 +29,8 @@
  * The source-feature collector (`collectPdf2SourceInPage`) is serialized into
  * the browser and therefore self-contained: no imports, no Node scope.
  */
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   PDFArray,
   PDFDict,
@@ -55,6 +60,14 @@ export const PDF_UA2_REV = '2024';
 /** The fixed PDF date string matching finalize.js's FIXED_DATE. */
 export const PDF2_FIXED_DATE = 'D:20000101000000Z';
 
+/** Engineering models supported by archive4e (PDF/A-4e 3D annotations). */
+export const ENGINEERING_MODEL_FORMATS = Object.freeze({
+  '.u3d': Object.freeze({ extension: '.u3d', subtype: 'U3D', mimeType: 'model/u3d' }),
+  '.prc': Object.freeze({ extension: '.prc', subtype: 'PRC', mimeType: 'application/vnd.prc' }),
+});
+export const MAX_ENGINEERING_MODELS = 16;
+export const MAX_ENGINEERING_MODEL_BYTES = 64 * 1024 * 1024;
+
 /** Allowed /AFRelationship names for Associated Files. */
 export const AF_RELATIONSHIPS = Object.freeze([
   'Source',
@@ -72,11 +85,14 @@ export const AF_RELATIONSHIPS = Object.freeze([
  * Reads only the DOM and returns a small, bounded object:
  *   - `math`: MathML elements, their source text alternative and outer HTML
  *   - `notes`: note-like elements (footnote/endnote/note/aside)
- * @returns {{math: Array<object>, notes: Array<object>}}
+ *   - `models`: elements referencing a local engineering model through
+ *     `data-engineering-model` (resolved on the archive4e path)
+ * @returns {{math: Array<object>, notes: Array<object>, models: Array<object>}}
  */
 export function collectPdf2SourceInPage() {
   const CAP_MATH = 64;
   const CAP_NOTES = 128;
+  const CAP_MODELS = 16;
   const clip = (s, n) => String(s == null ? '' : s).replace(/\s+/g, ' ').trim().slice(0, n);
   const describe = (el) => {
     const id = el.id ? `#${el.id}` : '';
@@ -120,7 +136,51 @@ export function collectPdf2SourceInPage() {
       text: clip(el.textContent, 300),
     });
   }
-  return { math, notes };
+  const models = [];
+  for (const el of Array.from(document.querySelectorAll('[data-engineering-model]'))) {
+    if (models.length >= CAP_MODELS) break;
+    const raw = el.getAttribute('data-engineering-model');
+    let desc =
+      el.getAttribute('data-engineering-description') ||
+      el.getAttribute('aria-label') ||
+      el.getAttribute('title') ||
+      el.getAttribute('alt') ||
+      '';
+    if (!desc && el.tagName.toLowerCase() === 'figure') {
+      const cap = el.querySelector('figcaption');
+      if (cap) desc = cap.textContent || '';
+    }
+    models.push({
+      index: models.length,
+      id: el.id || null,
+      describe: describe(el),
+      src: String(raw == null ? '' : raw).trim().slice(0, 1000),
+      description: clip(desc, 500) || null,
+      name: el.getAttribute('data-colophon-engineering-name') || null,
+      data: el.getAttribute('data-colophon-engineering-data') || null,
+    });
+  }
+  return { math, notes, models };
+}
+
+/**
+ * In-page capture helper (serialized into page.evaluate): attach resolved
+ * model bytes beside the source reference so a capture bundle snapshot can
+ * replay the 3D annotation without reading the original directory.
+ * @param {Array<{name: string, data: string}>} models
+ * @returns {number}
+ */
+export function inlineEngineeringModelsInPage(models) {
+  const els = Array.from(document.querySelectorAll('[data-engineering-model]'));
+  let inlined = 0;
+  for (let i = 0; i < els.length && i < models.length; i++) {
+    const model = models[i];
+    if (!model || typeof model.data !== 'string') continue;
+    els[i].setAttribute('data-colophon-engineering-name', String(model.name || ''));
+    els[i].setAttribute('data-colophon-engineering-data', model.data);
+    inlined++;
+  }
+  return inlined;
 }
 
 /** Normalize a source MathML fragment into a standalone XML document. */
@@ -231,6 +291,218 @@ export function normalizePdf2Options(options = {}) {
 /** Decode one normalized attachment's data to bytes. */
 export function attachmentBytes(att) {
   return Buffer.from(att.data, att.encoding === 'base64' ? 'base64' : 'utf8');
+}
+
+/** Format descriptor for an engineering model file name, or null. */
+export function engineeringModelFormat(name) {
+  const ext = path.extname(String(name || '')).toLowerCase();
+  return ENGINEERING_MODEL_FORMATS[ext] || null;
+}
+
+/**
+ * Validate and normalize engineering models for PDF/A-4e 3D annotations.
+ * Pure; accepts `{ name, bytes }` or `{ name, data, encoding }` entries and
+ * rejects unsupported formats, empty data and collisions before tail work.
+ * @param {Array<object>|null|undefined} list
+ * @returns {Array<{name: string, bytes: Buffer, subtype: 'U3D'|'PRC', mimeType: string, description: string|null}>}
+ */
+export function normalizeEngineeringModels(list) {
+  if (list == null) return [];
+  if (!Array.isArray(list)) throw new Error('engineeringModels must be an array');
+  if (list.length > MAX_ENGINEERING_MODELS) {
+    throw new Error(`engineeringModels supports at most ${MAX_ENGINEERING_MODELS} models`);
+  }
+  const seen = new Set();
+  return list.map((item, i) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw new Error(`engineeringModels[${i}] must be an object`);
+    }
+    let name;
+    if (item.name != null) {
+      name = typeof item.name === 'string' ? item.name.trim() : '';
+      if (!name) throw new Error(`engineeringModels[${i}].name must be a non-empty string`);
+      if (/[\/\\\0]/.test(name) || name === '.' || name === '..') {
+        throw new Error(`engineeringModels[${i}].name must be a plain file name (no path separators)`);
+      }
+    } else {
+      const rawName = item.path != null ? item.path : item.src;
+      name = typeof rawName === 'string'
+        ? String(rawName).replace(/\\/g, '/').split('/').pop().trim()
+        : '';
+      if (!name) throw new Error(`engineeringModels[${i}].name must be a non-empty string`);
+      if (/[\/\\\0]/.test(name) || name === '.' || name === '..') {
+        throw new Error(`engineeringModels[${i}].name must be a plain file name (no path separators)`);
+      }
+    }
+    const format = engineeringModelFormat(name);
+    if (!format) {
+      throw new Error(
+        `Unsupported engineering model format for "${name}": expected .u3d or .prc (PDF/A-4e 3D streams)`
+      );
+    }
+    if (seen.has(name)) {
+      throw new Error(`engineeringModels must have unique names (duplicate: ${name})`);
+    }
+    seen.add(name);
+    let bytes;
+    if (item.bytes != null) {
+      if (!(item.bytes instanceof Uint8Array)) {
+        throw new Error(`engineeringModels[${i}].bytes must be a Buffer or Uint8Array`);
+      }
+      bytes = Buffer.from(item.bytes);
+    } else if (typeof item.data === 'string') {
+      const encoding = item.encoding == null ? 'base64' : String(item.encoding);
+      if (encoding !== 'base64' && encoding !== 'utf8') {
+        throw new Error(`engineeringModels[${i}].encoding must be "base64" or "utf8"`);
+      }
+      if (encoding === 'base64' && !/^[A-Za-z0-9+/=\s]*$/.test(item.data)) {
+        throw new Error(`engineeringModels[${i}].data is not valid base64`);
+      }
+      bytes = Buffer.from(item.data, encoding === 'base64' ? 'base64' : 'utf8');
+    } else {
+      throw new Error(`engineeringModels[${i}] requires bytes or data`);
+    }
+    if (!bytes.length) throw new Error(`engineeringModels[${i}] (${name}) is empty`);
+    if (bytes.length > MAX_ENGINEERING_MODEL_BYTES) {
+      throw new Error(
+        `engineeringModels[${i}] (${name}) is larger than ${MAX_ENGINEERING_MODEL_BYTES} bytes`
+      );
+    }
+    const description = item.description == null ? null : String(item.description);
+    return { name, bytes, subtype: format.subtype, mimeType: format.mimeType, description };
+  });
+}
+
+/**
+ * Resolve `data-engineering-model` references collected from source HTML.
+ * Local paths (relative or absolute inside the source directory, symlinks
+ * included) are confined to the source document's real directory, mirroring
+ * the local-image asset rule; inline model data captured in a bundle snapshot
+ * needs no directory. `.u3d` and `.prc` only; missing, empty, oversized,
+ * escaping and unsupported references throw.
+ * @param {Array<{src?: string, name?: string|null, data?: string|null, description?: string|null}>} list
+ * @param {{baseDir?: string, maxBytes?: number, stat?: (p: string) => fs.Stats,
+ *          read?: (p: string) => Buffer, realpath?: (p: string) => string}} [io]
+ * @returns {Array<{name: string, bytes: Buffer, subtype: 'U3D'|'PRC', mimeType: string,
+ *   description: string|null, source?: string}>}
+ */
+export function resolveEngineeringModels(list, io = {}) {
+  if (list == null) return [];
+  if (!Array.isArray(list)) throw new Error('engineering models must be an array');
+  if (list.length > MAX_ENGINEERING_MODELS) {
+    throw new Error(`engineering models support at most ${MAX_ENGINEERING_MODELS} models`);
+  }
+  if (!list.length) return [];
+  const maxBytes = io.maxBytes ?? MAX_ENGINEERING_MODEL_BYTES;
+  const read = io.read || ((p) => fs.readFileSync(p));
+  const statOf = io.stat || ((p) => fs.statSync(p));
+  const realpathOf = io.realpath || ((p) => fs.realpathSync(p));
+  const seen = new Set();
+  const out = [];
+
+  for (let i = 0; i < list.length; i++) {
+    const item = list[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw new Error(`engineering model reference[${i}] must be an object`);
+    }
+    const description = item.description == null ? null : String(item.description);
+    if (typeof item.data === 'string' && item.data.trim()) {
+      const name = typeof item.name === 'string' && item.name.trim() ? item.name.trim() : '';
+      if (!name) throw new Error(`engineering model reference[${i}] is missing its file name`);
+      if (seen.has(name)) {
+        throw new Error(`engineering models must have unique names (duplicate: ${name})`);
+      }
+      seen.add(name);
+      const [model] = normalizeEngineeringModels([
+        { name, data: item.data, encoding: 'base64', description },
+      ]);
+      out.push(model);
+      continue;
+    }
+    const src = typeof item.src === 'string'
+      ? item.src.trim()
+      : typeof item.path === 'string'
+        ? item.path.trim()
+        : '';
+    if (!src) {
+      throw new Error(`engineering model reference[${i}] is missing its path (data-engineering-model)`);
+    }
+    if (src.includes('\0')) throw new Error(`engineering model path contains a NUL byte: ${src}`);
+    const windowsAbsolute = /^[A-Za-z]:[\\/]/.test(src);
+    if (/^[a-z][a-z0-9+.-]*:/i.test(src) && !windowsAbsolute) {
+      throw new Error(`Engineering model "${src}" must be a local path (no URL scheme)`);
+    }
+    const srcPath = src.replace(/\\/g, '/');
+    const format = engineeringModelFormat(srcPath);
+    if (!format) {
+      const ext = path.extname(srcPath).toLowerCase() || '(none)';
+      throw new Error(
+        `Unsupported engineering model format "${ext}" for "${src}": expected .u3d or .prc (PDF/A-4e 3D streams)`
+      );
+    }
+    if (!io.baseDir) {
+      throw new Error(
+        `Engineering model "${src}" requires a local HTML input (no source directory is available for URL, replay or service inputs)`
+      );
+    }
+    let baseReal;
+    try {
+      baseReal = realpathOf(path.resolve(io.baseDir));
+    } catch {
+      throw new Error(`Engineering model source directory not found: ${io.baseDir}`);
+    }
+    const p = path.isAbsolute(srcPath) || windowsAbsolute
+      ? path.resolve(srcPath)
+      : path.resolve(baseReal, srcPath);
+    const name = path.basename(p);
+    if (seen.has(name)) {
+      throw new Error(`engineering models must have unique names (duplicate: ${name})`);
+    }
+    seen.add(name);
+    let stat = null;
+    try {
+      stat = statOf(p);
+    } catch {
+      /* missing handled below */
+    }
+    if (!stat) throw new Error(`Engineering model "${src}" not found in the source document directory`);
+    if (typeof stat.isFile === 'function' && !stat.isFile()) {
+      throw new Error(`Engineering model "${src}" is not a regular file`);
+    }
+    if (stat.size === 0) throw new Error(`Engineering model "${src}" is empty`);
+    if (stat.size > maxBytes) {
+      throw new Error(`Engineering model "${src}" is larger than ${maxBytes} bytes`);
+    }
+    let real;
+    try {
+      real = realpathOf(p);
+    } catch {
+      throw new Error(`Engineering model "${src}" not found in the source document directory`);
+    }
+    const rel = path.relative(baseReal, real);
+    if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+      throw new Error(`Engineering model "${src}" is outside the source document directory`);
+    }
+    let bytes;
+    try {
+      bytes = Buffer.from(read(real));
+    } catch {
+      throw new Error(`Engineering model "${src}" could not be read`);
+    }
+    if (!bytes.length) throw new Error(`Engineering model "${src}" is empty`);
+    if (bytes.length > maxBytes) {
+      throw new Error(`Engineering model "${src}" is larger than ${maxBytes} bytes`);
+    }
+    out.push({
+      name,
+      bytes,
+      subtype: format.subtype,
+      mimeType: format.mimeType,
+      description,
+      source: src,
+    });
+  }
+  return out;
 }
 
 /** Read the PDF header version from bytes (null when not a PDF). */
@@ -727,19 +999,88 @@ function normalizeStructureTree(doc, opts, info) {
 }
 
 /**
- * Apply the PDF 2.0 tail pieces owned by this module: attachments, structure
- * normalization (for tagged2), notes and MathML Associated Files. Called from
- * tagged.js only for pdfa4/tagged2 outputs.
+ * Add one engineering model as a PDF 3D annotation on a page: a `/Type /3D`
+ * stream (Subtype U3D or PRC), a FileSpec Associated File with
+ * `/AFRelationship /Source` attached to the annotation (and catalog), a
+ * non-empty Rect, Print flag and an appearance Form XObject so the annotation
+ * satisfies PDF/A-4e annotation rules. Object creation order is deterministic.
+ */
+function add3DModelAnnotation(doc, model, slot) {
+  const ctx = doc.context;
+  const pages = doc.getPages();
+  if (!pages.length) throw new Error('engineering 3D annotation requires at least one page');
+  const page = pages[slot % pages.length];
+  const size = 48;
+  const baseStream = ctx.flateStream(model.bytes, {
+    Type: '3D',
+    Subtype: model.subtype,
+  });
+  const streamRef = ctx.register(baseStream);
+  const specRef = addEmbeddedFile(doc, {
+    name: model.name,
+    bytes: model.bytes,
+    mimeType: model.mimeType,
+    description: model.description || `Engineering model ${model.name}`,
+    afRelationship: 'Source',
+  });
+  const appearanceRef = ctx.register(
+    ctx.flateStream(Buffer.from('q\nQ\n', 'latin1'), {
+      Type: 'XObject',
+      Subtype: 'Form',
+      BBox: [0, 0, size, size],
+      Resources: ctx.obj({}),
+    })
+  );
+  const { width, height } = page.getSize();
+  const stack = Math.floor(slot / pages.length);
+  const margin = 12;
+  const step = size + 6;
+  const rawX = margin + (stack % 4) * step;
+  const rawY = margin + Math.floor(stack / 4) * step;
+  const x = Math.max(0, Math.min(rawX, Math.max(0, width - size)));
+  const y = Math.max(0, Math.min(rawY, Math.max(0, height - size)));
+  const label = model.description || `Engineering model ${model.name}`;
+  const annot = ctx.obj({
+    Type: 'Annot',
+    Subtype: '3D',
+    Rect: [x, y, x + size, y + size],
+    F: 4,
+    T: PDFString.of(`colophon-3d-${slot + 1}`),
+    NM: PDFString.of(`colophon-3d-${slot + 1}`),
+    Contents: PDFHexString.fromText(String(label).slice(0, 1000)),
+    '3DD': streamRef,
+    AF: [specRef],
+    AP: { N: appearanceRef },
+  });
+  const pageRef = page.ref || page.indirectReference;
+  if (pageRef) annot.set(PDFName.of('P'), pageRef);
+  const annotRef = ctx.register(annot);
+  let annots = page.node.Annots ? page.node.Annots() : null;
+  if (!annots) {
+    annots = ctx.obj([]);
+    page.node.set(PDFName.of('Annots'), annots);
+  }
+  annots.push(annotRef);
+  return { streamRef, specRef, annotRef };
+}
+
+/**
+ * Apply the PDF 2.0 tail pieces owned by this module: attachments, 3D
+ * engineering annotations (archive4e), structure normalization (for tagged2),
+ * notes and MathML Associated Files. Called from tagged.js only for
+ * pdfa4/tagged2 outputs.
  */
 export function applyPdf2Tail(doc, opts = {}) {
   const info = {
     attachments: 0,
+    engineeringModels: [],
     notes: { source: 0, tagged: 0, unmapped: 0 },
     mathml: { source: 0, attached: 0, mapped: 0 },
     structure: null,
   };
   const structure = opts.tagged2 ? normalizeStructureTree(doc, opts, info) : null;
   const attachments = Array.isArray(opts.attachments) ? opts.attachments : [];
+  const attachmentNames = new Set();
   for (const att of attachments) {
     addEmbeddedFile(doc, {
       name: att.name,
@@ -748,7 +1089,24 @@ export function applyPdf2Tail(doc, opts = {}) {
       description: att.description,
       afRelationship: att.afRelationship,
     });
+    attachmentNames.add(att.name);
     info.attachments++;
+  }
+  const wantsEngineering = opts.pdfa4 && opts.pdfa4Conformance === '4e';
+  const sourceModels = opts.sourceFeatures && Array.isArray(opts.sourceFeatures.models)
+    ? opts.sourceFeatures.models
+    : [];
+  if (wantsEngineering && sourceModels.length) {
+    const models = normalizeEngineeringModels(sourceModels);
+    for (let i = 0; i < models.length; i++) {
+      if (attachmentNames.has(models[i].name)) {
+        throw new Error(
+          `Engineering model "${models[i].name}" collides with an attachment of the same name`
+        );
+      }
+      add3DModelAnnotation(doc, models[i], i);
+      info.engineeringModels.push(models[i].name);
+    }
   }
   if (opts.pdfa4) stripTrailerInfo(doc);
   return { ...info, hasStructureRoot: !!structure };
@@ -1141,15 +1499,32 @@ const PDFA4E_ANNOTATION_SUBTYPES = Object.freeze([
 
 /**
  * Inspect PDF/A-4e engineering content: 3D streams must use U3D or PRC
- * (ISO 19005-4 §6.1.6.1), and annotation types are restricted to the Annex B
+ * (ISO 19005-4 §6.1.6.1), annotation types are restricted to the Annex B
  * set (3D, RichMedia and Projection are the 4e additions; Sound, Screen, Movie
- * and FileAttachment are not permitted in 4e).
+ * and FileAttachment are not permitted in 4e), and each 3D annotation must
+ * reference a valid 3D stream (`/3DD`) plus an Associated File carrying
+ * `/AFRelationship /Source`.
  */
 export function inspectEngineeringContent(doc) {
   const ctx = doc.context;
   const streams = [];
   const annotations = [];
   const issues = [];
+  const streamDictOf = (value) => {
+    if (value instanceof PDFRawStream) return value.dict;
+    if (value instanceof PDFDict) return value;
+    if (value instanceof PDFRef) {
+      try {
+        const looked = ctx.lookup(value);
+        if (looked instanceof PDFRawStream) return looked.dict;
+        if (looked instanceof PDFDict) return looked;
+      } catch {
+        return null;
+      }
+    }
+    if (value && value.dict instanceof PDFDict) return value.dict;
+    return null;
+  };
   for (const [, obj] of ctx.enumerateIndirectObjects()) {
     const dict = obj instanceof PDFDict ? obj : obj && obj.dict instanceof PDFDict ? obj.dict : null;
     if (!dict) continue;
@@ -1175,6 +1550,26 @@ export function inspectEngineeringContent(doc) {
     annotations.push(subtype);
     if (!PDFA4E_ANNOTATION_SUBTYPES.includes(subtype)) {
       issues.push(`annotation subtype ${subtype} is not permitted in PDF/A-4e`);
+    }
+    if (subtype === '3D') {
+      const dd = streamDictOf(annot.get(PDFName.of('3DD')));
+      if (!dd || NAME(dd.get(PDFName.of('Type'))) !== '3D') {
+        issues.push('3D annotation is missing a /3DD 3D stream');
+      }
+      const af = ARRAY(ctx, annot.get(PDFName.of('AF')));
+      let hasSource = false;
+      if (af) {
+        for (let i = 0; i < af.size(); i++) {
+          const spec = DICT(ctx, af.get(i));
+          if (spec && NAME(spec.get(PDFName.of('AFRelationship'))) === 'Source') {
+            hasSource = true;
+            break;
+          }
+        }
+      }
+      if (!hasSource) {
+        issues.push('3D annotation is missing an Associated File with AFRelationship /Source');
+      }
     }
   };
   for (const page of doc.getPages()) {

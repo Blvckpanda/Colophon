@@ -241,6 +241,13 @@ export function buildReceipt(result, meta = {}) {
       detail: `strategy ${chosen.strategy}, scale ${chosen.scale}, ${chosen.pages} page(s), budget ${fitPlan.budget}`,
     });
   }
+  if (typeof result.pageHeader === 'string' && result.pageHeader.trim()) {
+    checks.push({
+      id: 'page-header',
+      ok: true,
+      detail: `running header "${result.pageHeader}"${result.pageHeaderSkipFirst ? ', first page skipped' : ''}`,
+    });
+  }
   if (result.tagged && result.tagged.applied) {
     checks.push({
       id: 'tagged',
@@ -423,6 +430,8 @@ export function buildReceipt(result, meta = {}) {
     status,
     profile,
     layout,
+    pageHeader: typeof result.pageHeader === 'string' ? result.pageHeader : null,
+    pageHeaderSkipFirst: result.pageHeaderSkipFirst === true,
     input: {
       label: meta.input ?? null,
       contentHash,
@@ -547,6 +556,424 @@ export function writeReceipt(result, meta = {}, outPath) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify(receipt, null, 2) + '\n');
   return { path: file, receipt };
+}
+
+function showValue(value) {
+  return value === undefined ? 'undefined' : JSON.stringify(value);
+}
+
+/**
+ * Verify a receipt object against the PDF bytes it describes. Pure (no
+ * filesystem or network): callers read the JSON and PDF bytes themselves.
+ * Recomputes the PDF SHA-256 and byte count, the receipt id, and checks the
+ * schema version, status, standards claim fields, and standards validation
+ * record for consistency.
+ *
+ * @param {object} receipt parsed receipt JSON
+ * @param {Buffer|Uint8Array|string} pdfBytes PDF bytes the receipt describes
+ * @returns {{
+ *   ok: boolean,
+ *   receiptId: string | null,
+ *   expectedReceiptId: string | null,
+ *   pdfSha256: string | null,
+ *   status: string | null,
+ *   checks: Array<{id: string, ok: boolean, detail: string}>,
+ *   errors: string[]
+ * }}
+ */
+export function verifyReceipt(receipt, pdfBytes) {
+  const checks = [];
+  const errors = [];
+  const add = (id, ok, detail) => {
+    const pass = ok === true;
+    checks.push({ id, ok: pass, detail });
+    if (!pass) errors.push(detail);
+  };
+  const isObject = (value) => value != null && typeof value === 'object' && !Array.isArray(value);
+  const hasPdf = typeof pdfBytes === 'string' || pdfBytes instanceof Uint8Array;
+  const actualSha = hasPdf ? sha256Hex(pdfBytes) : null;
+  const actualBytes = hasPdf
+    ? typeof pdfBytes === 'string'
+      ? Buffer.byteLength(pdfBytes)
+      : pdfBytes.byteLength
+    : null;
+
+  if (!isObject(receipt)) {
+    add('receipt', false, 'receipt must be a JSON object');
+    add('pdf-sha256', false, hasPdf ? 'cannot check PDF SHA-256: receipt is not an object' : 'PDF bytes are required (Buffer or Uint8Array)');
+    add('pdf-bytes', false, hasPdf ? 'cannot check PDF byte count: receipt is not an object' : 'PDF bytes are required (Buffer or Uint8Array)');
+    add('schema', false, 'cannot check schemaVersion: receipt is not an object');
+    add('status', false, 'cannot check status: receipt is not an object');
+    add('receipt-id', false, 'cannot check receiptId: receipt is not an object');
+    add('standards', false, 'cannot check standards: receipt is not an object');
+    add('standards-validation', false, 'cannot check standardsValidation: receipt is not an object');
+    return {
+      ok: false,
+      receiptId: null,
+      expectedReceiptId: null,
+      pdfSha256: actualSha,
+      status: null,
+      checks,
+      errors,
+    };
+  }
+
+  // 1. Receipt shape.
+  const shapeProblems = [];
+  if (typeof receipt.schemaVersion !== 'string') shapeProblems.push('receipt.schemaVersion must be a string');
+  if (typeof receipt.receiptId !== 'string') shapeProblems.push('receipt.receiptId must be a string');
+  if (typeof receipt.status !== 'string') shapeProblems.push('receipt.status must be a string');
+  if (!isObject(receipt.output)) {
+    shapeProblems.push('receipt.output must be an object');
+  } else {
+    if (typeof receipt.output.sha256 !== 'string') shapeProblems.push('receipt.output.sha256 must be a string');
+    if (typeof receipt.output.bytes !== 'number' || !Number.isFinite(receipt.output.bytes) || receipt.output.bytes < 0) {
+      shapeProblems.push('receipt.output.bytes must be a non-negative number');
+    }
+    if (typeof receipt.output.pages !== 'number' || !Number.isFinite(receipt.output.pages) || receipt.output.pages < 0) {
+      shapeProblems.push('receipt.output.pages must be a non-negative number');
+    }
+  }
+  if (!isObject(receipt.input)) {
+    shapeProblems.push('receipt.input must be an object');
+  } else if (receipt.input.contentHash != null && typeof receipt.input.contentHash !== 'string') {
+    shapeProblems.push('receipt.input.contentHash must be a string or null');
+  }
+  if (receipt.layout != null && receipt.layout !== 'section' && receipt.layout !== 'flow') {
+    shapeProblems.push("receipt.layout must be 'section', 'flow' or null");
+  }
+  if (!isObject(receipt.standards)) shapeProblems.push('receipt.standards must be an object');
+  add('receipt', shapeProblems.length === 0, shapeProblems.length ? shapeProblems.join('; ') : 'receipt shape is valid');
+
+  // 2. Supported schema version.
+  add(
+    'schema',
+    receipt.schemaVersion === RECEIPT_SCHEMA_VERSION,
+    receipt.schemaVersion === RECEIPT_SCHEMA_VERSION
+      ? `schemaVersion ${RECEIPT_SCHEMA_VERSION} is supported`
+      : `unsupported schemaVersion ${showValue(receipt.schemaVersion)} (expected "${RECEIPT_SCHEMA_VERSION}")`
+  );
+
+  // 3. Status enum and consistency with verification, checks and the gate.
+  const validStatuses = ['passed', 'failed', 'unverified'];
+  const statusProblems = [];
+  if (!validStatuses.includes(receipt.status)) {
+    statusProblems.push(`receipt.status ${showValue(receipt.status)} must be one of ${validStatuses.join(', ')}`);
+  } else {
+    if ('verification' in receipt) {
+      if (receipt.verification == null) {
+        if (receipt.status !== 'unverified') {
+          statusProblems.push(`receipt.status is "${receipt.status}" but verification is absent (expected "unverified")`);
+        }
+      } else if (!isObject(receipt.verification)) {
+        statusProblems.push('receipt.verification must be an object or null');
+      } else {
+        const expectedStatus = receipt.verification.ok === true ? 'passed' : 'failed';
+        if (receipt.status !== expectedStatus) {
+          statusProblems.push(`receipt.status is "${receipt.status}" but verification.ok implies "${expectedStatus}"`);
+        }
+      }
+    }
+    if (receipt.status === 'passed' && Array.isArray(receipt.checks)) {
+      const failed = receipt.checks
+        .filter((check) => check && check.ok === false)
+        .map((check) => (check && typeof check.id === 'string' ? check.id : 'check'));
+      if (failed.length) {
+        statusProblems.push(`receipt.status is "passed" but check(s) failed: ${failed.join(', ')}`);
+      }
+    }
+    if (receipt.status === 'passed' && isObject(receipt.standardsValidation) && receipt.standardsValidation.ok === false) {
+      statusProblems.push('receipt.status is "passed" but standardsValidation.ok is false');
+    }
+  }
+  add(
+    'status',
+    statusProblems.length === 0,
+    statusProblems.length ? statusProblems.join('; ') : `status "${receipt.status}" is consistent with the receipt`
+  );
+
+  // 4. PDF integrity: SHA-256 and byte count.
+  const recordedSha = isObject(receipt.output) ? receipt.output.sha256 : null;
+  if (!hasPdf) {
+    add('pdf-sha256', false, 'PDF bytes are required (Buffer or Uint8Array)');
+  } else if (typeof recordedSha !== 'string') {
+    add('pdf-sha256', false, 'receipt.output.sha256 is missing or not a string');
+  } else if (recordedSha !== actualSha) {
+    add('pdf-sha256', false, `PDF SHA-256 mismatch: receipt records ${recordedSha}, PDF is ${actualSha}`);
+  } else {
+    add('pdf-sha256', true, `PDF SHA-256 matches output.sha256 (${actualSha})`);
+  }
+
+  const recordedBytes = isObject(receipt.output) ? receipt.output.bytes : null;
+  if (!hasPdf) {
+    add('pdf-bytes', false, 'PDF bytes are required (Buffer or Uint8Array)');
+  } else if (typeof recordedBytes !== 'number' || !Number.isFinite(recordedBytes)) {
+    add('pdf-bytes', false, 'receipt.output.bytes is missing or not a number');
+  } else if (recordedBytes !== actualBytes) {
+    add('pdf-bytes', false, `PDF byte count mismatch: receipt records ${recordedBytes}, PDF is ${actualBytes} bytes`);
+  } else {
+    add('pdf-bytes', true, `PDF byte count matches output.bytes (${actualBytes})`);
+  }
+
+  // 5. Receipt id: recompute the formula buildReceipt() uses.
+  let expectedReceiptId = null;
+  const idProblems = [];
+  const idFieldsPresent =
+    typeof receipt.schemaVersion === 'string' &&
+    isObject(receipt.input) &&
+    isObject(receipt.output) &&
+    typeof receipt.output.sha256 === 'string' &&
+    typeof receipt.output.pages === 'number' &&
+    Number.isFinite(receipt.output.pages) &&
+    typeof receipt.status === 'string' &&
+    (receipt.layout == null || typeof receipt.layout === 'string');
+  if (!idFieldsPresent) {
+    idProblems.push('cannot recompute receiptId: missing schemaVersion, input, output.sha256/pages, layout or status');
+  } else {
+    expectedReceiptId = 'rcpt_' + sha256Hex(JSON.stringify({
+      schemaVersion: receipt.schemaVersion,
+      contentHash: receipt.input.contentHash ?? null,
+      outputHash: receipt.output.sha256,
+      pages: receipt.output.pages,
+      layout: receipt.layout ?? null,
+      status: receipt.status,
+    })).slice(0, 24);
+    if (typeof receipt.receiptId !== 'string' || !/^rcpt_[0-9a-f]{24}$/.test(receipt.receiptId)) {
+      idProblems.push(`receipt.receiptId ${showValue(receipt.receiptId)} is missing or malformed`);
+    } else if (receipt.receiptId !== expectedReceiptId) {
+      idProblems.push(`receiptId mismatch: receipt records ${receipt.receiptId}, recomputed ${expectedReceiptId}`);
+    }
+  }
+  add(
+    'receipt-id',
+    idProblems.length === 0,
+    idProblems.length ? idProblems.join('; ') : `receiptId ${expectedReceiptId} matches the receipt fields`
+  );
+
+  // 6. Standards claim fields.
+  const standardsProblems = [];
+  const standards = isObject(receipt.standards) ? receipt.standards : null;
+  if (!standards) {
+    standardsProblems.push('receipt.standards must be an object');
+  } else {
+    const claimKeys = ['tagged', 'pdfa', 'pdfa4', 'tagged2', 'print', 'einvoice'];
+    for (const key of claimKeys) {
+      const claim = standards[key];
+      if (claim == null) continue;
+      if (!isObject(claim)) {
+        standardsProblems.push(`standards.${key} must be an object or null`);
+        continue;
+      }
+      if (claim.applied !== true) standardsProblems.push(`standards.${key}.applied must be true`);
+      if (key === 'tagged' || key === 'tagged2') {
+        if (claim.lang != null && typeof claim.lang !== 'string') {
+          standardsProblems.push(`standards.${key}.lang must be a string or null`);
+        }
+      } else if (key === 'pdfa') {
+        for (const field of ['part', 'conformance', 'profile']) {
+          if (claim[field] != null && typeof claim[field] !== 'string') {
+            standardsProblems.push(`standards.pdfa.${field} must be a string or null`);
+          }
+        }
+        if (claim.part != null && claim.part !== '2') {
+          standardsProblems.push(`standards.pdfa.part must be "2" (got ${showValue(claim.part)})`);
+        }
+        if (claim.conformance != null && claim.conformance !== 'B') {
+          standardsProblems.push(`standards.pdfa.conformance must be "B" (got ${showValue(claim.conformance)})`);
+        }
+      } else if (key === 'pdfa4') {
+        const claims = ['PDF/A-4', 'PDF/A-4f', 'PDF/A-4e'];
+        const flavours = ['4', '4e', '4f'];
+        if (claim.profile != null && typeof claim.profile !== 'string') {
+          standardsProblems.push('standards.pdfa4.profile must be a string or null');
+        }
+        if (claim.claim != null && !claims.includes(claim.claim)) {
+          standardsProblems.push(`standards.pdfa4.claim ${showValue(claim.claim)} must be one of ${claims.join(', ')}`);
+        }
+        if (claim.flavour != null && !flavours.includes(claim.flavour)) {
+          standardsProblems.push(`standards.pdfa4.flavour ${showValue(claim.flavour)} must be one of ${flavours.join(', ')}`);
+        }
+        if (claim.part != null && claim.part !== '4') {
+          standardsProblems.push(`standards.pdfa4.part must be "4" (got ${showValue(claim.part)})`);
+        }
+        if (claim.rev != null && claim.rev !== '2020') {
+          standardsProblems.push(`standards.pdfa4.rev must be "2020" (got ${showValue(claim.rev)})`);
+        }
+        if (claim.conformance != null && claim.conformance !== 'E' && claim.conformance !== 'F') {
+          standardsProblems.push(`standards.pdfa4.conformance must be "E", "F" or null (got ${showValue(claim.conformance)})`);
+        }
+        const byClaim = claim.claim === 'PDF/A-4f' ? '4f' : claim.claim === 'PDF/A-4e' ? '4e' : claim.claim === 'PDF/A-4' ? '4' : null;
+        const byFlavour = flavours.includes(claim.flavour) ? claim.flavour : null;
+        const kind = byClaim || byFlavour || (claim.conformance === 'F' ? '4f' : claim.conformance === 'E' ? '4e' : null);
+        if (!kind) {
+          standardsProblems.push('standards.pdfa4 must identify PDF/A-4, PDF/A-4f or PDF/A-4e');
+        } else {
+          if (claim.flavour != null && claim.flavour !== kind) {
+            standardsProblems.push(`standards.pdfa4.flavour ${showValue(claim.flavour)} does not match ${kind}`);
+          }
+          const expectedConformance = kind === '4f' ? 'F' : kind === '4e' ? 'E' : null;
+          if (expectedConformance != null) {
+            if (claim.conformance !== expectedConformance) {
+              standardsProblems.push(
+                `standards.pdfa4.conformance ${showValue(claim.conformance)} does not match ${kind} (expected "${expectedConformance}")`
+              );
+            }
+          } else if (claim.conformance != null) {
+            standardsProblems.push(`standards.pdfa4.conformance must be null for base PDF/A-4 (got ${showValue(claim.conformance)})`);
+          }
+        }
+      } else if (key === 'print') {
+        for (const field of ['standard', 'pdfx', 'outputIntent']) {
+          if (claim[field] != null && typeof claim[field] !== 'string') {
+            standardsProblems.push(`standards.print.${field} must be a string or null`);
+          }
+        }
+        if (claim.standard != null && claim.standard !== 'PDF/X-4' && claim.standard !== 'PDF/X-6') {
+          standardsProblems.push(`standards.print.standard must be "PDF/X-4" or "PDF/X-6" (got ${showValue(claim.standard)})`);
+        }
+        if (claim.pdfx != null && !['X-4', 'X-6'].includes(claim.pdfx)) {
+          standardsProblems.push(`standards.print.pdfx ${showValue(claim.pdfx)} must be "X-4" or "X-6"`);
+        }
+        if (claim.standard != null && claim.pdfx != null) {
+          const expected = claim.pdfx === 'X-6' ? 'PDF/X-6' : 'PDF/X-4';
+          if (claim.standard !== expected) {
+            standardsProblems.push(`standards.print.standard ${showValue(claim.standard)} does not match ${claim.pdfx} (expected "${expected}")`);
+          }
+        }
+        if (claim.spotColors != null && !Array.isArray(claim.spotColors)) {
+          standardsProblems.push('standards.print.spotColors must be an array');
+        }
+      } else if (key === 'einvoice') {
+        for (const field of ['profile', 'flavour', 'part', 'conformance', 'xmlFileName', 'xmlVersion', 'xmlConformance', 'xmlGuideline', 'afRelationship', 'outputIntent']) {
+          if (claim[field] != null && typeof claim[field] !== 'string') {
+            standardsProblems.push(`standards.einvoice.${field} must be a string or null`);
+          }
+        }
+        if (claim.part != null && claim.part !== '3') {
+          standardsProblems.push(`standards.einvoice.part must be "3" (got ${showValue(claim.part)})`);
+        }
+        if (claim.conformance != null && claim.conformance !== 'B') {
+          standardsProblems.push(`standards.einvoice.conformance must be "B" (got ${showValue(claim.conformance)})`);
+        }
+        if (claim.afRelationship != null && claim.afRelationship !== 'Alternative') {
+          standardsProblems.push(`standards.einvoice.afRelationship must be "Alternative" (got ${showValue(claim.afRelationship)})`);
+        }
+      }
+    }
+  }
+  add(
+    'standards',
+    standardsProblems.length === 0,
+    standardsProblems.length ? standardsProblems.join('; ') : 'standards claim fields are valid'
+  );
+
+  // 7. Standards validation record and its claim consistency.
+  const validationProblems = [];
+  const validation = receipt.standardsValidation ?? null;
+  if (validation != null) {
+    if (!isObject(validation)) {
+      validationProblems.push('receipt.standardsValidation must be an object or null');
+    } else {
+      if (typeof validation.ok !== 'boolean') validationProblems.push('standardsValidation.ok must be a boolean');
+      let claimEntries = null;
+      if (validation.claims != null) {
+        if (!Array.isArray(validation.claims)) {
+          validationProblems.push('standardsValidation.claims must be an array');
+        } else {
+          claimEntries = validation.claims;
+          for (let i = 0; i < claimEntries.length; i++) {
+            const entry = claimEntries[i];
+            if (!isObject(entry)) {
+              validationProblems.push(`standardsValidation.claims[${i}] must be an object`);
+              continue;
+            }
+            if (typeof entry.claim !== 'string' || !entry.claim) {
+              validationProblems.push(`standardsValidation.claims[${i}].claim must be a non-empty string`);
+            }
+            if (typeof entry.flavour !== 'string' || !entry.flavour) {
+              validationProblems.push(`standardsValidation.claims[${i}].flavour must be a non-empty string`);
+            }
+            if (typeof entry.ok !== 'boolean') {
+              validationProblems.push(`standardsValidation.claims[${i}].ok must be a boolean`);
+            }
+          }
+          if (validation.ok === true && claimEntries.some((entry) => !isObject(entry) || entry.ok !== true)) {
+            validationProblems.push('standardsValidation.ok is true but one or more claims are not ok');
+          }
+        }
+      }
+      if (standards && claimEntries) {
+        const expected = [];
+        if (isObject(standards.pdfa4)) {
+          const p4 = standards.pdfa4;
+          const kind = p4.claim === 'PDF/A-4f'
+            ? '4f'
+            : p4.claim === 'PDF/A-4e'
+              ? '4e'
+              : p4.claim === 'PDF/A-4'
+                ? '4'
+                : ['4', '4e', '4f'].includes(p4.flavour)
+                  ? p4.flavour
+                  : null;
+          if (kind) {
+            expected.push({
+              claim: kind === '4f' ? 'PDF/A-4f' : kind === '4e' ? 'PDF/A-4e' : 'PDF/A-4',
+              flavour: kind,
+            });
+          }
+        }
+        if (isObject(standards.tagged2)) expected.push({ claim: 'PDF/UA-2', flavour: 'ua2' });
+        if (isObject(standards.einvoice)) expected.push({ claim: 'PDF/A-3b', flavour: '3b' });
+        if (isObject(standards.print) && typeof standards.print.standard === 'string' && typeof standards.print.pdfx === 'string') {
+          expected.push({ claim: standards.print.standard, flavour: standards.print.pdfx });
+        }
+        for (const exp of expected) {
+          if (!claimEntries.some((entry) => isObject(entry) && entry.claim === exp.claim && entry.flavour === exp.flavour)) {
+            validationProblems.push(`standardsValidation.claims is missing ${exp.claim} (${exp.flavour}) for receipt.standards`);
+          }
+        }
+        for (const entry of claimEntries) {
+          if (!isObject(entry) || typeof entry.claim !== 'string') continue;
+          if (entry.claim.startsWith('PDF/A-4')) {
+            if (!isObject(standards.pdfa4)) {
+              validationProblems.push(`standardsValidation claims ${entry.claim} but receipt.standards.pdfa4 is missing`);
+            }
+          } else if (entry.claim === 'PDF/UA-2') {
+            if (!isObject(standards.tagged2)) {
+              validationProblems.push('standardsValidation claims PDF/UA-2 but receipt.standards.tagged2 is missing');
+            }
+          } else if (entry.claim === 'PDF/A-3b') {
+            if (!isObject(standards.einvoice)) {
+              validationProblems.push('standardsValidation claims PDF/A-3b but receipt.standards.einvoice is missing');
+            }
+          } else if (entry.claim.startsWith('PDF/X')) {
+            if (!isObject(standards.print)) {
+              validationProblems.push(`standardsValidation claims ${entry.claim} but receipt.standards.print is missing`);
+            }
+          }
+        }
+      }
+    }
+  }
+  add(
+    'standards-validation',
+    validationProblems.length === 0,
+    validationProblems.length
+      ? validationProblems.join('; ')
+      : validation
+        ? 'standards validation record is consistent'
+        : 'no standards validation record to check'
+  );
+
+  return {
+    ok: checks.every((check) => check.ok),
+    receiptId: typeof receipt.receiptId === 'string' ? receipt.receiptId : null,
+    expectedReceiptId,
+    pdfSha256: actualSha,
+    status: validStatuses.includes(receipt.status) ? receipt.status : null,
+    checks,
+    errors,
+  };
 }
 
 /* ------------------------------------------------------------------ proof */
@@ -712,6 +1139,16 @@ export async function buildProofSheetPdf(receipt) {
     x: M, y, size: 8.8, font: helv, color: INK,
   });
   y -= 13;
+  if (receipt.pageHeader != null) {
+    page.drawText('RUNNING HEADER', { x: M, y, size: 6.6, font: bold, color: MUTED });
+    const headerText = safeText(receipt.pageHeader) + (receipt.pageHeaderSkipFirst ? ' (first page skipped)' : '');
+    const headerLines = wrapText(headerText, helv, 8.2, contentW - 104, 2);
+    const shownHeader = headerLines.length ? headerLines : ['-'];
+    for (let i = 0; i < shownHeader.length; i++) {
+      page.drawText(shownHeader[i], { x: M + 104, y: y - i * 10, size: 8.2, font: helv, color: INK });
+    }
+    y -= shownHeader.length * 10 + 5;
+  }
   const hashBlock = (label, value) => {
     const v = safeText(value || 'not recorded');
     page.drawText(label, { x: M, y, size: 6.6, font: bold, color: MUTED });
@@ -731,6 +1168,7 @@ export async function buildProofSheetPdf(receipt) {
     verification: 'Self-verification',
     'page-budget': 'Page budget',
     'fit-plan': 'Fit plan',
+    'page-header': 'Running header',
     tagged: 'Tagged output',
     pdfa: 'Archive output',
     pdfa4: 'PDF/A-4 output',

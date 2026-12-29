@@ -69,8 +69,8 @@ print → inspect → shrink → print again.
 
 The whole body prints once in a single document and Chromium paginates it using
 CSS fragmentation. Pages fill because content flows rather than because type
-shrinks. Page numbers, running footers, TOC generation, and document outlines
-are supported.
+shrinks. Page numbers, running headers and footers, TOC generation, and
+document outlines are supported.
 
 This engine is right for prose: reports, books, contracts, policies, and long
 documents whose sections are topics, not sheets.
@@ -119,7 +119,7 @@ Explicit flags always win.
 | `accessible` | `flow`, `tagged` | Tagged output with deterministic `/Lang`, title-bar preference, XMP, PDF/UA-1 identifier |
 | `archive` | `flow`, `pdfa` | PDF/A-2b-shaped output with sRGB OutputIntent and pdfaid XMP |
 | `archive4` | `flow`, `pdfa4` | PDF 2.0 PDF/A-4 / 4f output, validated by veraPDF (fail-closed) |
-| `archive4e` | `flow`, `pdfa4`, `pdfa4Conformance: '4e'` | PDF 2.0 PDF/A-4e engineering output (conformance E, engineering-file Associated Files with `AFRelationship`, 3D/annotation rules), validated by veraPDF flavour `4e` (fail-closed) |
+| `archive4e` | `flow`, `pdfa4`, `pdfa4Conformance: '4e'` | PDF 2.0 PDF/A-4e engineering output (conformance E, engineering-file Associated Files with `AFRelationship`, source `data-engineering-model` `.u3d`/`.prc` 3D annotations, 3D/annotation rules), validated by veraPDF flavour `4e` (fail-closed) |
 | `accessible2` | `flow`, `tagged2` | PDF 2.0 PDF/UA-2 output (Document namespace, notes, Associated Files, structure destinations, MathML), validated by veraPDF (fail-closed) |
 | `print` | `flow`, `print`, `pdfx: 'X-4'`, `bleed: 0.125`, `cropMarks: true` | PDF/X-4/X-6 print output: GTS_PDFX output intent with validated ICC, bleed/trim/crop boxes, DeviceCMYK crop marks, spot-color Separation rewrite, optional prepress imposition (N-up grids/booklets, gutter, plans), structural preflight, optional external PDF/X validator |
 | `einvoice` | `flow`, `einvoice` | Factur-X/ZUGFeRD on the PDF/A-3b archival path: embedded CII XML (supplied XML or authored from structured JSON/HTML invoice data at `MINIMUM` or `EN 16931`) with `/AFRelationship /Alternative`, Factur-X extension-schema XMP, preflight, and mandatory veraPDF `3b` + Mustangproject gates |
@@ -235,7 +235,9 @@ means one structure tree and one finished document:
   `archive4`/`archive4e` / `accessible2`): writes `%PDF-2.0`; PDF/A-4/4f/4e XMP
   (`part 4`, `rev 2020`, `conformance F` for 4f / `E` for 4e), OutputIntent,
   embedded-font preflight, embedded-file rules, and for 4e engineering-file
-  Associated Files with `AFRelationship`, 3D stream U3D/PRC and Annex B
+  Associated Files with `AFRelationship`, source `data-engineering-model`
+  `.u3d`/`.prc` files embedded as 3D annotations (`/Type /3D` stream, `/3DD`,
+  appearance stream, `/AF` Source), 3D stream U3D/PRC and Annex B
   annotation checks; or PDF/UA-2 XMP (`pdfuaid:part 2`, `rev 2024`), a single
   Document root in the PDF 2.0 namespace, `FENote` notes, Associated Files
   (MathML where the source provides it), and structure destinations (`/SD`).
@@ -290,8 +292,14 @@ never appended to the artifact, so it cannot disturb page budgets, printed
 design, or conformance claims. It states its own scope plainly: it records
 Colophon's checks, not a third-party conformance certificate.
 
-> Shipped (0.10.0): `src/receipt.js`, `--receipt`, `--proof`. See
-> [RECEIPT.md](RECEIPT.md).
+`colophon verify-receipt <receipt.json> --pdf <file>` and the pure
+`verifyReceipt(receipt, pdfBytes)` helper verify a receipt offline against the
+PDF bytes: they recompute the PDF SHA-256/byte count and receipt id and check
+the schema version, status, standards claim fields, and standards validation
+record.
+
+> Shipped (0.10.0): `src/receipt.js`, `--receipt`, `--proof`,
+> `colophon verify-receipt`. See [RECEIPT.md](RECEIPT.md).
 
 ### 9.1 Capture bundle and replay
 
@@ -356,7 +364,10 @@ picked it.** The request gate blocks non-top-level `file://` reads and
 private/link-local/metadata network targets by default. `--offline` blocks all
 network access; `--allow-net <host>` permits selected hosts. The HTTP service
 accepts `html` or `url`, never server file paths, and the server — not the
-client — owns the network policy.
+client — owns the network policy and validator commands. Contract profiles,
+PDF 2.0 claims, and attachments may be requested as job options; validator
+paths supplied by clients are rejected, and job reports record the standards
+claims and verdicts.
 
 See [SECURITY.md](SECURITY.md) for the full model and its current limits.
 
@@ -367,7 +378,7 @@ See [SECURITY.md](SECURITY.md) for the full model and its current limits.
 | Clean template / print-CSS defeat | Shipped | `src/template.js`, `src/pipeline.js` |
 | Section (sheet) layout + closed-loop shrink | Shipped | `src/pipeline.js` |
 | Flow layout, auto chooser, fill policy | Shipped | `src/flow.js`, `src/auto.js` |
-| TOC, running footer, outline | Shipped | `src/toc.js`, `src/flow.js`, `src/finalize.js` |
+| TOC, running header/footer, outline | Shipped | `src/toc.js`, `src/flow.js`, `src/finalize.js` |
 | Presets | Shipped | `src/presets.js` |
 | Contract profiles | Shipped (0.10.0) | `src/profiles.js` |
 | Page-budget fitting (bounded shrink/reflow/alternate-template) | Shipped (0.10.0 line) | `src/fit.js`, `src/pipeline.js`, `src/verify.js` |

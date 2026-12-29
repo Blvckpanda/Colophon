@@ -14,6 +14,62 @@ use the former name and are kept as history. Migration map:
 [docs/MIGRATION.md](docs/MIGRATION.md).
 
 ### Added
+- **Contract profiles, PDF 2.0 claims, and attachments over HTTP**
+  (`src/serve.js`, CLI `colophon serve` flags `--validator`,
+  `--facturx-validator`, `--pdfx-validator`): job `options` now accept contract `profile` values,
+  `pdfa4`/`pdfa4Conformance`/`tagged2` claims, `attachments`, and einvoice
+  inputs, with admission validation (`400`) for bad profiles, claims,
+  attachments, conflicting contract options, and client-supplied validator
+  paths (`validatorPath`, `facturxValidatorPath`, `pdfxValidatorPath`,
+  `mustangPath`). Validator commands are configured on the server (flags,
+  environment, or `createServeServer` options), passed to the same fail-closed
+  gates as the CLI/library, and redacted from public reports/errors. Job
+  reports now record `profile`, the applied `standards` tails,
+  `standardsValidation`, `claims`, and a compact `verdict`, and failed-gate
+  jobs keep their report available through `GET /v1/jobs/:id`. Tests:
+  `test/serve.test.mjs`; docs/SERVE/CLI/API/ARCHITECTURE/SECURITY/DEPLOYMENT/
+  TESTING/PROGRESS/ROADMAP updated.
+- **Running page headers** (`src/flow.js`, `src/pipeline.js`, CLI
+  `--page-header <text>` / `--skip-first-page-header`, library `pageHeader` /
+  `pageHeaderSkipFirst`): flow-only top-margin header rendered by the print
+  engine through `@top-left` margin boxes, with `{page}` and `{pages}` CSS page
+  counters and `{title}` resolved from `title` or the source `<title>`. The
+  skip-first option suppresses the header on page 1 with `@page :first`; misuse
+  (non-flow, empty/missing value, skip without a header) is a usage error.
+  The resolved header template and skip flag are recorded in the result, JSON
+  report, receipt, and proof sheet, and opt into the content digest; header
+  options are allowlisted for bundles and serve jobs. Tests:
+  `test/w3.test.mjs`, `test/cli-contracts.test.mjs`, `test/cache-key.test.mjs`,
+  `test/receipt.test.mjs`; docs/CLI/API/CONCEPTS/RECEIPT/SERVE/TESTING/
+  DETERMINISM/ROADMAP updated.
+- **PDF/A-4e 3D engineering models from source HTML** (`src/pdf2.js`,
+  `src/pipeline.js`): on the `archive4e` / `--pdfa4e` path, elements carrying
+  `data-engineering-model` (for example
+  `<figure data-engineering-model="models/pump.u3d">`) resolve a local `.u3d`
+  or `.prc` file confined to the source document's real directory (symlinks
+  included; unsupported formats, missing/empty/oversized files, path escapes
+  and non-local inputs without captured data are rejected) and embed it as a
+  PDF 3D annotation: a `/Type /3D` stream (`Subtype` `U3D`/`PRC`), a
+  `/Subtype /3D` annotation with `/3DD`, Rect, Print flag, appearance stream,
+  and an Associated File carrying `/AFRelationship /Source` (also added to the
+  EmbeddedFiles name tree and catalog `/AF`). The existing 4e preflight now
+  verifies each 3D annotation's `/3DD` stream and `/AF` Source relationship,
+  and the fail-closed veraPDF `4e` gate remains unchanged. Capture bundles
+  inline resolved model bytes into the snapshot for deterministic replay;
+  model names/descriptions/bytes enter the content digest when present.
+  Covered by pure and browser-backed tests in `test/pdf2.test.mjs`; docs/CLI/
+  API/STANDARDS/PROFILES/CONCEPTS/ARCHITECTURE/TESTING/ROADMAP updated.
+- **Offline receipt verification** (`src/receipt.js`, CLI `colophon
+  verify-receipt <receipt.json> --pdf <file>`, library
+  `verifyReceipt(receipt, pdfBytes)`): recomputes the PDF SHA-256 and byte
+  count and the content-derived receipt id, and validates the schema version,
+  status consistency, standards claim fields (including PDF/A-4/4f/4e claim,
+  flavour, and conformance), and standards validation claim consistency
+  without rendering or running an external validator. Returns a structured
+  `{ ok, receiptId, expectedReceiptId, pdfSha256, status, checks, errors }`
+  record; mismatches print clear diagnostics and exit 1, missing files or
+  arguments exit 2. Tests: `test/receipt.test.mjs`; docs/CLI/API/RECEIPT/
+  TESTING/CONCEPTS/ROADMAP/PROGRESS updated.
 - **PDF/A-4e engineering profile** (`src/pdf2.js`, `src/tagged.js`,
   `src/validator.js`, `src/profiles.js`, `src/receipt.js`, CLI `--pdfa4e`,
   profile `archive4e`, `pdfa4Conformance: '4e'`): adds PDF/A-4e identification

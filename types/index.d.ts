@@ -86,6 +86,14 @@ export interface ConvertOptions {
    * presets resolve it from the document <title> instead).
    */
   pageFooter?: string;
+  /**
+   * Flow-only running header printed in the top margin. Supports `{page}`,
+   * `{pages}`, and `{title}` placeholders: `{page}`/`{pages}` are CSS page
+   * counters, and `{title}` resolves from `title` or the source <title>.
+   */
+  pageHeader?: string;
+  /** With `pageHeader`: omit the running header on page 1. */
+  pageHeaderSkipFirst?: boolean;
   /** (book/contract presets) resolve the running footer from <title>. */
   footerFromTitle?: boolean;
   /** Generate a Contents page with per-section sheet numbers (`--toc`). */
@@ -353,6 +361,28 @@ export interface AttachmentInput {
     | 'FormData'
     | 'Schema'
     | 'Unspecified';
+}
+
+export interface EngineeringModelInput {
+  /** Plain file name ending in .u3d or .prc for tail normalization. */
+  name?: string;
+  /** Raw model bytes (normalization/tail helper). */
+  bytes?: Buffer | Uint8Array;
+  /** Base64 model contents (normalization helper). */
+  data?: string;
+  encoding?: 'utf8' | 'base64';
+  description?: string | null;
+  /** Local reference path collected from data-engineering-model. */
+  src?: string;
+}
+
+export interface NormalizedEngineeringModel {
+  name: string;
+  bytes: Buffer;
+  subtype: 'U3D' | 'PRC';
+  mimeType: string;
+  description: string | null;
+  source?: string;
 }
 
 export type FitStrategy = 'none' | 'shrink' | 'reflow' | 'alternate-template';
@@ -827,12 +857,18 @@ export interface ConvertResult {
     overflowPx: number;
     widthPx: number;
     pageNumbers: boolean;
+    pageHeader?: string | null;
+    pageHeaderSkipFirst?: boolean;
     keepTogetherBlocks: number | null;
   };
   /** Flow mode: "n / total" printed in the bottom margin. */
   pageNumbers?: boolean;
   /** Resolved running footer (from --page-footer or a preset's title). */
   pageFooter?: string | null;
+  /** Resolved running header (`{title}` substituted; `{page}`/`{pages}` stay per-page tokens). */
+  pageHeader?: string | null;
+  /** Flow mode: the running header is omitted on page 1. */
+  pageHeaderSkipFirst?: boolean;
   /** Section or image pages inlined as data URIs when the request gate refused them. */
   assetInlining?: { inlined: number; urls: string[]; bytes: number; skipped: Array<{ url: string; reason: string }> };
   /** Set with --layout auto: the picked layout and the arithmetic behind it. */
@@ -1386,6 +1422,8 @@ export declare const MAX_BODY_BYTES: number;
 export declare const MAX_JOBS_PER_TENANT: number;
 /** Design options a serve client may set; server policy is never client-set. */
 export declare const ALLOWED_JOB_OPTIONS: string[];
+/** Validator path keys clients may not set (server-configured; rejected with 400). */
+export declare const CLIENT_FORBIDDEN_JOB_OPTIONS: readonly string[];
 
 /** Parse `COLOPHON_KEYS` (`key:tenant,key2:tenant2`) into a key → tenant map (legacy `TYMPAN_KEYS` also read). */
 export declare function parseApiKeys(spec: string): Map<string, string>;
@@ -1422,7 +1460,35 @@ export interface ServeJob {
   startedAt?: string;
   finishedAt?: string;
   error?: string;
-  report?: { pages: number | null; sizeBytes: number; qualityLine: string | null; quality: QualitySummary | null };
+  report?: {
+    pages: number | null;
+    sizeBytes: number | null;
+    qualityLine: string | null;
+    quality: QualitySummary | null;
+    verification?: { ok: boolean } | null;
+    profile?: string | null;
+    standards?: {
+      tagged: { applied: true; lang: string | null } | null;
+      pdfa: { applied: true; part: string | null; conformance: string | null; profile: string | null } | null;
+      pdfa4: {
+        applied: true;
+        claim: string | null;
+        part: string | null;
+        rev: string | null;
+        conformance: string | null;
+        profile: string | null;
+        flavour: string | null;
+      } | null;
+      tagged2: { applied: true; lang: string | null } | null;
+      print: Record<string, unknown> | null;
+      einvoice: Record<string, unknown> | null;
+    } | null;
+    standardsValidation?: Record<string, unknown> | null;
+    claims?: Array<Record<string, unknown>>;
+    verdict?: Record<string, unknown> | null;
+    pdfa4?: Record<string, unknown> | null;
+    tagged2?: Record<string, unknown> | null;
+  };
   pdfUrl?: string;
 }
 
@@ -1440,6 +1506,10 @@ export declare function createServeServer(options?: {
   workdir?: string;
   convertImpl?: typeof convert;
   targetFill?: number;
+  validatorPath?: string;
+  facturxValidatorPath?: string;
+  pdfxValidatorPath?: string;
+  validatorTimeoutMs?: number;
 }): Promise<{
   url: string;
   port: number;
@@ -1662,6 +1732,8 @@ export interface RenderReceipt {
   status: 'passed' | 'failed' | 'unverified';
   profile: ProfileName;
   layout: 'section' | 'flow' | null;
+  pageHeader?: string | null;
+  pageHeaderSkipFirst?: boolean;
   input: { label: string | null; contentHash: string | null };
   output: { file: string; sha256: string; bytes: number; pages: number };
   standards: {
@@ -1694,6 +1766,22 @@ export interface RenderReceipt {
   renderedAt: string;
 }
 
+export interface ReceiptVerificationCheck {
+  id: string;
+  ok: boolean;
+  detail: string;
+}
+
+export interface ReceiptVerification {
+  ok: boolean;
+  receiptId: string | null;
+  expectedReceiptId: string | null;
+  pdfSha256: string | null;
+  status: 'passed' | 'failed' | 'unverified' | null;
+  checks: ReceiptVerificationCheck[];
+  errors: string[];
+}
+
 export declare const PROOF_PAGE_SIZE: [number, number];
 export declare function sha256Hex(value: string | Uint8Array): string;
 export declare function buildReceipt(result: ConvertResult, meta?: { input?: string; renderedAt?: string }): RenderReceipt;
@@ -1702,6 +1790,10 @@ export declare function writeReceipt(
   meta: { input?: string; renderedAt?: string } | undefined,
   outPath: string
 ): { path: string; receipt: RenderReceipt };
+export declare function verifyReceipt(
+  receipt: unknown,
+  pdfBytes: Uint8Array | string
+): ReceiptVerification;
 export declare function buildProofSheetPdf(receipt: RenderReceipt): Promise<Uint8Array>;
 export declare function writeProofSheet(
   result: ConvertResult,
@@ -1869,9 +1961,47 @@ export declare const PDF_A4E_CONFORMANCE: 'E';
 export declare const PDF_UA2_VERSION: '2';
 export declare const PDF_UA2_REV: '2024';
 export declare const AF_RELATIONSHIPS: readonly string[];
-export declare function collectPdf2SourceInPage(): { math: Array<Record<string, unknown>>; notes: Array<Record<string, unknown>> };
+export declare const ENGINEERING_MODEL_FORMATS: Readonly<
+  Record<'.u3d' | '.prc', { extension: string; subtype: 'U3D' | 'PRC'; mimeType: string }>
+>;
+export declare const MAX_ENGINEERING_MODELS: number;
+export declare const MAX_ENGINEERING_MODEL_BYTES: number;
+export declare function collectPdf2SourceInPage(): {
+  math: Array<Record<string, unknown>>;
+  notes: Array<Record<string, unknown>>;
+  models: Array<{
+    index: number;
+    id: string | null;
+    describe: string;
+    src: string;
+    description: string | null;
+    name: string | null;
+    data: string | null;
+  }>;
+};
+export declare function inlineEngineeringModelsInPage(
+  models: Array<{ name: string; data: string }>
+): number;
 export declare function normalizeMathMlText(math: Record<string, unknown>): string | null;
 export declare function normalizeAttachments(list: AttachmentInput[] | null | undefined): Array<Required<AttachmentInput>>;
+export declare function engineeringModelFormat(name: string): {
+  extension: string;
+  subtype: 'U3D' | 'PRC';
+  mimeType: string;
+} | null;
+export declare function normalizeEngineeringModels(
+  list: EngineeringModelInput[] | null | undefined
+): NormalizedEngineeringModel[];
+export declare function resolveEngineeringModels(
+  list: Array<EngineeringModelInput & { path?: string }> | null | undefined,
+  io?: {
+    baseDir?: string | null;
+    maxBytes?: number;
+    stat?: (p: string) => { isFile?: () => boolean; size: number };
+    read?: (p: string) => Buffer | Uint8Array;
+    realpath?: (p: string) => string;
+  }
+): NormalizedEngineeringModel[];
 export declare function normalizePdf2Options(options?: ConvertOptions): {
   pdfa4: boolean;
   pdfa4Conformance: '4' | '4e' | '4f' | null;

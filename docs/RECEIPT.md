@@ -66,6 +66,8 @@ Top-level fields:
 | `status` | `"passed" \| "failed" \| "unverified"` | Verification result status |
 | `profile` | `"web" \| "document" \| "accessible" \| "archive" \| "archive4" \| "archive4e" \| "accessible2" \| "print" \| "einvoice"` | Contract profile used |
 | `layout` | `"section" \| "flow" \| null` | Layout engine that produced the master |
+| `pageHeader` | string \| null | Resolved running header template (`{title}` substituted; `{page}`/`{pages}` remain per-page engine tokens), or null when no header was requested |
+| `pageHeaderSkipFirst` | boolean | True when the running header was omitted on page 1 |
 | `input` | object | `{ label, contentHash }`; label is what the caller passed, not a stable identity |
 | `output` | object | `{ file, sha256, bytes, pages }`; `file` is the basename only |
 | `standards` | object | `{ tagged, pdfa, pdfa4, tagged2, print, einvoice }`; each is `{ applied: true, ... }` or `null`. `pdfa4` records `claim` (`PDF/A-4`, `PDF/A-4f`, or `PDF/A-4e`), `part`, `rev`, `conformance` (`E` for 4e, `F` for 4f), `profile`, and `flavour` (`4`/`4e`/`4f`); `print` records standard, bleed, crop marks, ICC profile, output intent, spot colors, pages, and `imposition` (the full plan: mode, grid/slots, gutter, source/sheet counts, folded sheets, blank slots, sheet size, 1-based placements); `einvoice` records Factur-X flavour/part, XML file name/version/inferred conformance/guideline/bytes, relationship and output intent |
@@ -75,7 +77,7 @@ Top-level fields:
 | `standardsValidation` | object \| null | Fail-closed gate when `pdfa4`/`tagged2`/`print`/`einvoice` was requested: `{ gate, ok, validatorOk, validator: { name, version, rawVersion }, claims, findings, error, preflight, structure }`; for einvoice it also has `additionalValidators` (Mustangproject Factur-X result), and for print with no external validator `preflightOnly: true`. `findings` holds the exact failed validator rules (specification, clause, test number, description, object, test, contexts) |
 | `preflight` | object \| null | Built-in print/e-invoice structural preflight when those profiles ran: `{ ok, findings }` with `severity`, `claim`, `code`, `description`, `detail`. Errors fail the gate; warnings are repeated in `warnings` |
 | `bundle` | object \| null | Bundle provenance when the result came from `bundle()` / `replay()`: `{ format, formatVersion, bundleHash, sourceHtmlSha256, expectedPdfSha256, engineMatch, ok, matches }`; `null` for a plain `convert()` |
-| `checks` | array | `{ id, ok, detail }` for verification, page budget, fit plan (strategy and scale), tagged, PDF/A, `pdfa4`, `tagged2`, `print`, `imposition` (grid/booklet shape, sheets, gutter), `einvoice`, `preflight`, and `standards-validation` |
+| `checks` | array | `{ id, ok, detail }` for verification, page budget, fit plan (strategy and scale), running page header when set, tagged, PDF/A, `pdfa4`, `tagged2`, `print`, `imposition` (grid/booklet shape, sheets, gutter), `einvoice`, `preflight`, and `standards-validation` |
 | `warnings` | array | `{ code, count?, message }` for blocked requests, broken assets, TOC instability, a11y findings, quality flags, and print/e-invoice preflight warnings (RGB content, transparency, unused spot colors) |
 | `verification` | object \| null | Verification result from the pipeline; section output `file` paths are normalized to basenames so the receipt is reproducible from another output directory |
 | `deterministic` | object | `{ epoch, contentHash }` |
@@ -174,7 +176,9 @@ shows:
 - a title (the input label, wrapped and ASCII-safe for the built-in fonts);
 - a status badge: `VERIFIED`, `FAILED`, or `UNVERIFIED`;
 - four facts: pages, layout, output size, profile;
-- the artifact file name, output SHA-256, and input content hash;
+- the artifact file name, output SHA-256, and input content hash; when a
+  running page header was requested it also shows the resolved header and
+  whether the first page was skipped;
 - the checks with pass/fail/unknown marks (including the page budget, the
   chosen fit-plan strategy and scale when a budget was set, the PDF/A-4/4f/4e
   claim row, and the PDF 2.0 standards-validation row with the validator claim
@@ -199,6 +203,38 @@ The proof PDF uses PDF built-in fonts and is not itself claimed to be PDF/A or
 PDF/UA. It is a review/records artifact.
 
 ## Verifying the artifact yourself
+
+Verify a receipt offline against its PDF with:
+
+```bash
+colophon verify-receipt dist/report.receipt.json --pdf dist/report.pdf
+```
+
+or in code with the pure helper:
+
+```js
+import { verifyReceipt } from 'colophon-pdf';
+import fs from 'node:fs';
+
+const report = verifyReceipt(
+  JSON.parse(fs.readFileSync('dist/report.receipt.json', 'utf8')),
+  fs.readFileSync('dist/report.pdf')
+);
+if (!report.ok) console.error(report.errors);
+```
+
+`verifyReceipt(receipt, pdfBytes)` returns `{ ok, receiptId, expectedReceiptId,
+pdfSha256, status, checks, errors }`. It recomputes `output.sha256` and
+`output.bytes` from the PDF bytes and the content-derived `receiptId` from
+`schemaVersion`, `input.contentHash`, `output.sha256`, `output.pages`,
+`layout`, and `status`; it also checks that the schema version is supported,
+that `status` agrees with `verification` and the checks, that the `standards`
+claim fields are well-formed (including PDF/A-4/4f/4e claim, flavour, and
+conformance consistency), and that `standardsValidation` claims agree with
+the recorded standards claims. It does not run veraPDF or another external
+validator.
+
+Manual steps still apply when you want to re-render or validate:
 
 1. Recompute SHA-256 of the PDF and compare it with `output.sha256`.
 2. Optionally re-render in the pinned runtime and compare the output hash, or
