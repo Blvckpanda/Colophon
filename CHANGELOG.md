@@ -13,6 +13,25 @@ proof artifacts, and documentation are new. Entries below from earlier releases
 use the former name and are kept as history. Migration map:
 [docs/MIGRATION.md](docs/MIGRATION.md).
 
+### Fixed
+- **Audit and release-hardening fixes (2026-12-29):**
+  - `src/serve.js`: set `job.finishedAt` inside both `createJobQueue()` `.then`
+    branches before `onStatus()` runs so terminal SSE events carry `finishedAt`
+    and durable finished jobs expire under `sweep()` after restart; guarded SSE
+    `res.write()` against mid-broadcast disconnects (dropping broken streams);
+    checked `fs.existsSync(job.pdfPath)` on `GET /v1/jobs/:id/pdf` so missing
+    artifacts return `409` instead of `500 ENOENT`. Tests: `test/serve.test.mjs`,
+    `test/serve-state.test.mjs`.
+  - `src/validator.js`: invoke `.bat`/`.cmd` validators (including veraPDF's
+    `verapdf.bat`) on Windows via `cmd.exe /d /v:off /s /c` with verbatim
+    quoting and rejection of control/`%` characters, fixing Node 20/22/24
+    `EINVAL` spawn failures while preserving direct spawns on POSIX and for
+    `.jar`/`.js` runners. Tests: `test/pdf2.test.mjs`.
+  - `src/ui/server.js`: added an inline SVG data-URI favicon to eliminate the
+    `403 (Forbidden)` console error for `/favicon.ico` behind the session token
+    gate. Verified with the new live Playwright DOM suite
+    `test/ui-browser.test.mjs`.
+
 ### Added
 - **Batch screen expandable record details** (`colophon-ui`, `src/ui/batch.js`,
   `src/ui/server.js`): each batch record row now has a Details toggle expanding

@@ -993,6 +993,10 @@ test('serve: SSE sends status and progress immediately, streams updates, and clo
     assert.equal(finished.data.report.pages, 1);
     const terminal = await stream.waitForEvent((e) => e.event === 'done');
     assert.equal(terminal.data.status, 'done');
+    assert.ok(
+      terminal.data.finishedAt && !Number.isNaN(Date.parse(terminal.data.finishedAt)),
+      'terminal done SSE event includes ISO finishedAt'
+    );
     await stream.waitClosed();
     assert.equal(
       JSON.stringify(stream.events).includes(path.join(dir, 'work')),
@@ -1208,6 +1212,10 @@ test('serve: SSE terminal events for a finished failed job are redacted', async 
     const terminal = stream.events.find((e) => e.event === 'failed');
     assert.ok(terminal, 'terminal failed event is emitted');
     assert.equal(terminal.data.status, 'failed');
+    assert.ok(
+      terminal.data.finishedAt && !Number.isNaN(Date.parse(terminal.data.finishedAt)),
+      'terminal failed SSE event includes ISO finishedAt'
+    );
     const raw = JSON.stringify(stream.events);
     assert.equal(raw.includes('/opt/server'), false, 'server validator path is redacted from SSE events');
     assert.match(raw, /verapdf/i);

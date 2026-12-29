@@ -101,10 +101,17 @@ case runs under both `section` and `flow`; flow-only profiles run under `flow`).
 |---|---|---|---|---|
 | `standards-pdfua1` | PDF/UA | flow / `accessible` | `tagged` tail applied; text preserved | Pass (PDF/UA-1-shaped) |
 | `standards-pdfa2b` | PDF/A | flow / `archive` | `pdfa` tail applied; text preserved | Pass (PDF/A-2b-shaped) |
-| `standards-pdfua2` | PDF/UA | flow / `accessible2` | `tagged2` tail applied and fail-closed veraPDF `ua2` gate | Pass with validator; **skip** when no validator |
-| `standards-pdfa4` | PDF/A | flow / `archive4` | `pdfa4` tail applied and fail-closed veraPDF `4` gate | Pass with validator; **skip** when no validator |
+| `standards-pdfua2` | PDF/UA | flow / `accessible2` | `tagged2` tail applied and fail-closed veraPDF `ua2` gate | Fails honestly with real `veraPDF 1.30.4` (Chromium/Skia content-stream/table-tag gaps); **skip** when no validator |
+| `standards-pdfa4` | PDF/A | flow / `archive4` | `pdfa4` tail applied and fail-closed veraPDF `4` gate | Pass (verified with `veraPDF 1.30.4`); **skip** when no validator |
 | `standards-pdfx4` | PDF/X | flow / `print` | `print` tail applied (PDF/X-4 output intent, bleed/trim boxes, marks, XMP) and built-in preflight passed | Pass with preflight; optional external `--pdfx-validator` when configured |
-| `standards-facturx` | Factur-X | flow / `einvoice` | `einvoice` tail applied (embedded CII XML on PDF/A-3b, Factur-X XMP) and both external gates passed | Pass with veraPDF + Mustangproject; **skip** when either is missing |
+| `standards-facturx` | Factur-X | flow / `einvoice` | `einvoice` tail applied (embedded CII XML on PDF/A-3b, Factur-X XMP) and both external gates passed | Pass (verified with `veraPDF 1.30.4` + `Mustangproject 2.27.0`); **skip** when either is missing |
+
+On **2026-12-29** (Windows 11, Temurin JRE `21.0.13.1`, `veraPDF 1.30.4`,
+`Mustangproject 2.27.0`), running corpus `1.1.1` (`9c23a21b0f07977d`) with both
+real validators produced **47 run(s): 34 pass, 13 fail (12 known gap, 1
+unexpected), 0 skip**: `standards-pdfa4` and `standards-facturx` passed, and
+`standards-pdfua2` failed honestly on Chromium/Skia PDF/UA-2 findings (see
+[STANDARDS.md](STANDARDS.md)).
 
 PDF/A-4e (`archive4e` / `--pdfa4e`) is covered by the pure and browser-backed
 tests in `test/pdf2.test.mjs` with the same fail-closed veraPDF gate, rather

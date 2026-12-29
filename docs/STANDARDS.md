@@ -134,10 +134,37 @@ artifact.
   `MINIMUM` or `EN 16931` profile level; required seller, buyer, line, tax and
   total fields are validated before embedding, and the inferred guideline and
   conformance level are recorded in the result and receipt.
-- **Truth note:** the code path for both profiles and their preflight/validator
-  plumbing is covered by hermetic tests with fake validator scripts and by
-  browser-backed conversions; running the real external validators on your own
-  artifacts is still required for a third-party claim.
+- **Real local validator runs (2026-12-29, Windows 11, Temurin JRE `21.0.13.1`,
+  `veraPDF 1.30.4`, `Mustangproject 2.27.0`):**
+  - `archive4` (PDF/A-4, `-f 4`): **PASS** (`compliant=true`, 0 findings).
+  - `archive4` + `--attach` (PDF/A-4f, `-f 4f`): **PASS** (`compliant=true`, 0 findings).
+  - `archive4e` + `--attach cube.u3d` and `data-engineering-model="cube.u3d"`
+    (`/Subtype /3D`, `U3D` stream, `/AFRelationship /Source`, `-f 4e`): **PASS**
+    (`compliant=true`, 109 rules / 240 checks, 0 findings).
+  - `einvoice` (`MINIMUM` JSON, `EN 16931` JSON, and HTML `data-invoice` +
+    `<table data-invoice-lines>`): **PASS** on both `veraPDF 1.30.4 -f 3b`
+    (`146 rules / 1528 checks, 0 failed`) and `Mustangproject 2.27.0`
+    (`valid=true, errors=[], exitCode=0`; `MINIMUM` had 0 warnings, `EN 16931`
+    reported warning `[PEPPOL-EN16931-R008]` for mandatory empty
+    `<ram:ApplicableHeaderTradeDelivery/>` when no delivery date is supplied).
+  - `accessible2` (PDF/UA-2, `-f ua2`) and combined `archive4 --tagged2`:
+    PDF/A-4 passed; **PDF/UA-2 failed honestly** (fail-closed gate exited 1)
+    on Chromium/Skia-emitted tagged-PDF findings:
+    - `ISO 14289-2:2024` clause `8.2.2` test 1 — unmarked non-real content
+      (page background fill rect `re f`, present even on table-free HTML);
+    - `ISO 32005:2023` Table 5 (`Table-content` test 1) — Chromium wraps table
+      border rects inside `/Table <</MCID>>BDC`;
+    - on multi-section proposal HTML (`05-client-proposal.html`): additionally
+      `ISO 32005:2023` Table 5 (`Document-content` test 1) and
+      `ISO 14289-2:2024` clause `8.2.4` test 1 (structure element namespace /
+      role-mapping).
+    These are Chromium/Skia engine gaps caught honestly by the fail-closed
+    gate, not masked by fragile content-stream rewriting.
+  - **External PDF/X validator:** not installed locally; `print` (`PDF/X-4` /
+    `PDF/X-6`) runs Colophon's built-in preflight only unless `--pdfx-validator`
+    is configured.
+  Running the real external validators on your own artifacts is still required
+  for a third-party claim.
 
 ## Flow-only rules
 

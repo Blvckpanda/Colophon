@@ -186,29 +186,89 @@ export function parseVeraPdfXml(xml) {
   };
 }
 
+function resolveWindowsBatchFile(command) {
+  if (process.platform !== 'win32') return null;
+  if (/\.(bat|cmd)$/i.test(command)) {
+    return fs.existsSync(command) ? path.resolve(command) : null;
+  }
+  if (/[\\/]/.test(command) || /\.[^\\/]+$/.test(command)) return null;
+  const exts = (process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD')
+    .split(';')
+    .map((ext) => ext.trim())
+    .filter(Boolean);
+  const dirs = (process.env.PATH || '')
+    .split(path.delimiter)
+    .map((d) => d.trim().replace(/^"|"$/g, ''))
+    .filter(Boolean);
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      const candidate = path.join(dir, `${command}${ext}`);
+      if (fs.existsSync(candidate)) {
+        return /\.(bat|cmd)$/i.test(ext) ? path.resolve(candidate) : null;
+      }
+    }
+  }
+  return null;
+}
+
+function quoteCmdToken(value) {
+  const text = String(value);
+  if (/[\r\n\0%]/.test(text)) {
+    throw new Error('validator argument contains unsupported control or percent character');
+  }
+  return `"${text.replace(/"/g, '""')}"`;
+}
+
+export function buildWindowsBatchCommand(batchFile, args) {
+  const parts = [batchFile, ...args].map(quoteCmdToken);
+  return {
+    file: process.env.ComSpec || 'cmd.exe',
+    spawnArgs: ['/d', '/v:off', '/s', '/c', `"${parts.join(' ')}"`],
+  };
+}
+
 function runProcess(command, args, timeoutMs) {
   // A `.js`/`.mjs`/`.cjs` validatorPath runs under the current Node runtime
   // (useful for test doubles and local harnesses without an executable bit);
-  // a `.jar` runs under `java -jar`; everything else is spawned as the CLI it
-  // names.
-  const looksLikePath = /[\\/]/.test(command) || /\.[cm]?js$|\.jar$/i.test(command);
+  // a `.jar` runs under `java -jar`; on Windows, `.bat`/`.cmd` wrappers
+  // (including veraPDF's `verapdf.bat`) run through `cmd.exe /d /v:off /s /c`
+  // with verbatim quoting because Node rejects direct `.bat`/`.cmd` spawns
+  // with EINVAL; everything else is spawned directly.
+  const looksLikePath = /[\\/]/.test(command) || /\.[cm]?js$|\.jar$|\.(bat|cmd)$/i.test(command);
   if (looksLikePath && !fs.existsSync(command)) {
     return { ok: false, error: `validator command not found: ${command}`, status: null, stdout: '', stderr: '' };
   }
   const jar = /\.jar$/i.test(command);
   const jsScript = /\.[cm]?js$/i.test(command) && fs.existsSync(command);
-  const file = jar ? 'java' : jsScript ? process.execPath : command;
-  const spawnArgs = jar
-    ? ['-jar', path.resolve(command), ...args]
-    : jsScript
-      ? [path.resolve(command), ...args]
-      : args;
-  const res = spawnSync(file, spawnArgs, {
+  const winBatch = !jar && !jsScript ? resolveWindowsBatchFile(command) : null;
+  let file;
+  let spawnArgs;
+  let spawnOpts = {
     encoding: 'utf8',
     timeout: timeoutMs,
     maxBuffer: 64 * 1024 * 1024,
     windowsHide: true,
-  });
+  };
+  if (jar) {
+    file = 'java';
+    spawnArgs = ['-jar', path.resolve(command), ...args];
+  } else if (jsScript) {
+    file = process.execPath;
+    spawnArgs = [path.resolve(command), ...args];
+  } else if (winBatch) {
+    try {
+      const cmd = buildWindowsBatchCommand(winBatch, args);
+      file = cmd.file;
+      spawnArgs = cmd.spawnArgs;
+      spawnOpts = { ...spawnOpts, windowsVerbatimArguments: true };
+    } catch (err) {
+      return { ok: false, error: err && err.message ? err.message : String(err), status: null, stdout: '', stderr: '' };
+    }
+  } else {
+    file = command;
+    spawnArgs = args;
+  }
+  const res = spawnSync(file, spawnArgs, spawnOpts);
   if (res.error) {
     const code = res.error.code || '';
     const message =

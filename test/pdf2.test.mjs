@@ -41,6 +41,7 @@ import {
   parseVeraPdfXml,
   validateWithVeraPdf,
   claimsForPdf2,
+  buildWindowsBatchCommand,
 } from '../src/validator.js';
 import { convert } from '../src/pipeline.js';
 import { findChromium } from '../src/browser.js';
@@ -1140,4 +1141,23 @@ test('validator gate is fail-closed: non-compliant findings and missing validato
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('validator Windows batch command builder quotes spaces/quotes and rejects control or percent chars', () => {
+  const cmd = buildWindowsBatchCommand('C:\\tools with spaces\\verapdf.bat', [
+    '-f',
+    '4e',
+    '--format',
+    'xml',
+    'C:\\my docs\\a "quoted".pdf',
+  ]);
+  assert.ok(cmd.spawnArgs.slice(0, 4).join(' ') === '/d /v:off /s /c');
+  assert.equal(
+    cmd.spawnArgs[4],
+    '""C:\\tools with spaces\\verapdf.bat" "-f" "4e" "--format" "xml" "C:\\my docs\\a ""quoted"".pdf""'
+  );
+  assert.throws(() => buildWindowsBatchCommand('verapdf.bat', ['bad\narg']), /control or percent/);
+  assert.throws(() => buildWindowsBatchCommand('verapdf.bat', ['bad\rarg']), /control or percent/);
+  assert.throws(() => buildWindowsBatchCommand('verapdf.bat', ['bad\0arg']), /control or percent/);
+  assert.throws(() => buildWindowsBatchCommand('verapdf.bat', ['%PATH%']), /control or percent/);
 });

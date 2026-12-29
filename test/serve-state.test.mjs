@@ -282,8 +282,69 @@ test('serve state: incomplete work without its payload fails on restart, with th
     // A done job that lost its PDF is not served as if it were done.
     const pdf = await call(`${serve.url}/v1/jobs/lost-result-0002/pdf`, { key: secret });
     assert.equal(pdf.status, 409);
+
+    // A live done job whose PDF vanishes on disk returns 409 (not 500 ENOENT).
+    const posted = await call(`${serve.url}/v1/jobs`, {
+      method: 'POST',
+      key: secret,
+      body: { html: '<p>vanish</p>' },
+    });
+    assert.equal(posted.status, 202);
+    const done = await waitFor(serve.url, secret, posted.json.id);
+    assert.equal(done.status, 'done');
+    const persistedJob = JSON.parse(fs.readFileSync(store.jobFile(done.id), 'utf8'));
+    assert.ok(
+      persistedJob.finishedAt && !Number.isNaN(Date.parse(persistedJob.finishedAt)),
+      'persisted finished job includes ISO finishedAt immediately on completion'
+    );
+    fs.rmSync(store.payloadPath(done.id, 'pdf'), { force: true });
+    assert.equal((await call(`${serve.url}/v1/jobs/${done.id}/pdf`, { key: secret })).status, 409);
   } finally {
     await serve.close();
+  }
+});
+
+test('serve state: finished jobs persist finishedAt and expire on restart under TTL', async () => {
+  const dir = tmpdir('ttl-restart');
+  const secret = 'k_test_ttl_restart_1';
+  const keys = new Map([[secret, 'acme']]);
+  const a = await createServeServer({ port: 0, keys, stateDir: dir, ttlMs: 60_000, convertImpl: fakeConvert() });
+  let jobId;
+  try {
+    const posted = await call(`${a.url}/v1/jobs`, {
+      method: 'POST',
+      key: secret,
+      body: { html: '<p>expire after restart</p>' },
+    });
+    assert.equal(posted.status, 202);
+    jobId = posted.json.id;
+    const done = await waitFor(a.url, secret, jobId);
+    assert.equal(done.status, 'done');
+    const persisted = JSON.parse(fs.readFileSync(openServeState(dir).jobFile(jobId), 'utf8'));
+    assert.ok(
+      persisted.finishedAt && !Number.isNaN(Date.parse(persisted.finishedAt)),
+      'journalled finished job has finishedAt'
+    );
+  } finally {
+    await a.close();
+  }
+
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  const b = await createServeServer({ port: 0, keys: new Map(), stateDir: dir, ttlMs: 30, convertImpl: fakeConvert() });
+  try {
+    const expired = await new Promise((resolve) => {
+      const deadline = Date.now() + 4000;
+      const tick = async () => {
+        const res = await call(`${b.url}/v1/jobs/${jobId}`, { key: secret });
+        if (res.status === 404) return resolve(true);
+        if (Date.now() > deadline) return resolve(false);
+        setTimeout(tick, 40);
+      };
+      tick();
+    });
+    assert.equal(expired, true, 'restored finished job expires via sweep() using persisted finishedAt');
+  } finally {
+    await b.close();
   }
 });
 

@@ -397,16 +397,17 @@ export function createJobQueue({ concurrency = 2, run, maxQueued = 32, onStatus 
           (result) => {
             job.status = 'done';
             job.result = result;
+            job.finishedAt = new Date().toISOString();
             note(job);
           },
           (error) => {
             job.status = 'failed';
             job.error = (error && error.message) || String(error);
+            job.finishedAt = new Date().toISOString();
             note(job);
           }
         )
         .finally(() => {
-          job.finishedAt = new Date().toISOString();
           active--;
           pump();
           // Only when the queue is genuinely drained: settling on every
@@ -696,8 +697,12 @@ export async function createServeServer(options = {}) {
 
   const writeSse = (res, event, data) => {
     if (res.writableEnded || res.destroyed) return false;
-    res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-    return true;
+    try {
+      res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+      return true;
+    } catch {
+      return false;
+    }
   };
 
   const removeStream = (entry) => {
@@ -723,7 +728,9 @@ export async function createServeServer(options = {}) {
       closed: false,
       write(event, data) {
         if (this.closed) return false;
-        return writeSse(res, event, data);
+        const ok = writeSse(res, event, data);
+        if (!ok) removeStream(entry);
+        return ok;
       },
       end() {
         if (!res.writableEnded && !res.destroyed) res.end();
@@ -1131,7 +1138,7 @@ export async function createServeServer(options = {}) {
             return;
           }
           if (resource === 'pdf') {
-            if (job.status !== 'done' || !job.pdfPath) {
+            if (job.status !== 'done' || !job.pdfPath || !fs.existsSync(job.pdfPath)) {
               json(res, 409, { error: `job is ${job.status}`, status: job.status });
               return;
             }
