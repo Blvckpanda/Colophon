@@ -174,21 +174,26 @@ test('invoice authoring: EN 16931 JSON mapping, totals, taxes, escaping and dete
   assert.ok(xml.includes('<ram:InvoiceCurrencyCode>EUR</ram:InvoiceCurrencyCode>'));
   assert.ok(xml.includes('<ram:Name>Acme &amp; Fils SARL</ram:Name>'));
   assert.ok(xml.includes('<ram:LineOne>1 Rue de l\'Église</ram:LineOne>'));
-  assert.ok(xml.includes('<ram:URIID schemeID="SMTP">billing@acme.example</ram:URIID>'));
+  assert.ok(xml.includes('<ram:URIID schemeID="EM">billing@acme.example</ram:URIID>'));
   assert.ok(xml.includes('<ram:ID schemeID="VA">FR12345678901</ram:ID>'));
   assert.ok(xml.includes('<ram:ID schemeID="FC">123456789</ram:ID>'));
   assert.ok(xml.includes('<ram:Name>Client &lt;SA&gt;</ram:Name>'));
   assert.ok(xml.includes('<ram:Name>Widget &amp; bolt</ram:Name>'));
-  assert.ok(xml.includes('<ram:ChargeAmount currencyID="EUR">10.50</ram:ChargeAmount>'));
+  assert.ok(xml.includes('<ram:ChargeAmount>10.50</ram:ChargeAmount>'));
   assert.ok(xml.includes('<ram:BilledQuantity unitCode="C62">2</ram:BilledQuantity>'));
-  assert.ok(xml.includes('<ram:LineTotalAmount currencyID="EUR">21.00</ram:LineTotalAmount>'));
+  assert.ok(xml.includes('<ram:LineTotalAmount>21.00</ram:LineTotalAmount>'));
   assert.ok(xml.includes('<ram:RateApplicablePercent>20</ram:RateApplicablePercent>'));
-  assert.ok(xml.includes('<ram:CalculatedAmount currencyID="EUR">4.20</ram:CalculatedAmount>'));
-  assert.ok(xml.includes('<ram:BasisAmount currencyID="EUR">21.00</ram:BasisAmount>'));
-  assert.ok(xml.includes('<ram:TaxBasisTotalAmount currencyID="EUR">71.00</ram:TaxBasisTotalAmount>'));
+  assert.ok(xml.includes('<ram:CalculatedAmount>4.20</ram:CalculatedAmount>'));
+  assert.ok(xml.includes('<ram:BasisAmount>21.00</ram:BasisAmount>'));
+  assert.ok(xml.includes('<ram:TaxBasisTotalAmount>71.00</ram:TaxBasisTotalAmount>'));
   assert.ok(xml.includes('<ram:TaxTotalAmount currencyID="EUR">9.20</ram:TaxTotalAmount>'));
-  assert.ok(xml.includes('<ram:GrandTotalAmount currencyID="EUR">80.20</ram:GrandTotalAmount>'));
-  assert.ok(xml.includes('<ram:DuePayableAmount currencyID="EUR">80.20</ram:DuePayableAmount>'));
+  assert.ok(xml.includes('<ram:GrandTotalAmount>80.20</ram:GrandTotalAmount>'));
+  assert.ok(xml.includes('<ram:DuePayableAmount>80.20</ram:DuePayableAmount>'));
+  assert.deepEqual(
+    [...xml.matchAll(/<([\w:]+)\s+[^>]*currencyID=/g)].map((m) => m[1]),
+    ['ram:TaxTotalAmount'],
+    'only ram:TaxTotalAmount carries currencyID in Factur-X CII XSD'
+  );
   assert.ok(xml.includes('<ram:ApplicableHeaderTradeDelivery/>'));
   assert.equal(inferFacturxConformance(xml).level, 'EN 16931');
   assert.equal(inferFacturxConformance(xml).guideline, FACTURX_EN16931_GUIDELINE);
@@ -207,12 +212,18 @@ test('invoice authoring: MINIMUM profile omits lines/tax breakdown but keeps val
   assert.ok(!xml.includes('IncludedSupplyChainTradeLineItem'));
   assert.ok(!xml.includes('<ram:ApplicableTradeTax>'));
   assert.ok(!xml.includes('<ram:LineTotalAmount'));
+  assert.ok(!xml.includes('<ram:SpecifiedTradePaymentTerms>'), 'MINIMUM profile omits payment terms');
   assert.ok(xml.includes('<ram:Name>Acme &amp; Fils SARL</ram:Name>'));
   assert.ok(xml.includes('<ram:Name>Client &lt;SA&gt;</ram:Name>'));
-  assert.ok(xml.includes('<ram:TaxBasisTotalAmount currencyID="EUR">71.00</ram:TaxBasisTotalAmount>'));
+  assert.ok(xml.includes('<ram:TaxBasisTotalAmount>71.00</ram:TaxBasisTotalAmount>'));
   assert.ok(xml.includes('<ram:TaxTotalAmount currencyID="EUR">9.20</ram:TaxTotalAmount>'));
-  assert.ok(xml.includes('<ram:GrandTotalAmount currencyID="EUR">80.20</ram:GrandTotalAmount>'));
-  assert.ok(xml.includes('<ram:DuePayableAmount currencyID="EUR">80.20</ram:DuePayableAmount>'));
+  assert.ok(xml.includes('<ram:GrandTotalAmount>80.20</ram:GrandTotalAmount>'));
+  assert.ok(xml.includes('<ram:DuePayableAmount>80.20</ram:DuePayableAmount>'));
+  assert.deepEqual(
+    [...xml.matchAll(/<([\w:]+)\s+[^>]*currencyID=/g)].map((m) => m[1]),
+    ['ram:TaxTotalAmount'],
+    'MINIMUM profile carries currencyID only on ram:TaxTotalAmount'
+  );
   assert.equal(inferFacturxConformance(xml).level, 'MINIMUM');
   assert.equal(inferFacturxConformance(xml).guideline, FACTURX_MINIMUM_GUIDELINE);
 
@@ -288,6 +299,8 @@ test('invoice authoring: required seller, buyer, line, tax and total validation 
     ['line vat rate missing', (d) => { delete d.lines[0].vatRate; }, /lines\[0\]\.vatRate is required/],
     ['line vat rate range', (d) => { d.lines[0].vatRate = 101; }, /lines\[0\]\.vatRate must be a number from 0 to 100/],
     ['line vat category', (d) => { d.lines[0].vatCategory = 'XX'; }, /lines\[0\]\.vatCategory must be a VAT category code/],
+    ['line vat category E with nonzero rate', (d) => { d.lines[0].vatCategory = 'E'; d.lines[0].vatRate = 20; }, /vatRate must be 0 for VAT category E/],
+    ['line vat category Z with nonzero rate', (d) => { d.lines[0].vatCategory = 'Z'; d.lines[0].vatRate = 10; }, /vatRate must be 0 for VAT category Z/],
     ['line total mismatch', (d) => { d.lines[0].lineTotal = 22; }, /lines\[0\]\.lineTotal does not match quantity \* unitPrice/],
     ['invoice number', (d) => { delete d.invoice.number; }, /invoice\.number is required/],
     ['invoice issue date', (d) => { d.invoice.issueDate = '2024-02-30'; }, /invoice\.issueDate must be a valid date/],

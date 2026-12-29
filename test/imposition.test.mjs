@@ -343,6 +343,65 @@ test('print tail imposition: 2x2 grid places pages on one press sheet and preser
   assert.equal(preflight.structure.imposition.placements, 4);
 });
 
+test('print tail imposition: blank slots get no ghost ticks and outer ticks stay outside BleedBox', async () => {
+  const doc = await makeSyntheticDoc(5);
+  const spec = normalizePrintOptions({
+    print: true,
+    impose: '2x2',
+    gutter: 0.125,
+    bleed: 0.125,
+    cropMarks: true,
+  });
+  const tail = applyPrintTail(doc, spec, { title: 'Partial sheet' });
+  assert.equal(tail.imposition.sheets, 2);
+  assert.equal(tail.imposition.blankSlots, 3);
+  const pages = doc.getPages();
+  const sheetLines = (page) => {
+    const ops = pageContentStreams(doc, page).join('\n');
+    return [...ops.matchAll(/(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+m\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+l S/g)]
+      .map((m) => m.slice(1).map(Number));
+  };
+  const lines0 = sheetLines(pages[0]);
+  const lines1 = sheetLines(pages[1]);
+  assert.ok(lines0.length > lines1.length, `sheet 1 (${lines0.length} marks) should have more marks than sparse sheet 2 (${lines1.length} marks)`);
+
+  for (let i = 0; i < pages.length; i++) {
+    const bleed = boxNumbers(doc, pages[i], 'BleedBox');
+    const [bx0, by0, bx1, by1] = bleed;
+    const strictlyInsideBleed = (x, y) => x > bx0 + 0.05 && x < bx1 - 0.05 && y > by0 + 0.05 && y < by1 - 0.05;
+    const lines = sheetLines(pages[i]);
+    const pagePlacements = tail.imposition.placements.filter((p) => p.sheet === i + 1);
+    // Exterior sheet crop marks must never have endpoints on the outer TrimBox inside BleedBox.
+    for (const [x1, y1, x2, y2] of lines) {
+      const mx = (x1 + x2) / 2;
+      const my = (y1 + y2) / 2;
+      if (!strictlyInsideBleed(mx, my)) continue;
+      // Only interior gutter ticks are allowed inside BleedBox, never over a blank slot's outer edge.
+      const nearAnyPlacement = pagePlacements.some((p) => {
+        const px0 = tail.offsetPt + p.x;
+        const py0 = tail.offsetPt + p.y;
+        const px1 = px0 + p.width;
+        const py1 = py0 + p.height;
+        return mx >= px0 - 6 && mx <= px1 + 6 && my >= py0 - 6 && my <= py1 + 6;
+      });
+      assert.ok(nearAnyPlacement, `sheet ${i + 1}: unexpected mark inside BleedBox at (${mx}, ${my})`);
+    }
+    // Specifically verify no mark endpoint sits strictly inside BleedBox along outer margins.
+    const trim = boxNumbers(doc, pages[i], 'TrimBox');
+    const [tx0, ty0, tx1, ty1] = trim;
+    for (const [x1, y1, x2, y2] of lines) {
+      for (const [x, y] of [[x1, y1], [x2, y2]]) {
+        const onOuterBleedBand =
+          (x < tx0 - 0.05 && x > bx0 + 0.05) ||
+          (x > tx1 + 0.05 && x < bx1 - 0.05) ||
+          (y < ty0 - 0.05 && y > by0 + 0.05) ||
+          (y > ty1 + 0.05 && y < by1 - 0.05);
+        assert.equal(onOuterBleedBand, false, `sheet ${i + 1}: crop mark enters outer bleed band at (${x}, ${y})`);
+      }
+    }
+  }
+});
+
 test('print tail imposition: saddle-stitch booklet order, boxes, and preflight', async () => {
   const doc = await makeSyntheticDoc(8);
   const spec = normalizePrintOptions({

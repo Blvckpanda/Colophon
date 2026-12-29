@@ -64,7 +64,8 @@ export const FLOW_KEEP_TOGETHER_LOOSE = FLOW_KEEP_TOGETHER + ', li, dd, dt';
  * @returns {string}
  */
 export function cssString(text) {
-  return JSON.stringify(String(text).slice(0, 200));
+  const clean = String(text).replace(/[\r\n\u2028\u2029]+/g, ' ').slice(0, 200);
+  return JSON.stringify(clean).replace(/</g, '\\00003c').replace(/>/g, '\\00003e');
 }
 
 /**
@@ -176,9 +177,9 @@ export function buildFlowDocument(templateHtml, bodyHtml, opts = {}) {
     pageHeaderSkipFirst: opts.pageHeaderSkipFirst,
     fill: opts.fill,
   }) + '\n</style>';
-  let doc = templateHtml.replace('<main></main>', '<main>' + bodyHtml + '</main>');
+  let doc = templateHtml.replace('<main></main>', () => '<main>' + bodyHtml + '</main>');
   if (!doc.includes('</head>')) doc = doc + style;
-  else doc = doc.replace('</head>', style + '</head>');
+  else doc = doc.replace('</head>', () => style + '</head>');
   // The flow print document must carry the SOURCE's own <html lang>: the
   // tagged writer derives /Lang from the print document, and its fallback
   // for a lang-less one is the AGENT'S locale (en-US on this machine), which

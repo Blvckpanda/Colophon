@@ -174,13 +174,18 @@ export function buildStoredZip(entries) {
   const central = [];
   let offset = 0;
   for (const entry of entries) {
-    const name = Buffer.from(String(entry && entry.name ? entry.name : ''), 'utf8');
+    const rawName = String(entry && entry.name ? entry.name : '');
+    if (!rawName || rawName.includes('\0') || /^[\\/]/.test(rawName) || rawName.split(/[\\/]/).includes('..')) {
+      throw new Error(`buildStoredZip: unsafe entry name ${JSON.stringify(rawName)}`);
+    }
+    const name = Buffer.from(rawName, 'utf8');
+    const gpFlag = /[^\x00-\x7f]/.test(rawName) ? 0x0800 : 0;
     const data = Buffer.isBuffer(entry.data) ? entry.data : Buffer.from(entry.data == null ? '' : entry.data);
     const crc = crc32(data);
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034b50, 0);
     local.writeUInt16LE(20, 4);
-    local.writeUInt16LE(0, 6);
+    local.writeUInt16LE(gpFlag, 6);
     local.writeUInt16LE(0, 8);
     local.writeUInt16LE(0, 10);
     local.writeUInt16LE(0x0021, 12);
@@ -195,7 +200,7 @@ export function buildStoredZip(entries) {
     cd.writeUInt32LE(0x02014b50, 0);
     cd.writeUInt16LE(20, 4);
     cd.writeUInt16LE(20, 6);
-    cd.writeUInt16LE(0, 8);
+    cd.writeUInt16LE(gpFlag, 8);
     cd.writeUInt16LE(0, 10);
     cd.writeUInt16LE(0, 12);
     cd.writeUInt16LE(0x0021, 14);

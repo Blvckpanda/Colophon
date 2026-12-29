@@ -435,6 +435,12 @@ test('verifyReceipt: tampered PDF, receipt fields and standards claims fail clea
     const checkReport = verifyReceipt(badCheck, bytes);
     assert.equal(checkReport.ok, false);
     assert.match(checkReport.errors.join('; '), /check\(s\) failed/);
+
+    const strippedGate = clone();
+    strippedGate.standardsValidation = null;
+    const strippedReport = verifyReceipt(strippedGate, bytes);
+    assert.equal(strippedReport.ok, false);
+    assert.match(strippedReport.errors.join('; '), /standardsValidation is missing/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

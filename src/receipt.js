@@ -870,7 +870,17 @@ export function verifyReceipt(receipt, pdfBytes) {
   // 7. Standards validation record and its claim consistency.
   const validationProblems = [];
   const validation = receipt.standardsValidation ?? null;
-  if (validation != null) {
+  if (validation == null) {
+    if (
+      receipt.status === 'passed' &&
+      standards &&
+      (isObject(standards.pdfa4) || isObject(standards.tagged2) || isObject(standards.einvoice))
+    ) {
+      validationProblems.push(
+        'receipt.status is "passed" for a validator-gated standard but standardsValidation is missing'
+      );
+    }
+  } else {
     if (!isObject(validation)) {
       validationProblems.push('receipt.standardsValidation must be an object or null');
     } else {

@@ -95,7 +95,7 @@ h3 { font: 650 19px/1.25 var(--sans); letter-spacing: -0.015em; margin: 0 0 8px;
 .tag { display: inline-block; font: 600 10px var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--signal); border: 1px solid currentColor; padding: 4px 7px; margin-bottom: 18px; }
 .two p { color: var(--ink-2); font-size: 14.5px; margin: 0 0 14px; }
 
-.profiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px; background: var(--rule); border: 1px solid var(--rule); margin: 32px 0 22px; }
+.profiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px; background: var(--rule); border: 1px solid var(--rule); margin: 32px 0 22px; }
 .profiles div { background: var(--paper); padding: 22px 18px 24px; }
 .profiles code { display: block; font-size: 11px; font-weight: 600; color: var(--signal); margin-bottom: 12px; }
 .profiles p { margin: 0; font-size: 13.5px; color: var(--ink-2); }
@@ -117,6 +117,7 @@ footer a { color: var(--ink-2); }
   .strip div:nth-child(3) { border-left: 0; padding-left: 0; }
   .strip div:nth-child(-n+2) { border-bottom: 1px solid var(--rule); }
   .profiles, .grid4 { grid-template-columns: repeat(2, 1fr); }
+  .profiles div:last-child:nth-child(odd) { grid-column: 1 / -1; }
 }
 
 @media (max-width: 620px) {

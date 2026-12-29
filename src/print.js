@@ -1231,7 +1231,9 @@ export function applyPrintTail(doc, spec, meta = {}) {
 
   // 4. Per page: rewrite spot colors, translate, expand boxes, bleed fill,
   //    crop marks.
-  for (const page of doc.getPages()) {
+  const pressSheets = doc.getPages();
+  for (let sheetIndex = 0; sheetIndex < pressSheets.length; sheetIndex++) {
+    const page = pressSheets[sheetIndex];
     stats.pages++;
     const width = page.getWidth();
     const height = page.getHeight();
@@ -1339,39 +1341,80 @@ export function applyPrintTail(doc, spec, meta = {}) {
         line(x1, height + 2 * offset - outerStart, x1, height + 2 * offset),
       ];
       if (impositionPlan) {
-        // Per-placement trim ticks in the gutter/outer bleed space, so each
-        // imposed trim-size page has its own crop marks in addition to the
-        // press-sheet corner marks above.
+        // Per-placement trim ticks for THIS press sheet only. Outer edges
+        // start outside BleedBox (at markOffset) so black registration ink
+        // never crosses into bleed; interior edges draw strictly inside the
+        // gutter.
         const tickMax = PRINT_IMPOSE_TICK_PT;
-        const outerAvail = Math.min(tickMax, Math.max(0, offset));
+        const markStart = Math.max(spec.bleedPt, 6);
+        const outerLen = Math.min(tickMax, Math.max(0, offset - markStart));
         const gutterAvail =
           impositionPlan.gutterPt > 0
             ? Math.min(tickMax, Math.max(0, impositionPlan.gutterPt / 2 - 0.5))
             : 0;
-        for (const p of impositionPlan.placements) {
+        const sheetPlacements = impositionPlan.placements.filter(
+          (p) => p.sheet === sheetIndex + 1
+        );
+        for (const p of sheetPlacements) {
           const left = offset + p.x;
           const bottom = offset + p.y;
           const right = left + p.width;
           const top = bottom + p.height;
-          const leftLen = p.column === 1 ? outerAvail : gutterAvail;
-          const rightLen = p.column === impositionPlan.columns ? outerAvail : gutterAvail;
-          const topLen = p.row === 1 ? outerAvail : gutterAvail;
-          const bottomLen = p.row === impositionPlan.rows ? outerAvail : gutterAvail;
-          if (leftLen > 0.4) {
-            ops.push(line(left, bottom, left - leftLen, bottom));
-            ops.push(line(left, top, left - leftLen, top));
+          // Left edge
+          if (p.column === 1) {
+            if (outerLen > 0.4) {
+              if (p.row !== impositionPlan.rows) {
+                ops.push(line(left - markStart, bottom, left - markStart - outerLen, bottom));
+              }
+              if (p.row !== 1) {
+                ops.push(line(left - markStart, top, left - markStart - outerLen, top));
+              }
+            }
+          } else if (gutterAvail > 0.4) {
+            ops.push(line(left - 0.5, bottom, left - 0.5 - gutterAvail, bottom));
+            ops.push(line(left - 0.5, top, left - 0.5 - gutterAvail, top));
           }
-          if (rightLen > 0.4) {
-            ops.push(line(right, bottom, right + rightLen, bottom));
-            ops.push(line(right, top, right + rightLen, top));
+          // Right edge
+          if (p.column === impositionPlan.columns) {
+            if (outerLen > 0.4) {
+              if (p.row !== impositionPlan.rows) {
+                ops.push(line(right + markStart, bottom, right + markStart + outerLen, bottom));
+              }
+              if (p.row !== 1) {
+                ops.push(line(right + markStart, top, right + markStart + outerLen, top));
+              }
+            }
+          } else if (gutterAvail > 0.4) {
+            ops.push(line(right + 0.5, bottom, right + 0.5 + gutterAvail, bottom));
+            ops.push(line(right + 0.5, top, right + 0.5 + gutterAvail, top));
           }
-          if (bottomLen > 0.4) {
-            ops.push(line(left, bottom, left, bottom - bottomLen));
-            ops.push(line(right, bottom, right, bottom - bottomLen));
+          // Bottom edge
+          if (p.row === impositionPlan.rows) {
+            if (outerLen > 0.4) {
+              if (p.column !== 1) {
+                ops.push(line(left, bottom - markStart, left, bottom - markStart - outerLen));
+              }
+              if (p.column !== impositionPlan.columns) {
+                ops.push(line(right, bottom - markStart, right, bottom - markStart - outerLen));
+              }
+            }
+          } else if (gutterAvail > 0.4) {
+            ops.push(line(left, bottom - 0.5, left, bottom - 0.5 - gutterAvail));
+            ops.push(line(right, bottom - 0.5, right, bottom - 0.5 - gutterAvail));
           }
-          if (topLen > 0.4) {
-            ops.push(line(left, top, left, top + topLen));
-            ops.push(line(right, top, right, top + topLen));
+          // Top edge
+          if (p.row === 1) {
+            if (outerLen > 0.4) {
+              if (p.column !== 1) {
+                ops.push(line(left, top + markStart, left, top + markStart + outerLen));
+              }
+              if (p.column !== impositionPlan.columns) {
+                ops.push(line(right, top + markStart, right, top + markStart + outerLen));
+              }
+            }
+          } else if (gutterAvail > 0.4) {
+            ops.push(line(left, top + 0.5, left, top + 0.5 + gutterAvail));
+            ops.push(line(right, top + 0.5, right, top + 0.5 + gutterAvail));
           }
         }
       }

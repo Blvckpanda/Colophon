@@ -265,7 +265,7 @@ async function fontsSettled(page) {
  * Returns the section's CSS height in px (pre-scale).
  */
 export async function printSection(browser, templateHtml, sectionHtml, outPath, geo, opts = {}) {
-  const docHtml = templateHtml.replace('<main></main>', '<main>' + sectionHtml + '</main>');
+  const docHtml = templateHtml.replace('<main></main>', () => '<main>' + sectionHtml + '</main>');
   const page = await browser.newPage({ viewport: { width: geo.contentW, height: 1000 } });
   const gate = armRequestPolicy(page, {
     offline: opts.offline,
@@ -376,7 +376,7 @@ export async function measureSections(browser, templateHtml, sections, geo, opts
   const usableW = geo.W_IN - geo.margins.left - geo.margins.right;
   const out = [];
   for (let i = 0; i < sections.length; i++) {
-    const docHtml = templateHtml.replace('<main></main>', '<main>' + sections[i].html + '</main>');
+    const docHtml = templateHtml.replace('<main></main>', () => '<main>' + sections[i].html + '</main>');
     const page = await browser.newPage({ viewport: { width: geo.contentW, height: 1000 } });
     const gate = armRequestPolicy(page, {
       offline: opts.offline,

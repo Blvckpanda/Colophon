@@ -295,7 +295,7 @@ function parseHtmlDocument(html) {
     if (html[lt + 1] === '/') {
       const end = html.indexOf('>', lt + 2);
       if (end === -1) break;
-      const nameMatch = /^\/\s*([A-Za-z][\w:-]*)/.exec(html.slice(lt, end + 1));
+      const nameMatch = /^\/\s*([A-Za-z][\w:-]*)/.exec(html.slice(lt + 1, end));
       if (nameMatch) {
         const name = nameMatch[1].toLowerCase();
         for (let s = stack.length - 1; s >= 1; s--) {
@@ -812,6 +812,9 @@ function normalizeLine(raw, index) {
       `${pathName}.vatCategory must be a VAT category code (${[...VAT_CATEGORIES].join(', ')}) (got ${JSON.stringify(categoryRaw)})`
     );
   }
+  if ((vatCategory === 'Z' || EXEMPT_CATEGORIES.has(vatCategory)) && vatRate !== 0) {
+    throw new Error(`${pathName}.vatRate must be 0 for VAT category ${vatCategory} (got ${vatRate})`);
+  }
   const lineNetCents = toCentsNumber(quantity * unitPrice);
   if (lineNetCents > 1e14) throw new Error(`${pathName}.lineTotal is too large`);
   const providedLineTotal = pick(raw, [
@@ -864,6 +867,9 @@ function validateProvidedTaxes(rawTaxes, computed) {
     const rate = roundTo(numberValue(rateRaw, `${field}.rate`), 4);
     if (rate < 0 || rate > 100) {
       throw new Error(`${field}.rate must be a number from 0 to 100 (got ${JSON.stringify(rateRaw)})`);
+    }
+    if ((category === 'Z' || EXEMPT_CATEGORIES.has(category)) && rate !== 0) {
+      throw new Error(`${field}.rate must be 0 for VAT category ${category} (got ${rate})`);
     }
     const basisRaw = pick(entry, ['basis', 'taxableAmount', 'basisAmount', 'net']);
     if (basisRaw == null) throw new Error(`${field}.basis is required`);
@@ -1129,7 +1135,7 @@ function emitParty(lines, depth, tag, party, { profile, role }) {
   }
   if (profile === 'EN 16931' && party.email) {
     emit(lines, depth + 1, '<ram:URIUniversalCommunication>');
-    emit(lines, depth + 2, `<ram:URIID schemeID="SMTP">${xmlEscape(party.email)}</ram:URIID>`);
+    emit(lines, depth + 2, `<ram:URIID schemeID="EM">${xmlEscape(party.email)}</ram:URIID>`);
     emit(lines, depth + 1, '</ram:URIUniversalCommunication>');
   }
   const includeTax = role === 'seller' || profile === 'EN 16931';
@@ -1159,7 +1165,7 @@ function emitInvoiceLine(lines, line, currency) {
   emit(
     lines,
     5,
-    `<ram:ChargeAmount currencyID="${xmlEscape(currency)}">${formatPrice(line.unitPrice)}</ram:ChargeAmount>`
+    `<ram:ChargeAmount>${formatPrice(line.unitPrice)}</ram:ChargeAmount>`
   );
   emit(lines, 4, '</ram:NetPriceProductTradePrice>');
   emit(lines, 3, '</ram:SpecifiedLineTradeAgreement>');
@@ -1182,7 +1188,7 @@ function emitInvoiceLine(lines, line, currency) {
   emit(
     lines,
     5,
-    `<ram:LineTotalAmount currencyID="${xmlEscape(currency)}">${formatCents(toCentsNumber(line.lineTotal))}</ram:LineTotalAmount>`
+    `<ram:LineTotalAmount>${formatCents(toCentsNumber(line.lineTotal))}</ram:LineTotalAmount>`
   );
   emit(lines, 4, '</ram:SpecifiedTradeSettlementLineMonetarySummation>');
   emit(lines, 3, '</ram:SpecifiedLineTradeSettlement>');
@@ -1241,13 +1247,13 @@ function renderInvoiceXml(data) {
       emit(
         lines,
         4,
-        `<ram:CalculatedAmount currencyID="${currency}">${formatCents(toCentsNumber(group.amount))}</ram:CalculatedAmount>`
+        `<ram:CalculatedAmount>${formatCents(toCentsNumber(group.amount))}</ram:CalculatedAmount>`
       );
       emit(lines, 4, '<ram:TypeCode>VAT</ram:TypeCode>');
       emit(
         lines,
         4,
-        `<ram:BasisAmount currencyID="${currency}">${formatCents(toCentsNumber(group.basis))}</ram:BasisAmount>`
+        `<ram:BasisAmount>${formatCents(toCentsNumber(group.basis))}</ram:BasisAmount>`
       );
       emit(lines, 4, `<ram:CategoryCode>${xmlEscape(group.category)}</ram:CategoryCode>`);
       if (!EXEMPT_CATEGORIES.has(group.category)) {
@@ -1257,7 +1263,7 @@ function renderInvoiceXml(data) {
     }
   }
 
-  if (data.invoice.dueDate) {
+  if (data.conformance === 'EN 16931' && data.invoice.dueDate) {
     emit(lines, 3, '<ram:SpecifiedTradePaymentTerms>');
     emit(lines, 4, '<ram:DueDateDateTime>');
     emit(
@@ -1274,13 +1280,13 @@ function renderInvoiceXml(data) {
     emit(
       lines,
       4,
-      `<ram:LineTotalAmount currencyID="${currency}">${formatCents(toCentsNumber(data.totals.net))}</ram:LineTotalAmount>`
+      `<ram:LineTotalAmount>${formatCents(toCentsNumber(data.totals.net))}</ram:LineTotalAmount>`
     );
   }
   emit(
     lines,
     4,
-    `<ram:TaxBasisTotalAmount currencyID="${currency}">${formatCents(toCentsNumber(data.totals.net))}</ram:TaxBasisTotalAmount>`
+    `<ram:TaxBasisTotalAmount>${formatCents(toCentsNumber(data.totals.net))}</ram:TaxBasisTotalAmount>`
   );
   emit(
     lines,
@@ -1290,12 +1296,12 @@ function renderInvoiceXml(data) {
   emit(
     lines,
     4,
-    `<ram:GrandTotalAmount currencyID="${currency}">${formatCents(toCentsNumber(data.totals.gross))}</ram:GrandTotalAmount>`
+    `<ram:GrandTotalAmount>${formatCents(toCentsNumber(data.totals.gross))}</ram:GrandTotalAmount>`
   );
   emit(
     lines,
     4,
-    `<ram:DuePayableAmount currencyID="${currency}">${formatCents(toCentsNumber(data.totals.due))}</ram:DuePayableAmount>`
+    `<ram:DuePayableAmount>${formatCents(toCentsNumber(data.totals.due))}</ram:DuePayableAmount>`
   );
   emit(lines, 3, '</ram:SpecifiedTradeSettlementHeaderMonetarySummation>');
   emit(lines, 2, '</ram:ApplicableHeaderTradeSettlement>');

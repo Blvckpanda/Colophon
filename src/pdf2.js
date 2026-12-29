@@ -204,6 +204,10 @@ export function normalizeMathMlText(math) {
 export function normalizeAttachments(list) {
   if (list == null) return [];
   if (!Array.isArray(list)) throw new Error('attachments must be an array');
+  const MAX_ATTACHMENTS = 64;
+  if (list.length > MAX_ATTACHMENTS) {
+    throw new Error(`attachments supports at most ${MAX_ATTACHMENTS} files`);
+  }
   const seen = new Set();
   return list.map((item, i) => {
     if (!item || typeof item !== 'object' || Array.isArray(item)) {
@@ -311,6 +315,10 @@ export function normalizeEngineeringModels(list) {
   if (!Array.isArray(list)) throw new Error('engineeringModels must be an array');
   if (list.length > MAX_ENGINEERING_MODELS) {
     throw new Error(`engineeringModels supports at most ${MAX_ENGINEERING_MODELS} models`);
+  }
+  const MAX_ATTACHMENTS = 64;
+  if (list.length > MAX_ATTACHMENTS) {
+    throw new Error(`attachments supports at most ${MAX_ATTACHMENTS} files`);
   }
   const seen = new Set();
   return list.map((item, i) => {
@@ -459,19 +467,9 @@ export function resolveEngineeringModels(list, io = {}) {
       throw new Error(`engineering models must have unique names (duplicate: ${name})`);
     }
     seen.add(name);
-    let stat = null;
-    try {
-      stat = statOf(p);
-    } catch {
-      /* missing handled below */
-    }
-    if (!stat) throw new Error(`Engineering model "${src}" not found in the source document directory`);
-    if (typeof stat.isFile === 'function' && !stat.isFile()) {
-      throw new Error(`Engineering model "${src}" is not a regular file`);
-    }
-    if (stat.size === 0) throw new Error(`Engineering model "${src}" is empty`);
-    if (stat.size > maxBytes) {
-      throw new Error(`Engineering model "${src}" is larger than ${maxBytes} bytes`);
+    const lexicalRel = path.relative(baseReal, p);
+    if (lexicalRel === '..' || lexicalRel.startsWith(`..${path.sep}`) || path.isAbsolute(lexicalRel)) {
+      throw new Error(`Engineering model "${src}" is outside the source document directory`);
     }
     let real;
     try {
@@ -482,6 +480,20 @@ export function resolveEngineeringModels(list, io = {}) {
     const rel = path.relative(baseReal, real);
     if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
       throw new Error(`Engineering model "${src}" is outside the source document directory`);
+    }
+    let stat = null;
+    try {
+      stat = statOf(real);
+    } catch {
+      /* missing handled below */
+    }
+    if (!stat) throw new Error(`Engineering model "${src}" not found in the source document directory`);
+    if (typeof stat.isFile === 'function' && !stat.isFile()) {
+      throw new Error(`Engineering model "${src}" is not a regular file`);
+    }
+    if (stat.size === 0) throw new Error(`Engineering model "${src}" is empty`);
+    if (stat.size > maxBytes) {
+      throw new Error(`Engineering model "${src}" is larger than ${maxBytes} bytes`);
     }
     let bytes;
     try {

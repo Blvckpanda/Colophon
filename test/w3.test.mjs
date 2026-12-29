@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { convert, resolveGeometry } from '../src/pipeline.js';
 import { findChromium } from '../src/browser.js';
 import { extractPages } from '../src/verify.js';
-import { analyzeFlowPdf, flowCss, verifyFlow, mapSectionsToPages, flowOutlineEntries, resolvePageHeader } from '../src/flow.js';
+import { analyzeFlowPdf, flowCss, buildFlowDocument, verifyFlow, mapSectionsToPages, flowOutlineEntries, resolvePageHeader } from '../src/flow.js';
 import { buildTocHtml, estimateTocPages, escapeHtml } from '../src/toc.js';
 import { applyPreset, PRESET_NAMES, PRESETS, presetDefaults } from '../src/presets.js';
 import { PDFDocument, PDFName } from 'pdf-lib';
@@ -182,6 +182,35 @@ test('page header: title resolves while page counters stay engine placeholders; 
   assert.match(noSkip, /@top-left \{ content: /);
   assert.match(noSkip, /counter\(page\)/);
   assert.doesNotMatch(noSkip, /@page :first/);
+
+  // Closing </style> breakout payloads must be escaped in CSS string literals.
+  const hostile = flowCss({
+    pageHeader: '</style><script>window.__x=1</script><style>',
+    pageFooter: '</style><b>x</b>',
+  });
+  assert.ok(!hostile.includes('</style>'), 'flowCss must not emit literal </style>');
+  assert.ok(!hostile.includes('<script>'), 'flowCss must not emit literal <script>');
+  const docHtml = '<!DOCTYPE html><html><head><title></style><img src=x></title></head><body><main></main></body></html>';
+  const built = flowCss({
+    pageHeader: '</style><script>window.__x=1</script>',
+    pageHeaderTitle: '</style><i>t</i>',
+    pageFooter: '</style><b>f</b>',
+  });
+  assert.equal(built.includes('</style>'), false);
+  const styleBlock = `<style id="colophon-flow">\n${built}\n</style>`;
+  assert.equal((styleBlock.match(/<\/style>/gi) || []).length, 1, 'style block closes exactly once');
+  assert.ok(docHtml.includes('<main></main>'));
+
+  // Replacement-string tokens ($&, $$, $') in body HTML or header/footer must stay literal.
+  const dollarBody = '<p>Total: $&amp; $$ $\' $100.00</p>';
+  const dollarDoc = buildFlowDocument(
+    '<!DOCTYPE html><html><head><title>T</title></head><body><main></main></body></html>',
+    dollarBody,
+    { pageHeader: 'Cost $& $100' }
+  );
+  assert.ok(dollarDoc.includes(dollarBody), 'buildFlowDocument must not expand $& in bodyHtml');
+  assert.equal((dollarDoc.match(/<main>/g) || []).length, 1, 'bodyHtml $& must not duplicate <main>');
+  assert.equal((dollarDoc.match(/<\/head>/g) || []).length, 1, 'header $& must not duplicate </head>');
 });
 
 test('page header options are flow-only and skip-first requires a header', async () => {

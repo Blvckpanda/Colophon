@@ -144,6 +144,11 @@ test('ui batch: output names are safe and the stored ZIP is deterministic and pa
   assert.deepEqual([...parsed[1].data], [1, 2, 3]);
   assert.equal(zip.readUInt32LE(zip.length - 22), 0x06054b50, 'EOCD signature');
   assert.equal(buildStoredZip(entries).equals(zip), true, 'fixed timestamps keep the archive deterministic');
+  assert.throws(() => buildStoredZip([{ name: '../evil.pdf', data: 'x' }]), /unsafe entry name/);
+  assert.throws(() => buildStoredZip([{ name: '/abs.pdf', data: 'x' }]), /unsafe entry name/);
+  assert.throws(() => buildStoredZip([{ name: 'a\0b.pdf', data: 'x' }]), /unsafe entry name/);
+  const utf8Zip = buildStoredZip([{ name: 'café.pdf', data: Buffer.from('ok') }]);
+  assert.equal(utf8Zip.readUInt16LE(6), 0x0800, 'non-ASCII entry sets UTF-8 flag bit 11');
 });
 
 /* ---------------------------------------------------------------- HTTP/UI */

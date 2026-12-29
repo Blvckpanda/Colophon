@@ -179,11 +179,39 @@ test('validateJobRequest: html or url, never a server path, never a policy overr
 });
 
 test('validateJobRequest: profiles, PDF 2.0 claims and attachments are accepted; bad requests and validator paths rejected', () => {
+  const sampleEinvoiceXml =
+    '<?xml version="1.0" encoding="UTF-8"?>' +
+    '<rsm:CrossIndustryInvoice xmlns:rsm="urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100" ' +
+    'xmlns:ram="urn:un:unece:uncefact:data:standard:ReusableAggregateBusinessInformationEntity:100">' +
+    '<rsm:ExchangedDocumentContext><ram:GuidelineSpecifiedDocumentContextParameter>' +
+    '<ram:ID>urn:cen.eu:en16931:2017</ram:ID>' +
+    '</ram:GuidelineSpecifiedDocumentContextParameter></rsm:ExchangedDocumentContext>' +
+    '</rsm:CrossIndustryInvoice>';
   for (const profile of PROFILE_NAMES) {
-    const r = validateJobRequest({ html: '<p>x</p>', options: { profile } });
+    const opts = profile === 'einvoice' ? { profile, einvoiceXml: sampleEinvoiceXml } : { profile };
+    const r = validateJobRequest({ html: '<p>x</p>', options: opts });
     assert.equal(r.ok, true, `${profile}: ${r.error}`);
     assert.equal(r.options.profile, profile);
   }
+  const einvoiceMissingXml = validateJobRequest({ html: '<p>x</p>', options: { profile: 'einvoice' } });
+  assert.equal(einvoiceMissingXml.ok, false);
+  assert.equal(einvoiceMissingXml.status, 400);
+  assert.match(einvoiceMissingXml.error, /einvoice requires einvoiceXml/);
+
+  const badHeader = validateJobRequest({ html: '<p>x</p>', options: { flow: true, pageHeader: '   ' } });
+  assert.equal(badHeader.ok, false);
+  assert.equal(badHeader.status, 400);
+  assert.match(badHeader.error, /pageHeader must be a non-empty string/);
+
+  const headerNoFlow = validateJobRequest({ html: '<p>x</p>', options: { pageHeader: 'Head' } });
+  assert.equal(headerNoFlow.ok, false);
+  assert.equal(headerNoFlow.status, 400);
+  assert.match(headerNoFlow.error, /flow layout only/);
+
+  const skipWithoutHeader = validateJobRequest({ html: '<p>x</p>', options: { flow: true, pageHeaderSkipFirst: true } });
+  assert.equal(skipWithoutHeader.ok, false);
+  assert.equal(skipWithoutHeader.status, 400);
+  assert.match(skipWithoutHeader.error, /pageHeaderSkipFirst requires pageHeader/);
   const claims = validateJobRequest({
     html: '<p>x</p>',
     options: { pdfa4: true, pdfa4Conformance: '4e', tagged2: true },
@@ -584,6 +612,39 @@ test('serve: a failed standards gate is a failed job with its report and redacte
     const text = JSON.stringify(failed);
     assert.equal(text.includes('/opt/server/verapdf'), false, 'server validator paths are redacted from reports/errors');
     assert.match(text, /verapdf/);
+  } finally {
+    if (server) await server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('serve: server workdir path is redacted from conversion errors', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tympan-serve-redact-'));
+  const workdir = path.join(dir, 'work');
+  let server;
+  try {
+    fs.mkdirSync(workdir, { recursive: true });
+    server = await createServeServer({
+      port: 0,
+      keys: KEYS,
+      workdir,
+      convertImpl: async () => {
+        throw new Error(`boom reading ${path.join(workdir, 'secret-job.html')}`);
+      },
+    });
+    const posted = await fetch(`${server.url}/v1/jobs`, {
+      method: 'POST',
+      headers: { ...AUTH_A, 'content-type': 'application/json' },
+      body: JSON.stringify({ html: '<p>x</p>' }),
+    });
+    assert.equal(posted.status, 202);
+    const job = await posted.json();
+    const failed = await waitFor(async () => {
+      const body = await (await fetch(`${server.url}/v1/jobs/${job.id}`, { headers: AUTH_A })).json();
+      return body.status === 'failed' ? body : null;
+    });
+    assert.equal(failed.error.includes(workdir), false, 'workdir path must be redacted');
+    assert.match(failed.error, /\[workdir\]/);
   } finally {
     if (server) await server.close();
     fs.rmSync(dir, { recursive: true, force: true });

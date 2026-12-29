@@ -167,6 +167,10 @@ test('normalizeAttachments: rejects malformed or unsafe attachment entries', () 
     () => normalizeAttachments([{ name: 'a.txt', data: 'x', afRelationship: 'Bogus' }]),
     /afRelationship must be one of/
   );
+  assert.throws(
+    () => normalizeAttachments(Array.from({ length: 65 }, (_, i) => ({ name: `f${i}.txt`, data: 'x' }))),
+    /at most 64 files/
+  );
   const ok = normalizeAttachments([
     { name: '€.txt', data: 'x', afRelationship: 'Supplement', description: 'desc' },
   ]);
@@ -615,6 +619,16 @@ test('engineering models: format validation and local resolution are fail-closed
     );
     assert.throws(
       () => resolveEngineeringModels([{ src: '../outside.u3d' }], { baseDir: srcDir }),
+      /outside the source document directory/
+    );
+    // Out-of-directory paths must fail with confinement error before stat (no existence/size oracle).
+    assert.throws(
+      () => resolveEngineeringModels([{ src: '../does-not-exist.u3d' }], { baseDir: srcDir }),
+      /outside the source document directory/
+    );
+    fs.writeFileSync(path.join(parent, 'empty-outside.u3d'), Buffer.alloc(0));
+    assert.throws(
+      () => resolveEngineeringModels([{ src: '../empty-outside.u3d' }], { baseDir: srcDir }),
       /outside the source document directory/
     );
     assert.throws(

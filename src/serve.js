@@ -282,13 +282,29 @@ function validateOptions(options) {
     }
   }
   // Contract options are validated before queueing: apply the profile defaults
-  // (they add claims such as pdfa4/tagged2) and run the same PDF 2.0 option
-  // validator the converter uses, so bad claims/attachments fail as 400s.
+  // (they add claims such as pdfa4/tagged2) and run the same option validators
+  // the converter uses, so bad claims/attachments/headers fail as 400s.
   try {
     const effective = applyProfile(out.profile, out);
+    const headerSkipFirst = effective.pageHeaderSkipFirst ?? false;
+    if (effective.pageHeader != null) {
+      if (typeof effective.pageHeader !== 'string' || !effective.pageHeader.trim()) {
+        return { ok: false, error: 'pageHeader must be a non-empty string' };
+      }
+      if (typeof headerSkipFirst !== 'boolean') {
+        return { ok: false, error: 'pageHeaderSkipFirst must be a boolean' };
+      }
+      if (effective.flow !== true) {
+        return { ok: false, error: 'pageHeader applies to flow layout only (pass flow: true or a flow profile)' };
+      }
+    } else if (headerSkipFirst === true) {
+      return { ok: false, error: 'pageHeaderSkipFirst requires pageHeader' };
+    } else if (effective.pageHeaderSkipFirst !== undefined && typeof effective.pageHeaderSkipFirst !== 'boolean') {
+      return { ok: false, error: 'pageHeaderSkipFirst must be a boolean' };
+    }
     normalizePdf2Options(effective);
     normalizePrintOptions(effective);
-    if (effective.einvoiceXml != null || effective.invoiceData != null) {
+    if (effective.einvoice === true || effective.einvoiceXml != null || effective.invoiceData != null) {
       let einvoiceOptions = effective;
       if (effective.invoiceData != null) {
         const xml = buildCrossIndustryInvoiceXml(effective.invoiceData, {
@@ -441,14 +457,36 @@ function configuredServerValidators(options = {}) {
 }
 
 /** Paths that must not leak into a public job report (replace with their basename). */
-function validatorPathSecrets(config) {
+function validatorPathSecrets(config, workdir = null) {
+  const seen = new Set();
   const secrets = [];
+  const addSecret = (from, to) => {
+    if (!from || seen.has(from)) return;
+    seen.add(from);
+    secrets.push({ from, to });
+    const slashed = from.replace(/\\/g, '/');
+    if (slashed !== from && !seen.has(slashed)) {
+      seen.add(slashed);
+      secrets.push({ from: slashed, to });
+    }
+    const backslashed = from.replace(/\//g, '\\');
+    if (backslashed !== from && !seen.has(backslashed)) {
+      seen.add(backslashed);
+      secrets.push({ from: backslashed, to });
+    }
+  };
   for (const key of ['validatorPath', 'facturxValidatorPath', 'pdfxValidatorPath']) {
     const value = config[key];
     if (typeof value !== 'string') continue;
     if (/[\\/]/.test(value) || /\.[cm]?js$|\.jar$/i.test(value)) {
-      secrets.push({ from: value, to: path.basename(value) });
+      const base = path.basename(value);
+      addSecret(value, base);
+      addSecret(path.resolve(value), base);
     }
+  }
+  if (typeof workdir === 'string' && workdir.trim()) {
+    addSecret(workdir, '[workdir]');
+    addSecret(path.resolve(workdir), '[workdir]');
   }
   return secrets.sort((a, b) => b.from.length - a.from.length);
 }
@@ -615,12 +653,12 @@ export async function createServeServer(options = {}) {
   const maxBody = options.maxBodyBytes ?? MAX_BODY_BYTES;
   const convertImpl = options.convertImpl || convert;
   const serverValidators = configuredServerValidators(options);
-  const validatorSecrets = validatorPathSecrets(serverValidators);
   // With a state dir the payloads ARE the durable store: submitted HTML and
   // result PDFs sit beside the journal and survive the process.
   const workdir =
     options.workdir ||
     (state ? path.join(state.dir, 'payloads') : fs.mkdtempSync(path.join(os.tmpdir(), 'colophon-serve-')));
+  const validatorSecrets = validatorPathSecrets(serverValidators, workdir);
   const ownsWorkdir = !options.workdir && !state;
   const jobs = new Map();
   const meter = state ? state.loadMeter() : { version: STATE_VERSION, tenants: {} };
