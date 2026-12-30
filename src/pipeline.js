@@ -47,7 +47,7 @@ import { measureBlockInPage } from './measure.js';
 import { collectInspectorInPage, INSPECTOR_MAX_ELEMENTS, buildInspectorReport } from './inspector.js';
 import { chooseLayout } from './auto.js';
 import { downscaleImagesInPage, mergeFooter } from './email.js';
-import { armRequestPolicy } from './security.js';
+import { createFilteringProxy, openGatedPage } from './security.js';
 import { finalizePdf, applyDeterministicMetadata, dedupeIdenticalStreams, writeOutline } from './finalize.js';import { minifyPdf } from './minify.js';import { stampPdf } from './stamp.js';
 import { splitPdf } from './split.js';
 import { buildFlowDocument, printFlow, analyzeFlowPdf, verifyFlow, mapSectionsToPages, flowOutlineEntries, resolvePageHeader, resolvePageFooter } from './flow.js';
@@ -102,19 +102,22 @@ export function makeWorkdir() {
  */
 export async function loadAndExtract(browser, inputPath, selector, opts = {}) {
   const loadW = opts.loadW || clampLoadWidth(CONTENT_W);
-  const page = await browser.newPage({
-    viewport: { width: loadW, height: 1200 },
-  });
   const url = /^https?:\/\//i.test(inputPath) ? inputPath : pathToFileURL(inputPath).href;
-  const gate = armRequestPolicy(page, {
-    offline: opts.offline,
-    allowNet: opts.allowNet,
-    mainUrl: url,
-    capture: opts.capture,
-    replay: opts.replay,
-    onProgress: opts.onProgress,
-  });
-  await gate.arm();
+  const gated = await openGatedPage(
+    browser,
+    { viewport: { width: loadW, height: 1200 } },
+    {
+      offline: opts.offline,
+      allowNet: opts.allowNet,
+      mainUrl: url,
+      capture: opts.capture,
+      replay: opts.replay,
+      onProgress: opts.onProgress,
+      _proxy: opts._proxy,
+    }
+  );
+  const { page, gate } = gated;
+  try {
   await page.goto(url, { waitUntil: 'networkidle', timeout: 120000 });
   await page.evaluate(() => document.fonts.ready.then(() => true));
   await page.waitForFunction(
@@ -188,7 +191,6 @@ export async function loadAndExtract(browser, inputPath, selector, opts = {}) {
         );
       }
     } catch (err) {
-      await page.close().catch(() => {});
       throw err;
     }
   } else if (pdf2Source) {
@@ -221,7 +223,6 @@ export async function loadAndExtract(browser, inputPath, selector, opts = {}) {
       opts.capture.baseUrl = snap.baseUrl || null;
     }
   }
-  await page.close();
   return {
     templateHtml,
     detection,
@@ -238,6 +239,9 @@ export async function loadAndExtract(browser, inputPath, selector, opts = {}) {
     sourceLang,
     blocked: gate.blocked(),
   };
+  } finally {
+    await gated.close();
+  }
 }
 
 /**
@@ -266,15 +270,19 @@ async function fontsSettled(page) {
  */
 export async function printSection(browser, templateHtml, sectionHtml, outPath, geo, opts = {}) {
   const docHtml = templateHtml.replace('<main></main>', () => '<main>' + sectionHtml + '</main>');
-  const page = await browser.newPage({ viewport: { width: geo.contentW, height: 1000 } });
-  const gate = armRequestPolicy(page, {
-    offline: opts.offline,
-    allowNet: opts.allowNet,
-    capture: opts.capture,
-    replay: opts.replay,
-    onProgress: opts.onProgress,
-  });
-  await gate.arm();
+  const gated = await openGatedPage(
+    browser,
+    { viewport: { width: geo.contentW, height: 1000 } },
+    {
+      offline: opts.offline,
+      allowNet: opts.allowNet,
+      capture: opts.capture,
+      replay: opts.replay,
+      onProgress: opts.onProgress,
+      _proxy: opts._proxy,
+    }
+  );
+  const { page } = gated;
   try {
     await page.setContent(docHtml, { waitUntil: 'load' });
     await page.evaluate(() => document.fonts.ready.then(() => true));
@@ -354,7 +362,7 @@ export async function printSection(browser, templateHtml, sectionHtml, outPath, 
       ...(inspector ? { inspector } : {}),
     };
   } finally {
-    await page.close();
+    await gated.close();
   }
 }
 
@@ -377,15 +385,19 @@ export async function measureSections(browser, templateHtml, sections, geo, opts
   const out = [];
   for (let i = 0; i < sections.length; i++) {
     const docHtml = templateHtml.replace('<main></main>', () => '<main>' + sections[i].html + '</main>');
-    const page = await browser.newPage({ viewport: { width: geo.contentW, height: 1000 } });
-    const gate = armRequestPolicy(page, {
-      offline: opts.offline,
-      allowNet: opts.allowNet,
-      capture: opts.capture,
-      replay: opts.replay,
-      onProgress: opts.onProgress,
-    });
-    await gate.arm();
+    const gated = await openGatedPage(
+      browser,
+      { viewport: { width: geo.contentW, height: 1000 } },
+      {
+        offline: opts.offline,
+        allowNet: opts.allowNet,
+        capture: opts.capture,
+        replay: opts.replay,
+        onProgress: opts.onProgress,
+        _proxy: opts._proxy,
+      }
+    );
+    const { page } = gated;
     try {
       await page.setContent(docHtml, { waitUntil: 'load' });
       await fontsSettled(page);
@@ -440,7 +452,7 @@ export async function measureSections(browser, templateHtml, sections, geo, opts
       });
       if (opts.onProgress) opts.onProgress('measured', { index: i + 1, total: sections.length, id: sections[i].id });
     } finally {
-      await page.close();
+      await gated.close();
     }
   }
   return out;
@@ -1062,13 +1074,21 @@ export async function convert(inputPath, raw = {}) {
         }
         if (onProgress) onProgress(event, data);
       };
+      const proxy = await createFilteringProxy({
+        offline: !!options.offline,
+        replay: Boolean(options._replay && options._replay.entries),
+        allowNet: options.allowNet,
+        onBlocked: (info) => progress('blocked', info),
+      });
       const secOpts = {
         offline: options.offline,
         allowNet: options.allowNet,
         onProgress: progress,
         capture: options._capture || null,
         replay: options._replay || null,
+        _proxy: proxy,
       };
+      try {
       const {
         templateHtml,
         detection,
@@ -1178,6 +1198,8 @@ export async function convert(inputPath, raw = {}) {
         allowNet: options.allowNet,
         capture: options._capture || null,
         replay: options._replay || null,
+        onProgress: progress,
+        _proxy: proxy,
       };
       // ---------------------------------------------------------- flow
       // Opt-in: let Chromium paginate the whole body once. Nothing is
@@ -1775,22 +1797,31 @@ export async function convert(inputPath, raw = {}) {
       let emailImgStats = null;
       if (options.email) {
         if (onProgress) onProgress('print-email', {});
-        const page = await browser.newPage({ viewport: { width: geo.loadW, height: 1200 } });
-        const gateEml = armRequestPolicy(page, { ...secOpts, mainUrl: pathToFileURL(inputPath).href });
-        await gateEml.arm();
-        await page.goto(pathToFileURL(inputPath).href, { waitUntil: 'networkidle', timeout: 120000 });
-        await page.evaluate(() => document.fonts.ready.then(() => true));
-        if (options.waitFor) {
-          await page.waitForSelector(options.waitFor, { timeout: options.waitTimeout ?? 10000 });
+        const gatedEml = await openGatedPage(
+          browser,
+          { viewport: { width: geo.loadW, height: 1200 } },
+          { ...secOpts, mainUrl: pathToFileURL(inputPath).href }
+        );
+        let imgStats;
+        let detectionEml;
+        let preludeEml;
+        try {
+          const page = gatedEml.page;
+          await page.goto(pathToFileURL(inputPath).href, { waitUntil: 'networkidle', timeout: 120000 });
+          await page.evaluate(() => document.fonts.ready.then(() => true));
+          if (options.waitFor) {
+            await page.waitForSelector(options.waitFor, { timeout: options.waitTimeout ?? 10000 });
+          }
+          imgStats = await page.evaluate(downscaleImagesInPage, {
+            maxW: options.emailMaxWidth || 1600,
+            quality: options.emailQuality || 0.82,
+          });
+          await page.waitForTimeout(800);
+          detectionEml = await page.evaluate(detectSectionsInPage, options.selector);
+          preludeEml = await page.evaluate(capturePreludeInPage);
+        } finally {
+          await gatedEml.close();
         }
-        const imgStats = await page.evaluate(downscaleImagesInPage, {
-          maxW: options.emailMaxWidth || 1600,
-          quality: options.emailQuality || 0.82,
-        });
-        await page.waitForTimeout(800);
-        const detectionEml = await page.evaluate(detectSectionsInPage, options.selector);
-        const preludeEml = await page.evaluate(capturePreludeInPage);
-        await page.close();
         const sectionsEml = withPrelude(
           mergeFooter(detectionEml.sections, footerHtml),
           detectionEml.strategy === 'whole-document' ? null : preludeEml
@@ -1909,6 +1940,9 @@ export async function convert(inputPath, raw = {}) {
         });
       }
       return result;
+      } finally {
+        await proxy.close();
+      }
     } finally {
       if (owned) await browser.close();
     }

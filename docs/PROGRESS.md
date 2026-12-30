@@ -23,9 +23,9 @@ page holds **status, evidence, and blockers**.
 | Roadmap milestone 4 — visual page-layout inspector | Done; locally verified | `src/inspector.js`, preview/local UI inspector + trace export, CLI `preview --trace`, `test/inspector.test.mjs`; preview `<title>` escaping, loopback Host gate, POST-only `/refresh` |
 | Roadmap milestone 5 — Paged Media Acid Test | Done; locally verified (default + real validators) | `src/acid-corpus.js`, `src/acid.js`, bundled OFL fonts in `assets/fonts/` (including `acid-japanese-noto.woff2` kana subset), corpus `1.1.1` (`9c23a21b0f07977d`), CLI `acid`, `docs/ACID.md`, `test/acid.test.mjs`; default CI mode: 44 runs (`32 pass, 12 known-gap fail, 0 unexpected, 3 skip`); 2026-12-29 local real validators (`veraPDF 1.30.4` + `Mustangproject 2.27.0`): 47 runs (`34 pass, 13 fail: 12 known gap, 1 unexpected standards-pdfua2, 0 skip`) |
 | Roadmap milestone 6 — print + e-invoice profiles | Done; `einvoice` real-validator verified (external PDF/X unverified) | `src/print.js`, `src/einvoice.js`, validator adapters (Mustangproject `--help` probe + Windows `.bat`/`.cmd` safe spawn + optional PDF/X), PDF/X-4 `%PDF-1.6` + `/Trapped /False`, PDF/X-6 & PDF/A-4 trailer `/Info` omission, XXE rejection, `BleedBox`-scoped background-matched RGB bleed fill, XObject stream unwrapping, `test/print-einvoice.test.mjs`; 2026-12-29 local `veraPDF 1.30.4 -f 3b` + `Mustangproject 2.27.0` passed `MINIMUM` JSON, `EN 16931` JSON, HTML `data-invoice`, and Acid `standards-facturx`; external PDF/X binary still unverified |
-| npm first-publish bootstrap | Blocked on maintainer action | `colophon-pdf` is a new package; a package must exist before a Trusted Publisher can be configured. See [RELEASING.md](RELEASING.md) |
+| npm first-publish bootstrap | Placeholder `0.0.1` live (Trusted Publisher held for security fix) | `colophon-pdf@0.0.1` published `2026-12-29T23:34:09Z`; configure Trusted Publisher and tag `v0.10.0` only after the network-gate fix passes all 4 CI jobs (`ubuntu` 20/22/24, `windows` 24). See [RELEASING.md](RELEASING.md) |
 | GitHub repository rename (`Tympan` → `Colophon`) | Done | Repository is live at `Blvckpanda/Colophon` |
-| CI on `main` | **Green at `951877d`** | [Run 52611252556](https://github.com/Blvckpanda/Colophon/actions/runs/52611252556) at `951877d`: both Node 20 and Node 22 test jobs passed (448/448 tests, 0 skipped, docs check, smoke, and Acid Test); audit/hardening follow-up adds `test/ui-browser.test.mjs` and `serve.js`/`validator.js`/`ui/server.js` fixes (451 tests local) |
+| CI on `main` | **Red-team fix pending CI** | Prior baseline [Run 52624020752](https://github.com/Blvckpanda/Colophon/actions/runs/52624020752) passed at `5773766` (Node 20 & 22: 451/451), but red-team repro caught redirect/WebSocket/popup gate leaks; CI matrix expanded to `ubuntu` 20/22/24 + `windows` 24 for the filtering-proxy fix |
 
 ## Milestones
 
@@ -78,8 +78,9 @@ page holds **status, evidence, and blockers**.
 - [x] Fix commit for Milestones 7–15 pushed and CI green on Node 20/22 at `11fd05b` ([CI Run 52559089164](https://github.com/Blvckpanda/Colophon/actions/runs/52559089164), [Pages Run 52559089219](https://github.com/Blvckpanda/Colophon/actions/runs/52559089219))
 - [x] Milestones 16–32 pushed at `951877d` and CI green on Node 20/22 ([CI Run 52611252556](https://github.com/Blvckpanda/Colophon/actions/runs/52611252556)); audit/hardening follow-up committed on `main`
 - [x] Rename GitHub repo to `Blvckpanda/Colophon` (or configure publishers for the old name)
-- [ ] First publish of `colophon-pdf` (bootstrap path in [RELEASING.md](RELEASING.md))
-- [ ] Configure Trusted Publisher for `colophon-pdf` and complete a successful OIDC publish within 2 days
+- [x] First publish of `colophon-pdf` placeholder (`0.0.1`, `2026-12-29T23:34:09Z`; deprecate after `0.10.0` is live)
+- [ ] Network-gate filtering-proxy fix green on all 4 CI matrix jobs (`ubuntu` 20/22/24, `windows` 24)
+- [ ] Configure Trusted Publisher for `colophon-pdf` and complete a successful OIDC publish (`v0.10.0`) within 2 days
 - [ ] Deprecate old `tympan` package / update `tympan` Trusted Publisher after `colophon-pdf@0.10.0` is live
 
 ## Current blockers / risks

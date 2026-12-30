@@ -7,28 +7,48 @@ human chose it.
 
 ## Current controls (0.10.0)
 
-### Request gate (conversion)
+### Two-layer network gate (conversion)
 
-Before the page loads, `armRequestPolicy()` routes every request through a
-policy check:
+Every conversion and preview context runs inside `openGatedPage()`, which pairs
+a **per-context loopback filtering proxy** with **context-wide Playwright
+routes**:
 
-- **Top-level document:** a local `file://` source is allowed. A top-level
-  `http(s)` URL is NOT exempt: it passes the same offline/allowlist/private
-  address checks as every other request.
-- **`file://`:** only the local source document itself is allowed. Other
-  `file://` requests from the page (images, iframes, XHR, CSS) are blocked, so
-  a converted document cannot read arbitrary local files.
+- **Layer 1 — filtering proxy (`createFilteringProxy()`, `bypass: '<-loopback>'`):**
+  every outbound HTTP, HTTPS (`CONNECT`), WebSocket, and `Upgrade` connection
+  from Chromium (including `127.0.0.1`, `localhost`, `[::1]`, server-side
+  `301`/`302`/`307`/`308` redirects, and popups) passes through a local Node
+  proxy before leaving the process.
+  - **True resolve-and-pin:** hostnames are resolved once via `dns.promises.lookup`,
+    every returned address is checked against the private/metadata blocklist,
+    and outbound sockets dial the **pinned IP directly** (`net.connect` /
+    `http.request` to `connectHost`), closing the DNS rebinding race.
+  - **No auto-followed redirects:** `http.request` streams raw `3xx` responses
+    back to Chromium, so every redirect hop must re-enter the proxy and pass the
+    same policy.
+  - **Unsolicited browser probes blocked:** Chromium background `CONNECT`
+    telemetry (e.g., `www.google.com:443`) is rejected with `403`, without
+    inflating per-document `blockedRequests` counts.
+- **Layer 2 — context-wide Playwright guards (`armRequestPolicy()`):**
+  - **Top-level document:** only the local `file://` source on `mainPage` is
+    exempt; other `file://` reads, unsupported schemes, and top-level `http(s)`
+    URLs pass the full policy.
+  - **WebSockets & popups:** `context.routeWebSocket('**/*')` enforces the same
+    offline/replay/allowlist/private-range rules on `ws://` and `wss://`, and a
+    context `'page'` listener closes `window.open()` popups immediately.
+  - **Service workers & WebRTC:** contexts launch with
+    `serviceWorkers: 'block'`, and `launchOptions()` sets
+    `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`.
 - **Private and metadata networks:** blocked by default, including
   `localhost`, `.localhost`, `.local`, `.internal`, `.home.arpa`, IPv4
   loopback/RFC1918/CGNAT/link-local, IPv6 loopback/ULA/link-local, and numeric
-  host spellings. Hostnames are resolved; if **any** resolved address is
-  private or metadata, the request is blocked. Unresolvable hosts fail closed.
-  Decisions are cached for 60 seconds per host.
-- **`--offline` / `options.offline`:** blocks every non-`file://` request.
+  host spellings. Any private resolved address or DNS failure fails closed.
+  Decisions and pinned IPs are cached for 60 seconds per host.
+- **`--offline` / `options.offline`:** blocks every non-`file://` request and
+  WebSocket at both layers without invoking DNS.
 - **`--allow-net <host>` / `options.allowNet`:** explicit allowlist wins over
-  the blocklist; `*` allows everything.
-- **Blocked requests are counted and reported**, and can be inspected in the
-  `audit.blockedRequests` details (bounded sample) and the receipt warnings.
+  the blocklist (`host` or exact `host:port`; `*` allows everything).
+- **Blocked requests are counted and reported**, and can be inspected in
+  `audit.blockedRequests` (bounded sample) and receipt warnings.
 
 **Sibling image inlining:** for a caller-chosen local file, local sibling
 images that the gate refuses are read by Node and inlined as data URIs
@@ -134,10 +154,10 @@ Be explicit with security reviews about these gaps:
 - **No JavaScript sandbox beyond Chromium's renderer process isolation** and
   the request gate. Consider container/VM isolation for untrusted public
   multi-tenant deployments.
-- **No outbound DNS pin to the checked IP.** The gate resolves and judges
-  addresses (fail-closed) but Playwright fetches the URL normally; a DNS-based
-  attacker with a very short TTL could race the decision. Use `--offline`,
-  an allowlist, and container egress controls for the strongest posture.
+- **DNS-less proxy environments fail closed on public names.** Because name
+  resolution runs inside Node's filtering proxy and fails closed on
+  `dns-unresolved`, environments without local DNS require `--allow-net`
+  (with IP literals or reachable proxy rules) or offline capture bundles.
 - **No in-process PDF/A or PDF/UA validator.** A tail is applied, not
   certified. Print/e-invoice claims run their structural preflight and, where
   configured, external validator CLIs (veraPDF, Mustangproject, optional PDF/X)
@@ -170,7 +190,7 @@ Be explicit with security reviews about these gaps:
 | Threat | Current mitigation | Residual risk / next step |
 |---|---|---|
 | Converted HTML reads local files | Top-level `file://` allowed; all other `file://` blocked; sibling images inlined by Node with caps | Browser zero-days / Chromium bugs; run untrusted jobs in isolated containers |
-| SSRF to localhost / metadata / private network | Address-level resolve-and-block gate, fail-closed on DNS failure, literals normalized | DNS rebinding race; egress firewall; blocked request logs |
+| SSRF / redirect / WebSocket / popup to localhost or metadata | Filtering proxy (`bypass: '<-loopback>'`) with true resolve-and-pin, raw `3xx` streaming, `CONNECT`/`Upgrade` checks, `routeWebSocket`, popup closer, `serviceWorkers: 'block'` | Container egress firewall as defense-in-depth; DNS-less hosts fail closed on public names |
 | Hostile HTML exhausts CPU/memory | Wait timeouts, page/asset behavior, container guidance | No cgroup per job in-process; add orchestrator limits |
 | Tenant reads another tenant's job | Per-tenant auth; 404 for foreign ids | No RBAC/scopes yet |
 | API key leaks at rest | SHA-256 digests in `tenants.json`; fingerprints in list output | No KMS / rotation policy beyond revoke+add |

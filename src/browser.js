@@ -94,6 +94,13 @@ export function launchOptions(options = {}) {
   return {
     executablePath: exe,
     headless: true,
-    args: ['--hide-scrollbars'],
+    args: [
+      '--hide-scrollbars',
+      '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+      '--disable-background-networking',
+      '--disable-component-update',
+      '--disable-domain-reliability',
+      '--no-pings',
+    ],
   };
 }

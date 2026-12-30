@@ -13,6 +13,21 @@ proof artifacts, and documentation are new. Entries below from earlier releases
 use the former name and are kept as history. Migration map:
 [docs/MIGRATION.md](docs/MIGRATION.md).
 
+### Security
+- **Two-layer filtering-proxy network gate (`src/security.js`, `src/browser.js`,
+  `src/pipeline.js`, `src/flow.js`, `src/preview.js`):** closed the redirect,
+  WebSocket, and `window.open()` popup bypasses against `page.route()` on
+  `5773766` (and `tympan@0.9.0`). Every conversion and preview context now
+  routes traffic through a local per-context loopback filtering proxy
+  (`bypass: '<-loopback>'`, `serviceWorkers: 'block'`, WebRTC non-proxied UDP
+  disabled) with true resolve-and-pin DNS validation, raw `3xx` streaming so
+  every redirect hop is re-checked, `CONNECT`/`Upgrade` filtering, context-wide
+  `routeWebSocket` gating, immediate popup closing, and `file:`/`mainPage`
+  isolation (handling frame-less early popup navigations). Unsolicited Chromium
+  background `CONNECT` probes are blocked with `403` without skewing
+  `blockedRequests`. Regression suite: `test/security-gate.test.mjs`. CI matrix
+  expanded to `ubuntu-latest` (Node 20, 22, 24) and `windows-latest` (Node 24).
+
 ### Fixed
 - **Audit and release-hardening fixes (2026-12-29):**
   - `src/serve.js`: set `job.finishedAt` inside both `createJobQueue()` `.then`

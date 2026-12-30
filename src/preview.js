@@ -23,6 +23,7 @@ import path from 'node:path';
 import { chromium } from 'playwright';
 import { launchOptions } from './browser.js';
 import { loadAndExtract, measureSections, resolveGeometry } from './pipeline.js';
+import { createFilteringProxy } from './security.js';
 import { withPrelude } from './detect.js';
 import { mergeFooter } from './email.js';
 import { judgePage, summarizeQuality, formatQualityLine } from './metrics.js';
@@ -65,6 +66,10 @@ export async function buildPreviewReport(options) {
   }
   const owned = given ? null : await chromium.launch(launchOptions(rest));
   const browser = given || owned;
+  const proxy = await createFilteringProxy({
+    offline: !!rest.offline,
+    allowNet: rest.allowNet,
+  });
   try {
     const shell = await loadAndExtract(browser, input, rest.selector, {
       loadW: geo.loadW,
@@ -76,6 +81,7 @@ export async function buildPreviewReport(options) {
       offline: rest.offline,
       allowNet: rest.allowNet,
       localAssetRoot,
+      _proxy: proxy,
     });
     const sections = withPrelude(
       mergeFooter(shell.detection.sections, shell.footerHtml),
@@ -87,6 +93,7 @@ export async function buildPreviewReport(options) {
       collectInspector: true,
       offline: rest.offline,
       allowNet: rest.allowNet,
+      _proxy: proxy,
     });
     const pages = measured.map((p, i) => ({
       ...judgePage({
@@ -151,6 +158,7 @@ export async function buildPreviewReport(options) {
       generatedAt: new Date().toISOString(),
     };
   } finally {
+    await proxy.close();
     if (owned) await browser.close();
   }
 }

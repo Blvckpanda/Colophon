@@ -7,11 +7,19 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        node-version: [20, 22]
+        include:
+          - os: ubuntu-latest
+            node-version: 20
+          - os: ubuntu-latest
+            node-version: 22
+          - os: ubuntu-latest
+            node-version: 24
+          - os: windows-latest
+            node-version: 24
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -34,6 +42,7 @@ jobs:
         run: node bin/colophon.js acid --scorecard-dir acid-scorecard
       - name: Publish acid scorecard summary
         if: always()
+        shell: bash
         run: |
           if [ -f acid-scorecard/SCORECARD.md ]; then
             cat acid-scorecard/SCORECARD.md >> "$GITHUB_STEP_SUMMARY"
@@ -42,6 +51,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: acid-scorecard-node${{ matrix.node-version }}
+          name: acid-scorecard-${{ matrix.os }}-node${{ matrix.node-version }}
           path: acid-scorecard/
           if-no-files-found: ignore

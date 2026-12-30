@@ -30,7 +30,7 @@
  */
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
-import { armRequestPolicy } from './security.js';
+import { openGatedPage } from './security.js';
 import { probeRegex } from './verify.js';
 import { clampViewportSizedBlocksInPage } from './template.js';
 import { FIT_FLOOR } from './fit.js';
@@ -222,15 +222,19 @@ export async function printFlow(browser, docHtml, outPath, geo, opts = {}) {
   // have the same width: 1in = 96 CSS px and the page margin is in inches, so
   // a 698px column is measured at 698px. That is what makes the DOM overflow
   // check below meaningful for the printed sheet.
-  const page = await browser.newPage({ viewport: { width: geo.contentW, height: 1200 } });
-  const gate = armRequestPolicy(page, {
-    offline: opts.offline,
-    allowNet: opts.allowNet,
-    onProgress: opts.onProgress,
-    capture: opts.capture,
-    replay: opts.replay,
-  });
-  await gate.arm();
+  const gated = await openGatedPage(
+    browser,
+    { viewport: { width: geo.contentW, height: 1200 } },
+    {
+      offline: opts.offline,
+      allowNet: opts.allowNet,
+      onProgress: opts.onProgress,
+      capture: opts.capture,
+      replay: opts.replay,
+      _proxy: opts._proxy,
+    }
+  );
+  const { page } = gated;
   try {
     await page.setContent(docHtml, { waitUntil: 'load' });
     await fontsSettled(page);
@@ -289,7 +293,7 @@ export async function printFlow(browser, docHtml, outPath, geo, opts = {}) {
     if (opts.onProgress) opts.onProgress('flow-printed', { outPath, ...overflow });
     return overflow;
   } finally {
-    await page.close();
+    await gated.close();
   }
 }
 
