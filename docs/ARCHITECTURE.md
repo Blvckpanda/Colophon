@@ -267,8 +267,8 @@ exposed, and `maxPages` gets the bounded shrink/reflow fit plan.
   store attached to every request gate. `src/template.js#captureSnapshotInPage`
   captures the final DOM (scripts and meta-refresh removed, local images already
   inlined, resolved `<base>` inserted). `src/security.js` records each allowed
-  HTTP(S) GET response once (sanitized headers + base64 body; redirects kept as
-  individual responses via `maxRedirects: 0`) and serves it from the record for
+  HTTP(S) GET response once (sanitized headers + base64 body; navigation redirects
+  kept as individual responses, subresource redirects followed) and serves it from the record for
   the rest of the run. The resulting snapshot, response map, normalized options,
   content hash, engine pins, and expected PDF/receipt identity are written as
   one JSON file; the bundle is tamper-evident via `bundleHash`.

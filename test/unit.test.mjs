@@ -214,7 +214,8 @@ test('requestGate: file reads, metadata and private nets blocked; source + allow
   assert.deepEqual(r.calls, ['continue']);
   // public host -> allowed
   r = fakeRoute('https://fonts.googleapis.com/css2?family=Inter');
-  await requestGate(gatePolicy(), r);
+  // injected resolver: a unit test must not depend on live DNS
+  await requestGate(gatePolicy({ resolver: async () => [{ address: '142.250.0.1' }] }), r);
   assert.deepEqual(r.calls, ['continue']);
   // allowlist wins over the private-range blocklist
   r = fakeRoute('http://10.1.2.3/i.png');

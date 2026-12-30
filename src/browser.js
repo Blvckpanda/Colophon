@@ -96,7 +96,8 @@ export function launchOptions(options = {}) {
     headless: true,
     args: [
       '--hide-scrollbars',
-      '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+      // No `force-` prefix: that spelling was measured and still sent STUN packets.
+      '--webrtc-ip-handling-policy=disable_non_proxied_udp',
       '--disable-background-networking',
       '--disable-component-update',
       '--disable-domain-reliability',

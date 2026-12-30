@@ -27,6 +27,11 @@ use the former name and are kept as history. Migration map:
   background `CONNECT` probes are blocked with `403` without skewing
   `blockedRequests`. Regression suite: `test/security-gate.test.mjs`. CI matrix
   expanded to `ubuntu-latest` (Node 20, 22, 24) and `windows-latest` (Node 24).
+- **Gate follow-up:** WebRTC still sent UDP because the launch flag was
+  misspelled; NAT64 forms of private IPv4 addresses passed; a source URL that
+  redirected to a blocked address printed the block page and exited 0; a bundle
+  with a redirected asset replayed to different bytes. `blockedRequests` now
+  counts each URL once. Regression suite: `test/security-gate-followup.test.mjs`.
 
 ### Fixed
 - **Audit and release-hardening fixes (2026-12-29):**

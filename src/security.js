@@ -140,6 +140,7 @@ const V6_PRIVATE_PREFIXES = [
   [0x1n, 128],          // loopback ::1
   [0xfc00n << 112n, 7], // ULA (covers fd00:ec2::254 metadata endpoint)
   [0xfe80n << 112n, 10],// v6 link-local
+  [0x0064ff9b0001n << 80n, 48], // local-use NAT64
 ];
 
 /**
@@ -159,6 +160,11 @@ export function isPrivateAddress(addr) {
     if (!groups) return true;
     const mapped = mappedV4(groups);
     if (mapped) return blocklist().check(mapped);
+    // NAT64 well-known prefix 64:ff9b::/96: judge the IPv4 address it carries.
+    if (groups[0] === 0x64 && groups[1] === 0xff9b && groups.slice(2, 6).every((g) => g === 0)) {
+      const [hi, lo] = [groups[6], groups[7]];
+      return blocklist().check(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`);
+    }
     let value = BigInt(0);
     for (const g of groups) value = (value << BigInt(16)) | BigInt(g);
     for (const [network, bits] of V6_PRIVATE_PREFIXES) {
@@ -434,7 +440,7 @@ export async function createFilteringProxy(opts = {}) {
     // Plain HTTP proxy requests must be http:; HTTPS/WSS tunnel over CONNECT.
     if (target.protocol !== 'http:') {
       onBlocked?.({ url: req.url, reason: 'unsupported scheme' });
-      res.writeHead(403, { 'content-type': 'text/plain', connection: 'close' });
+      res.writeHead(403, { 'content-type': 'text/plain', connection: 'close', 'x-colophon-blocked': '1' });
       res.end('Blocked by Colophon security policy\n');
       return;
     }
@@ -442,7 +448,7 @@ export async function createFilteringProxy(opts = {}) {
     const decision = await resolveHostTarget(target.hostname, port, policy);
     if (!decision.ok) {
       onBlocked?.({ url: req.url, reason: decision.reason });
-      res.writeHead(403, { 'content-type': 'text/plain', connection: 'close' });
+      res.writeHead(403, { 'content-type': 'text/plain', connection: 'close', 'x-colophon-blocked': '1' });
       res.end('Blocked by Colophon security policy\n');
       return;
     }
@@ -633,7 +639,7 @@ function replayEntry(replay, url) {
  *
  * Bundle hooks (opt-in, used only by bundle()/replay()):
  *   policy.capture — first allowed GET http(s) response is recorded and served
- *     from the record; maxRedirects: 0 keeps 3xx hops explicit.
+ *     from the record; navigation 3xx hops stay explicit.
  *   policy.replay — every non-main request is served from the captured map or
  *     fails closed as "not in bundle"; no live network access is possible.
  */
@@ -727,7 +733,12 @@ export async function requestGate(policy, route) {
         return null;
       }
       try {
-        const response = await route.fetch({ maxRedirects: 0 });
+        // Navigations keep 3xx hops explicit. Subresources follow them (every
+        // hop still passes the filtering proxy) so the bundle holds the asset
+        // itself: replay cannot go and fetch a redirect target.
+        const response = await route.fetch(
+          req.isNavigationRequest() ? { maxRedirects: 0 } : {}
+        );
         const body = await response.body();
         const headers = captureHeaders(response.headers());
         const entry = {
@@ -872,6 +883,11 @@ export async function openGatedPage(browser, pageOpts = {}, policyOpts = {}) {
       ...pageOpts,
       serviceWorkers: 'block',
       proxy: { server: proxy.url, bypass: '<-loopback>' },
+    });
+    // Caller-supplied browsers may lack the WebRTC launch flag, and WebRTC's
+    // UDP never goes through an HTTP proxy.
+    await context.addInitScript(() => {
+      for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection']) delete globalThis[name];
     });
     const page = await context.newPage();
     gate = armRequestPolicy(page, policyOpts);

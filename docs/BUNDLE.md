@@ -120,8 +120,10 @@ attached to every page's request gate:
 - Every allowed **HTTP(S) GET** response is fetched once through the route,
   recorded (status, sanitized headers, base64 body), and served from that
   record for the rest of the conversion — source page and print passes see
-  identical bytes. Redirects are recorded with `maxRedirects: 0` so relative
-  URLs resolve against their real URLs.
+  identical bytes. Navigation redirects are recorded as separate hops so relative URLs resolve
+  against their real URLs. Subresource redirects are followed and the final
+  asset is stored under the requested URL, so relative `url()` references inside
+  a redirected stylesheet resolve against that requested URL.
 - Local sibling images are not network requests: they are already inlined as
   data URIs in the snapshot by the normal asset pass. `archive4e` engineering
   model bytes are likewise carried in the snapshot for replay.

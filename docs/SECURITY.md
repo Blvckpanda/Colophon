@@ -37,10 +37,11 @@ routes**:
     context `'page'` listener closes `window.open()` popups immediately.
   - **Service workers & WebRTC:** contexts launch with
     `serviceWorkers: 'block'`, and `launchOptions()` sets
-    `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`.
+    `--webrtc-ip-handling-policy=disable_non_proxied_udp`; `RTCPeerConnection` also
+    is removed from gated pages so caller-supplied browsers are covered.
 - **Private and metadata networks:** blocked by default, including
   `localhost`, `.localhost`, `.local`, `.internal`, `.home.arpa`, IPv4
-  loopback/RFC1918/CGNAT/link-local, IPv6 loopback/ULA/link-local, and numeric
+  loopback/RFC1918/CGNAT/link-local, IPv6 loopback/ULA/link-local/NAT64, and numeric
   host spellings. Any private resolved address or DNS failure fails closed.
   Decisions and pinned IPs are cached for 60 seconds per host.
 - **`--offline` / `options.offline`:** blocks every non-`file://` request and

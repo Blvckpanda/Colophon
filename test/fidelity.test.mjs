@@ -154,9 +154,8 @@ test('untrusted document: metadata/private fetches blocked, output intact', asyn
       onProgress: () => {},
     });
     assert.equal(result.verification.ok, true, 'conversion still succeeds under attack');
-    // 3 hostile images blocked during loadAndExtract + 3 again during printSection
-    // (now that printSection also wires blocked events into the conversion total).
-    assert.equal(result.blockedRequests, 6, `expected 6 blocked requests (3 load + 3 print), got ${result.blockedRequests}`);
+    // 3 hostile images; each is requested by two passes but counted once.
+    assert.equal(result.blockedRequests, 3, `expected 3 blocked requests, got ${result.blockedRequests}`);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

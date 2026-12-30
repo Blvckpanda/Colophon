@@ -118,7 +118,12 @@ export async function loadAndExtract(browser, inputPath, selector, opts = {}) {
   );
   const { page, gate } = gated;
   try {
-  await page.goto(url, { waitUntil: 'networkidle', timeout: 120000 });
+  const response = await page.goto(url, { waitUntil: 'networkidle', timeout: 120000 });
+  // A redirect to a blocked address ends on the proxy's 403 page, which would
+  // otherwise be printed as if it were the document.
+  if (response && response.headers()['x-colophon-blocked']) {
+    throw new Error(`blocked: ${url} led to a private or disallowed address`);
+  }
   await page.evaluate(() => document.fonts.ready.then(() => true));
   await page.waitForFunction(
     // `complete` is true for settled images whether they loaded OR failed
@@ -1063,10 +1068,14 @@ export async function convert(inputPath, raw = {}) {
       if (onProgress) onProgress('start', { inputPath });
       // Count every blocked request centrally and pass the wrapped progress
       // down so security blocks surface in whatever reporting the caller uses.
+      // Count URLs, not attempts: the load, measure and print passes each ask
+      // for the same asset again.
+      const blockedUrls = new Set();
       let blockedCount = 0;
       const blockedDetails = [];
       const progress = (event, data) => {
-        if (event === 'blocked') {
+        if (event === 'blocked' && !blockedUrls.has(data.url)) {
+          blockedUrls.add(data.url);
           blockedCount++;
           // Keep the reason and a bounded sample of URLs: a count alone cannot
           // tell "you asked for offline mode" from "your logo never loaded".
@@ -1495,7 +1504,9 @@ export async function convert(inputPath, raw = {}) {
         // never the document. Runs before the size is measured, so the
         // verification report carries the bytes a reader actually gets. A
         // refusal (encrypted/incremental) degrades to the unminified file.        // SPEC §4 Phase 2 stamping: semantics first, size pass second — the
-        // stamp lands on the file the minify pass will then compact. A stamp        // failure is a loud failure (unlike a minify refusal): an unstamped        // file that looks watermarked is worse than an error.
+        // stamp lands on the file the minify pass will then compact. A stamp
+        // failure is a loud failure (unlike a minify refusal): an unstamped
+        // file that looks watermarked is worse than an error.
         const stampResult = options.watermark ? await applyStampTo(outputs.master, options.watermark) : null;
         let minifyResult = null;
         if (options.minify) minifyResult = applyMinifyTo(outputs.master);
