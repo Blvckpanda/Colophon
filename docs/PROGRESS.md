@@ -1,6 +1,6 @@
 # Progress tracker
 
-> **Last updated:** 2026-12-31 · **Version:** 0.10.0 (published) · **Branch:** `main`
+> **Last updated:** 2026-12-31 · **Version:** 0.10.1 (prepared on `main`; awaiting CI & tag) · **Branch:** `main`
 > · **Project:** Colophon (`colophon-pdf`)
 
 This is the single place to see where the project actually stands. It is
@@ -16,7 +16,8 @@ page holds **status, evidence, and blockers**.
 | Core engines (section/flow/auto) | Shipped in 0.10.0 line | Retained; verified in CI at `079814b` |
 | Profiles, page budgets, receipts, proof sheets | Done; CI-verified | `test/profiles.test.mjs`, `test/receipt.test.mjs`, `test/cli-contracts.test.mjs` |
 | Docs system + drift check | Done; CI-verified | `docs/` map, `scripts/check-docs.mjs`, `test/docs.test.mjs` |
-| Landing page redesign | Done | `landing/` rewritten for Colophon with CSS visuals; old images archived |
+| Landing page redesign | Done (reworked for `0.10.1`) | `landing/` leads with real HTML-vs-clipped-PDF comparison PNGs and actual Colophon failure output; WCAG 2.2 AA contrast 14/14; 390/768/1440px visual QA clean (`0` errors, `0` warnings, `0` text under `12px`); stale pre-release line removed |
+| **0.10.1 content-loss, RTL, Docker & PDF.js fixes** | Implemented; verifying CI | HTML-vs-PDF text completeness check (`--content-threshold`, `--no-content-check`, receipt `content-completeness`), `semantic-children` -> `whole-document` fallback + oversized auto-flow, eager lazy images + scroll reveal + scroll-container expansion, Arabic/RTL `--probe`, `PLAYWRIGHT_BROWSERS_PATH` + pinned Chromium discovery, clean CLI errors, flow `compiled N page(s)` log, `src/pipeline.js` LF endings, `pdfjs-dist@4.10.38` (`0` production advisories), `test/content-loss.test.mjs` |
 | **Roadmap milestone 1 — capture bundle & replay** | **Done — CI-verified** | `src/bundle.js`, CLI `bundle`/`replay`, receipt bundle fields, `docs/BUNDLE.md`, `test/bundle.test.mjs` |
 | Roadmap milestone 2 — page-budget fitting | Done; CI-verified at `11fd05b` | `src/fit.js`, `src/pipeline.js`, CLI `--fit-template`/`--fit-slot`, receipt/proof/report records, `test/fit.test.mjs` |
 | Roadmap milestone 3 — PDF 2.0 standards pack | Done; `archive4`/`4f`/`4e` real-validator verified (`accessible2` fails honestly on Chromium/Skia gaps) | `src/pdf2.js`, `src/validator.js`, CLI `--pdfa4`/`--pdfa4f`/`--pdfa4e`/`--tagged2`/`--attach`/`--validator`, receipt/proof validator gate records, `test/pdf2.test.mjs`; 2026-12-29 local `veraPDF 1.30.4`: `4`, `4f`, and `4e` (including `data-engineering-model` U3D 3D annotation) passed; `ua2` failed honestly on Chromium/Skia `ISO 14289-2:2024 §8.2.2`, `8.2.4`, and `ISO 32005:2023 Table 5` (see [STANDARDS.md](STANDARDS.md)) |
@@ -87,20 +88,19 @@ page holds **status, evidence, and blockers**.
 
 ## Current blockers / risks
 
-1. **Real-world HTML bugs queued for `0.10.1` (found 2026-12-31):**
-   - `loading="lazy"` on off-screen images (including inline `data:image/...` URIs) leaves `img.complete === false` and deadlocks `loadAndExtract()` at 60s.
-   - Hybrid documents with sibling content blocks *after* `</main>` cause `semantic-children` to grab only `<main>`'s `<section>` children and silently drop post-`</main>` content in both section and `--flow` modes while still writing a `VERIFIED` proof sheet.
-   - Dark `--flow` documents leave white A4 margins around the dark canvas (section mode paints edge-to-edge), and `--flow` stderr logged `merged 4 page(s)` on a 3-page PDF.
-2. **Deprecation follow-up:** deprecate `colophon-pdf@0.0.1` and legacy
+1. **`0.10.1` release pending CI + user sign-off:**
+   - All Dec 31 audit content-loss blockers are fixed in the working tree: `check.mjs` improved from `10/28` to `26/28 ok 100.0%`, with only `fixed_height_card.html` (section and `--flow`) failing loudly (`exit 1`) listing missing words.
+   - Private `proteus.html` test (outside git): auto-flowed to 13 pages with `100.0%` of `10,640` chars and all 13 images kept; honestly reported a genuine `overflow 280px` from a wide decorative `<div class="glow">` element.
+   - Tag `v0.10.1` waits for green 4-job CI + user approval.
+2. **Deprecation follow-up:** deprecate `colophon-pdf@0.0.0-stage`, `colophon-pdf@0.0.1`, and legacy
    `tympan@0.9.0` (still carries the pre-proxy leaking gate) pointing users to
-   `colophon-pdf@0.10.0`.
+   `colophon-pdf@0.10.0` / `0.10.1`.
 3. **Token policy:** the release workflow uses OIDC and no npm token secret.
    Any legacy granular token can be allowed to expire or be revoked; do not add
    it to CI.
 4. **Bundle feature limits:** snapshot/replay does not capture canvas bitmaps,
    JS `blob:` URLs, or dynamic iframe DOM; documented in [BUNDLE.md](BUNDLE.md).
-5. **Known dependency advisories:** `npm audit --omit=dev` reports 4 advisories
-   (audited 2026-12-29); see [SECURITY.md](SECURITY.md).
+5. **Production dependency advisories:** **0 vulnerabilities** (`npm audit --omit=dev` clean after upgrading `pdfjs-dist` to `4.10.38` on 2026-12-31); see [SECURITY.md](SECURITY.md).
 6. **External validators:** real local runs on **2026-12-29** (`veraPDF 1.30.4` +
    `Mustangproject 2.27.0`, Temurin JRE `21.0.13.1`) verified `archive4` (`4`),
    `archive4f` (`4f`), `archive4e` (`4e` including `data-engineering-model`

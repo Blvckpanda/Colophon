@@ -25,7 +25,7 @@ export { convert,
   DEFAULT_MARGINS,
   cssColorToRgb,
 } from './pipeline.js';
-export { detectSectionsInPage, capturePreludeInPage, withPrelude, describeDetection } from './detect.js';
+export { detectSectionsInPage, capturePreludeInPage, withPrelude, describeDetection, cleanBodyHtmlInPage, extractVisibleTextInPage } from './detect.js';
 export { auditAccessibilityInPage, a11yFindings, CONTRAST_NORMAL, CONTRAST_LARGE } from './a11y.js';
 export { auditPdfBytes, classifyStream, formatBytesReport, BYTE_KINDS } from './bytes.js';
 export { minifyPdf, OBJSTM_MAX_OBJECTS, OBJSTM_MAX_BYTES, MINIFY_LEVEL } from './minify.js';
@@ -130,9 +130,9 @@ export {
 } from './validator.js';
 export { stampPdf, placementFor, fontSizeFor, STAMP_OPACITY } from './stamp.js';
 export { splitPdf } from './split.js';
-export { findChromium, launchOptions } from './browser.js';
+export { findChromium, pinnedChromiumPath, launchOptions } from './browser.js';
 export { downscaleImagesInPage, mergeFooter } from './email.js';
-export { verifyOutputs, applyPageBudget, extractPages, probeRegex } from './verify.js';
+export { verifyOutputs, applyPageBudget, extractPages, probeRegex, matchProbe, compareContentText, DEFAULT_CONTENT_THRESHOLD } from './verify.js';
 export { PRODUCT, PRODUCT_NAME, PACKAGE_NAME, VERSION, PRODUCER, RECEIPT_SCHEMA_VERSION, env } from './brand.js';
 export { PRESETS, PRESET_NAMES, presetDefaults, applyPreset } from './presets.js';
 export { PROFILES, PROFILE_NAMES, profileDefaults, applyProfile } from './profiles.js';

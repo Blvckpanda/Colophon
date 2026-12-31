@@ -51,6 +51,8 @@ options are described in [CLI.md](CLI.md); library-only options are:
 | `emailQuality` | JPEG quality for the email variant (default 0.82) |
 | `out` / `emailOut` | Explicit output paths |
 | `verify` | Set `false` to skip verification (incompatible with `maxPages`) |
+| `contentCheck` | Set `false` to skip the HTML-vs-PDF text completeness check (default `true`) |
+| `contentThreshold` | Minimum share (`0` to `1`) of source letters and digits required in the PDF (default `0.99`) |
 | `maxPages` | Positive integer page budget: runs the bounded fit plan and fails verification only if still over |
 | `fit` | Page-budget fit options (`{ alternateTemplate, slot }`); requires `maxPages`. The alternate template is an HTML string containing the slot marker exactly once (default `DEFAULT_FIT_SLOT`, `<!-- colophon-slot -->`) |
 | `profile` | `'web' \| 'document' \| 'accessible' \| 'archive' \| 'archive4' \| 'archive4e' \| 'accessible2' \| 'print' \| 'einvoice'` |

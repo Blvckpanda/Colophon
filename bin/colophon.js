@@ -218,6 +218,10 @@ Options:
   --offline            Block every network request (fonts, images, CDNs)
   --allow-net <host>   Permit requests to this host (repeatable; wins over the blocklist)
   --probe <text>       Text that must appear on the LAST page (verification)
+  --content-threshold <n>
+                       Minimum share (0..1) of source letters and digits
+                       required in the PDF (default 0.99)
+  --no-content-check   Skip the HTML-vs-PDF text completeness check
   --no-verify          Skip the verification pass
   --quiet              Suppress per-section progress lines
   -h, --help           Show this help
@@ -410,6 +414,7 @@ const SPEC = {
     '--subject',
     '--creator',
     '--probe',
+    '--content-threshold',
     '--wait-for',
     '--wait-timeout',
     '--golden',
@@ -459,6 +464,7 @@ const SPEC = {
     '--outline',
     '--json',
     '--offline',
+    '--no-content-check',
     '--no-verify',
     '--quiet',
     '--update',
@@ -961,12 +967,26 @@ function convertOptions() {
     }
     opts.waitTimeout = n;
   }
+  if (args.has('--no-content-check')) opts.contentCheck = false;
+  if (args.has('--content-threshold')) {
+    const n = Number(args.value('--content-threshold'));
+    if (!Number.isFinite(n) || n < 0 || n > 1) {
+      usageError(`--content-threshold expects a number from 0 to 1, got: ${args.value('--content-threshold')}`);
+    }
+    opts.contentThreshold = n;
+  }
   if (!args.has('--quiet') && !args.has('--json')) {
     opts.onProgress = (event, data) => {
       if (event === 'batch-input') console.error(`colophon: [${data.index}/${data.total}] ${data.input}`);
       else if (event === 'detected') console.error(`colophon: ${data.sections.length} section(s) via ${data.strategy}`);
       else if (event === 'section') console.error(`colophon: section ${data.index}/${data.total} (${data.id})`);
-      else if (event === 'pass-done') console.error(`colophon: merged ${data.sections} page(s)`);
+      else if (event === 'pass-done') {
+        console.error(
+          data.layout === 'flow'
+            ? `colophon: compiled ${data.pages ?? data.sections} page(s)`
+            : `colophon: merged ${data.sections} page(s)`
+        );
+      }
     };
   }
   return opts;
@@ -1071,6 +1091,7 @@ function outFor(plan, input) {
 
 const positionals = args.positionals;
 
+try {
 // -------------------------------------------------------------- acid
 if (positionals[0] === 'acid') {
   const rest = positionals.slice(1);
@@ -1894,6 +1915,10 @@ if (resolved.inputs.length === 1) {
       v.clippedPages?.length ? `clipped page(s): ${v.clippedPages.join(', ')}` : null,
       v.overflowPx > 0 ? `content ${v.overflowPx}px wider than the column` : null,
       v.probeOk === false ? 'probe text not found on the last page' : null,
+      v.content && v.content.ok === false
+        ? `missing text: ${(v.content.ratio * 100).toFixed(1)}% found (${Math.round(v.content.threshold * 100)}% required)` +
+          (v.content.missingWords?.length ? ` — missing: ${v.content.missingWords.slice(0, 10).join(', ')}` : '')
+        : null,
       v.pageBudget && v.pageBudget.ok === false
         ? `page budget exceeded: ${v.pageBudget.pages} page(s), ${v.pageBudget.max} allowed` +
           (result.fitPlan && result.fitPlan.chosen
@@ -1981,3 +2006,7 @@ if (args.has('--json')) {
   console.error(`colophon: wrote ${report.count - report.failed} of ${report.count} document(s)`);
 }
 if (!report.ok) fail(`${report.failed} of ${report.count} input(s) failed`);
+} catch (err) {
+  if (err && process.env.COLOPHON_DEBUG === '1') console.error(err.stack || err);
+  fail(err && err.message ? err.message : String(err));
+}

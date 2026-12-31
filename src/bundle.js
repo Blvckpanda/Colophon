@@ -186,6 +186,8 @@ const BUNDLE_OPTION_KEYS = new Set([
   'einvoiceConformance',
   'einvoiceVersion',
   'verify',
+  'contentCheck',
+  'contentThreshold',
   'targetFill',
 ]);
 

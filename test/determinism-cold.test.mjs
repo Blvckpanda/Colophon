@@ -99,10 +99,24 @@ async function fingerprintPair(bufA, bufB) {
     const page = await browser.newPage({ viewport: { width: 1200, height: 1600 } });
     try {
       await page.setContent('<!doctype html><meta charset="utf-8"><body>raster harness</body>');
-      await page.addScriptTag({ content: fs.readFileSync(path.join(root,
-        'node_modules', 'pdfjs-dist', 'build', 'pdf.min.js'), 'utf8') });
-      await page.addScriptTag({ content: fs.readFileSync(path.join(root,
-        'node_modules', 'pdfjs-dist', 'build', 'pdf.worker.min.js'), 'utf8') });
+      const libSrc = fs.readFileSync(path.join(root,
+        'node_modules', 'pdfjs-dist', 'build', 'pdf.min.mjs'), 'utf8');
+      const workerSrc = fs.readFileSync(path.join(root,
+        'node_modules', 'pdfjs-dist', 'build', 'pdf.worker.min.mjs'), 'utf8');
+      await page.evaluate(
+        async ({ libSrc, workerSrc }) => {
+          const workerUrl = URL.createObjectURL(new Blob([workerSrc], { type: 'text/javascript' }));
+          const libUrl = URL.createObjectURL(new Blob([libSrc], { type: 'text/javascript' }));
+          try {
+            globalThis.pdfjsWorker = await import(workerUrl);
+            window.pdfjsLib = await import(libUrl);
+          } finally {
+            URL.revokeObjectURL(workerUrl);
+            URL.revokeObjectURL(libUrl);
+          }
+        },
+        { libSrc, workerSrc }
+      );
       return await page.evaluate(async ({ b64, W, SS }) => {
         const raw = atob(b64);
         const bytes = new Uint8Array(raw.length);

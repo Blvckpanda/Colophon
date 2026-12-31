@@ -187,8 +187,8 @@ export function goldenPageName(n) {
 function pdfjsFiles() {
   let dir = path.dirname(fileURLToPath(import.meta.url));
   for (;;) {
-    const lib = path.join(dir, 'node_modules', 'pdfjs-dist', 'build', 'pdf.min.js');
-    const worker = path.join(dir, 'node_modules', 'pdfjs-dist', 'build', 'pdf.worker.min.js');
+    const lib = path.join(dir, 'node_modules', 'pdfjs-dist', 'build', 'pdf.min.mjs');
+    const worker = path.join(dir, 'node_modules', 'pdfjs-dist', 'build', 'pdf.worker.min.mjs');
     if (fs.existsSync(lib) && fs.existsSync(worker)) return { lib, worker };
     const parent = path.dirname(dir);
     if (parent === dir) break;
@@ -198,16 +198,30 @@ function pdfjsFiles() {
 }
 
 /**
- * A Chromium page with pdfjs loaded. The worker bundle is injected as a plain
- * script (not as a Worker URL), which keeps pdfjs on its in-page fake-worker
+ * A Chromium page with pdfjs v4 ESM loaded via Blob URLs. Loading the worker
+ * module onto `globalThis.pdfjsWorker` keeps pdfjs on its in-page fake-worker
  * path: rasterization needs no HTTP server, no port and no cleanup.
  */
 async function rasterHarness(browser) {
   const files = pdfjsFiles();
+  const libSrc = fs.readFileSync(files.lib, 'utf8');
+  const workerSrc = fs.readFileSync(files.worker, 'utf8');
   const page = await browser.newPage({ viewport: { width: 1200, height: 1600 } });
   await page.setContent('<!doctype html><meta charset="utf-8"><body>colophon raster harness</body>');
-  await page.addScriptTag({ content: fs.readFileSync(files.lib, 'utf8') });
-  await page.addScriptTag({ content: fs.readFileSync(files.worker, 'utf8') });
+  await page.evaluate(
+    async ({ libSrc, workerSrc }) => {
+      const workerUrl = URL.createObjectURL(new Blob([workerSrc], { type: 'text/javascript' }));
+      const libUrl = URL.createObjectURL(new Blob([libSrc], { type: 'text/javascript' }));
+      try {
+        globalThis.pdfjsWorker = await import(workerUrl);
+        window.pdfjsLib = await import(libUrl);
+      } finally {
+        URL.revokeObjectURL(workerUrl);
+        URL.revokeObjectURL(libUrl);
+      }
+    },
+    { libSrc, workerSrc }
+  );
   return page;
 }
 

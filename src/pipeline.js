@@ -38,8 +38,19 @@ import {
   clampViewportSizedBlocksInPage,
   captureSnapshotInPage,
 } from './template.js';
-import { detectSectionsInPage, capturePreludeInPage, withPrelude } from './detect.js';
-import { verifyOutputs, applyPageBudget } from './verify.js';
+import {
+  detectSectionsInPage,
+  capturePreludeInPage,
+  withPrelude,
+  cleanBodyHtmlInPage,
+  extractVisibleTextInPage,
+} from './detect.js';
+import {
+  verifyOutputs,
+  applyPageBudget,
+  compareContentText,
+  DEFAULT_CONTENT_THRESHOLD,
+} from './verify.js';
 import { judgePage, summarizeQuality } from './metrics.js';
 import { auditSourceInPage, lintDocument } from './lint.js';
 import { auditAccessibilityInPage } from './a11y.js';
@@ -100,6 +111,39 @@ export function makeWorkdir() {
  * (HTML + ids), the pre-first-section prelude (hero/cover) and the footer
  * band (a trailing centered block merged into the last section).
  */
+/**
+ * Promote `loading="lazy"` images to eager and scroll the page top-to-bottom
+ * (capped at 60 steps) so IntersectionObserver scroll reveals and lazy loaders
+ * settle before extraction and printing.
+ */
+async function preparePageForCaptureInPage() {
+  for (const img of Array.from(document.images)) {
+    if (img.loading === 'lazy' || img.getAttribute('loading') === 'lazy') {
+      img.loading = 'eager';
+      img.setAttribute('loading', 'eager');
+    }
+  }
+  const totalH = Math.max(
+    document.documentElement ? document.documentElement.scrollHeight : 0,
+    document.body ? document.body.scrollHeight : 0
+  );
+  const vh = window.innerHeight || 1000;
+  const step = Math.max(400, Math.floor(vh * 0.8));
+  if (totalH > vh) {
+    const maxSteps = 60;
+    let steps = 0;
+    for (let y = step; y < totalH && steps < maxSteps; y += step, steps++) {
+      window.scrollTo(0, y);
+      await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 20)));
+    }
+    window.scrollTo(0, totalH);
+    await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 20)));
+    window.scrollTo(0, 0);
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 20))));
+  }
+  return true;
+}
+
 export async function loadAndExtract(browser, inputPath, selector, opts = {}) {
   const loadW = opts.loadW || clampLoadWidth(CONTENT_W);
   const url = /^https?:\/\//i.test(inputPath) ? inputPath : pathToFileURL(inputPath).href;
@@ -125,13 +169,17 @@ export async function loadAndExtract(browser, inputPath, selector, opts = {}) {
     throw new Error(`blocked: ${url} led to a private or disallowed address`);
   }
   await page.evaluate(() => document.fonts.ready.then(() => true));
-  await page.waitForFunction(
-    // `complete` is true for settled images whether they loaded OR failed
-    // (blocked file:// or offline requests must not hang the wait).
-    () => Array.from(document.images).every((i) => i.complete),
-    null,
-    { timeout: 60000 }
-  );
+  await page.evaluate(preparePageForCaptureInPage);
+  await page
+    .waitForFunction(
+      // `complete` is true for settled images whether they loaded OR failed
+      // (blocked file:// or offline requests must not hang the wait).
+      // Catch timeout so a single stalled external image never deadlocks.
+      () => Array.from(document.images).every((i) => i.complete || !i.currentSrc),
+      null,
+      { timeout: 30000 }
+    )
+    .catch(() => {});
   // Custom readiness: wait for a selector the document author controls
   // (charts drawn by JS, lazily mounted sections). After fonts + images;
   // throws a clear error on timeout so CI fails loudly.
@@ -172,7 +220,7 @@ export async function loadAndExtract(browser, inputPath, selector, opts = {}) {
   // machine's locale fallback (applyTaggedTail deletes that). The clean
   // template is not guaranteed to carry the attribute across.
   const sourceLang = await page.evaluate(() => document.documentElement.lang || null);
-  const detection = await page.evaluate(detectSectionsInPage, selector);
+  let detection = await page.evaluate(detectSectionsInPage, selector);
   const prelude = await page.evaluate(capturePreludeInPage);
   const docTitle = await page.evaluate(() => (document.title || '').trim() || null);
   // Read-only audit of the source, gathered on the visit we already make: the
@@ -218,6 +266,63 @@ export async function loadAndExtract(browser, inputPath, selector, opts = {}) {
       document.querySelector('body > .footer');
     return band ? band.outerHTML : null;
   });
+  // Heuristic semantic-children picks one container's <section>/<article>
+  // kids and can silently drop sibling blocks, headers, asides, or content
+  // after </main>. Fall back to whole-document whenever assembled text covers
+  // less than 99% of non-nav visible body text. Explicit selectors,
+  // .page-section, and data-page/data-slide keep their contract.
+  if (detection.strategy === 'semantic-children') {
+    const assembled = withPrelude(mergeFooter(detection.sections, footerHtml), prelude);
+    const bodyNoNav = await page.evaluate(extractVisibleTextInPage, { excludeNav: true });
+    const assembledText = await page.evaluate(extractVisibleTextInPage, {
+      htmlFragments: assembled.map((s) => s.html),
+    });
+    const coverage = compareContentText(bodyNoNav, [assembledText], {
+      threshold: DEFAULT_CONTENT_THRESHOLD,
+    });
+    if (!coverage.ok) {
+      const cleanedHtml = await page.evaluate(cleanBodyHtmlInPage);
+      const fallbackMeta = await page.evaluate(() => {
+        const h = document.body.querySelector('h1, h2, h3, h4, h5, h6');
+        const rawTitle = (h && h.textContent) || document.title || '';
+        const title = rawTitle ? rawTitle.replace(/\s+/g, ' ').trim().slice(0, 80) || null : null;
+        const lead = (document.body.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60) || null;
+        return { title, lead };
+      });
+      detection = {
+        strategy: 'whole-document',
+        confidence: 0.2,
+        fallbackFrom: 'semantic-children',
+        coverageBeforeFallback: coverage.ratio,
+        sections: [
+          {
+            html: cleanedHtml,
+            id: 'document',
+            title: fallbackMeta.title,
+            lead: fallbackMeta.lead,
+          },
+        ],
+      };
+    }
+  }
+  // Expected visible source text for the HTML-vs-PDF completeness check.
+  // Exclude <nav>/[role="navigation"] only when a non-whole-document strategy
+  // intentionally skipped nav chrome (e.g. sticky-nav in brief-dark.html).
+  const sourceText = await page.evaluate(extractVisibleTextInPage, {
+    excludeNav: detection.strategy !== 'whole-document',
+  });
+  let sectionTexts = null;
+  if (opts.collectSectionTexts) {
+    const assembledForTexts = withPrelude(
+      mergeFooter(detection.sections, footerHtml),
+      detection.strategy === 'whole-document' ? null : prelude
+    );
+    sectionTexts = await Promise.all(
+      assembledForTexts.map((s) =>
+        page.evaluate(extractVisibleTextInPage, { htmlFragments: [s.html] })
+      )
+    );
+  }
   // Capture bundles snapshot the final DOM (scripts stripped, local images
   // already inlined, original base URL pinned). Done before close, after every
   // wait/measurement/audit that could mutate or read the page.
@@ -228,6 +333,12 @@ export async function loadAndExtract(browser, inputPath, selector, opts = {}) {
       opts.capture.baseUrl = snap.baseUrl || null;
     }
   }
+  const sourceBodyHeightPx = await page.evaluate(() =>
+    Math.max(
+      document.body ? document.body.scrollHeight : 0,
+      document.documentElement ? document.documentElement.scrollHeight : 0
+    )
+  );
   return {
     templateHtml,
     detection,
@@ -242,6 +353,9 @@ export async function loadAndExtract(browser, inputPath, selector, opts = {}) {
     pdf2Source,
     inlinedAssets,
     sourceLang,
+    sourceText,
+    sourceBodyHeightPx,
+    sectionTexts,
     blocked: gate.blocked(),
   };
   } finally {
@@ -290,8 +404,16 @@ export async function printSection(browser, templateHtml, sectionHtml, outPath, 
   const { page } = gated;
   try {
     await page.setContent(docHtml, { waitUntil: 'load' });
+    await page.evaluate(() => {
+      for (const img of Array.from(document.images)) {
+        if (img.loading === 'lazy' || img.getAttribute('loading') === 'lazy') {
+          img.loading = 'eager';
+          img.setAttribute('loading', 'eager');
+        }
+      }
+    });
     await page.evaluate(() => document.fonts.ready.then(() => true));
-    await page.waitForFunction(() => Array.from(document.images).every((i) => i.complete), null, { timeout: 30000 }).catch(() => {});
+    await page.waitForFunction(() => Array.from(document.images).every((i) => i.complete || !i.currentSrc), null, { timeout: 30000 }).catch(() => {});
     // Viewport-sized blocks (screen `min-height:100vh` covers) must be made
     // absolute BEFORE both the measurement and the print: Chromium re-resolves
     // vh against the print layout viewport (paper/scale), so every shrink
@@ -342,6 +464,11 @@ export async function printSection(browser, templateHtml, sectionHtml, outPath, 
     };
     let scaleUsed = scale;
     for (let attempt = 0; attempt < 6; attempt++) {
+      if (scale < 0.1) {
+        throw new Error(
+          `section is too tall for one sheet (needs scale ${scale.toFixed(3)}, below Chromium's 0.1 minimum) — pass --flow to paginate multi-page documents`
+        );
+      }
       scaleUsed = scale;
       await page.pdf({ ...pdfOpts, scale });
       const doc = await PDFDocument.load(fs.readFileSync(outPath));
@@ -991,6 +1118,13 @@ export async function convert(inputPath, raw = {}) {
   if (raw.preset && !PRESET_NAMES.includes(raw.preset)) {
     throw new Error(`unknown preset "${raw.preset}" (known presets: ${PRESET_NAMES.join(', ')})`);
   }
+  if (options.contentThreshold != null) {
+    const t = Number(options.contentThreshold);
+    if (!Number.isFinite(t) || t < 0 || t > 1) {
+      throw new Error('contentThreshold must be a number between 0 and 1');
+    }
+    options = { ...options, contentThreshold: t };
+  }
   const { onProgress } = options;
   const isUrl = /^https?:\/\//i.test(inputPath);  if (!isUrl && !fs.existsSync(inputPath)) {
     throw new Error(`Input not found: ${inputPath}`);
@@ -1111,6 +1245,9 @@ export async function convert(inputPath, raw = {}) {
         a11y,
         inlinedAssets,
         sourceLang,
+        sourceText,
+        sourceBodyHeightPx,
+        sectionTexts,
         pdf2Source,
       } = await loadAndExtract(browser, inputPath, options.selector, {
           loadW: geo.loadW,
@@ -1125,6 +1262,7 @@ export async function convert(inputPath, raw = {}) {
           auditA11y: !!options.auditA11y,
           collectPdf2: !!(pdf2.pdfa4 || pdf2.tagged2),
           collectEngineeringModels: pdf2.pdfa4 && pdf2.pdfa4Conformance === '4e',
+          collectSectionTexts: !!(options.selector || options.teaser),
           localAssetRoot,
           ...secOpts,
         });
@@ -1135,6 +1273,10 @@ export async function convert(inputPath, raw = {}) {
         detection.strategy === 'whole-document' ? null : prelude
       );
       const limited = options.teaser ? sections.slice(0, options.teaser) : sections;
+      const expectedSourceText =
+        options.selector || options.teaser
+          ? (sectionTexts ? sectionTexts.slice(0, options.teaser || sectionTexts.length).join(' ') : sourceText)
+          : sourceText;
       // ---------------------------------------------------- layout auto
       // Explicit --flow always wins. With --layout auto the chooser measures
       // every section first (the numbers printSection starts from) and picks
@@ -1152,6 +1294,21 @@ export async function convert(inputPath, raw = {}) {
         });
         if (onProgress) onProgress('layout-chosen', layoutChoice);
         useFlow = layoutChoice.picked === 'flow';
+      }
+      if (
+        !useFlow &&
+        detection.strategy === 'whole-document' &&
+        detection.fallbackFrom === 'semantic-children' &&
+        options.layout !== 'deck' &&
+        !options.email &&
+        !options.inspector &&
+        sourceBodyHeightPx > Math.round((geo.H_IN - geo.margins.top - geo.margins.bottom) * 96) * 2
+      ) {
+        useFlow = true;
+        layoutChoice = {
+          picked: 'flow',
+          reason: 'whole-document coverage fallback exceeds two sheets',
+        };
       }
       const sectionPlannedPages =
         (options.toc ? estimateTocPages(limited.length) : 0) + limited.length;
@@ -1528,6 +1685,9 @@ export async function convert(inputPath, raw = {}) {
           scale: chosenScale,
           fillPolicy,
           sizeBytes: fs.statSync(outputs.master).size,
+          sourceText: expectedSourceText,
+          contentCheck: options.contentCheck,
+          contentThreshold: options.contentThreshold,
         }), options.maxPages);
         if (printFinal && printFinal.imposition) {
           const imp = printFinal.imposition;
@@ -1657,7 +1817,14 @@ export async function convert(inputPath, raw = {}) {
           };
           if (!ok) verification = { ...verification, ok: false };
         }
-        if (onProgress) onProgress('pass-done', { sections: limited.length, outPath: outputs.master });
+        if (onProgress) {
+          onProgress('pass-done', {
+            sections: limited.length,
+            pages: finalAnalysis.pageCount,
+            layout: 'flow',
+            outPath: outputs.master,
+          });
+        }
         return {
           master: outputs.master,
           email: null,
@@ -1820,6 +1987,10 @@ export async function convert(inputPath, raw = {}) {
           const page = gatedEml.page;
           await page.goto(pathToFileURL(inputPath).href, { waitUntil: 'networkidle', timeout: 120000 });
           await page.evaluate(() => document.fonts.ready.then(() => true));
+          await page.evaluate(preparePageForCaptureInPage);
+          await page
+            .waitForFunction(() => Array.from(document.images).every((i) => i.complete || !i.currentSrc), null, { timeout: 30000 })
+            .catch(() => {});
           if (options.waitFor) {
             await page.waitForSelector(options.waitFor, { timeout: options.waitTimeout ?? 10000 });
           }
@@ -1917,6 +2088,7 @@ export async function convert(inputPath, raw = {}) {
       if (options.verify !== false) {
         result.verification = applyPageBudget(await verifyOutputs(result, {
           ...options,
+          sourceText: expectedSourceText,
           expectedPages: options.toc ? limited.length + tocSheets : limited.length,
         }), options.maxPages);
       }

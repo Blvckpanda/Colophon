@@ -29,7 +29,7 @@ clean checkout does not depend on a hidden local folder.
 
 | Area | Representative test files | What is pinned |
 |---|---|---|
-| Conversion fidelity | `test/fidelity.test.mjs`, `test/spill.test.mjs`, `test/layout-width.test.mjs` | Portrait A4 default, background fidelity, shrink-to-fit closure, width clamps, metadata identity, links, security attacks |
+| Conversion fidelity | `test/fidelity.test.mjs`, `test/spill.test.mjs`, `test/layout-width.test.mjs`, `test/content-loss.test.mjs` | Portrait A4 default, background fidelity, shrink-to-fit closure, width clamps, metadata identity, links, security attacks, 14-page content-loss regression suite, redacted hybrid post-`</main>` auto-flow, lazy images, scroll reveals, app scroll containers, RTL Arabic probes, `PLAYWRIGHT_BROWSERS_PATH` discovery, and clean CLI error output |
 | Determinism | `test/fidelity.test.mjs`, `test/determinism-cold.test.mjs`, `test/cache-key.test.mjs` | Byte-identical output across runs/processes; fixed dates/ID/keyword; options reach the digest |
 | Flow / auto / TOC | `test/flow.test.mjs`, `test/auto.test.mjs`, `test/w3.test.mjs` | Flow verification, auto choice arithmetic, TOC/outline mapping, fill policy, presets, running page header/footer CSS/placeholders/skip-first layout and validation |
 | Profiles / presets | `test/profiles.test.mjs` | Profile tables, composition, explicit-override semantics, conflicts |

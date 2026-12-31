@@ -68,7 +68,13 @@ export function doctorChecks(env) {
     name: 'chromium',
     ok: !!env.chromiumPath,
     required: true,
-    detail: env.chromiumPath || 'not found — run npx playwright install chromium (or set COLOPHON_CHROMIUM)',
+    detail: env.chromiumError
+      ? env.chromiumError
+      : env.chromiumPath
+        ? (env.chromiumMatchesPin === false && env.pinnedChromiumPath
+          ? `${env.chromiumPath} (fallback; pinned Playwright Chromium is ${env.pinnedChromiumPath})`
+          : env.chromiumPath)
+        : 'not found — run npx playwright install chromium (or set COLOPHON_CHROMIUM)',
   });
   checks.push({
     name: 'ffmpeg (demo GIF)',
@@ -90,13 +96,23 @@ export function summarizeDoctor(checks) {
  * @returns {{checks, summary, nodeVersion}}
  */
 export function runDoctor() {
-  const { findChromium } = require('./browser.js');
-  const chromiumPath = findChromium();
+  const { findChromium, pinnedChromiumPath } = require('./browser.js');
+  const pinned = pinnedChromiumPath();
+  let chromiumPath = null;
+  let chromiumError = null;
+  try {
+    chromiumPath = findChromium();
+  } catch (err) {
+    chromiumError = err && err.message ? err.message : String(err);
+  }
   const ff = spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' });
   const env = {
     nodeVersion: process.version,
     engine: enginePin(),
     chromiumPath,
+    chromiumError,
+    pinnedChromiumPath: pinned,
+    chromiumMatchesPin: !!(chromiumPath && pinned && path.resolve(chromiumPath) === path.resolve(pinned)),
     ffmpegPath: ff.status === 0,
   };
   const checks = doctorChecks(env);

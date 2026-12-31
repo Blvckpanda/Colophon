@@ -11,31 +11,34 @@
 import fs from 'node:fs';
 import { PDFDocument } from 'pdf-lib';
 import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
 
-// pdfjs-dist must stay pinned at 3.11.174: newer releases throw
-// `hashOriginal.toHex is not a function` during text extraction. The legacy
-// build is loaded through createRequire (bypasses subpath exports) and lazily
-// so CLI paths that never verify don't pay for it or print canvas polyfill
-// warnings.
-let pdfjs = null;
-function getPdfjs() {
-  if (!pdfjs) {
-    const require = createRequire(import.meta.url);
-    // pdfjs prints its own "Cannot polyfill DOMMatrix/Path2D" warnings at
-    // module load under Node (no canvas package). They are noise for users —
-    // silence only around the require, restore immediately after.
-    const log = console.log;
-    const warn = console.warn;
-    console.log = () => {};
-    console.warn = () => {};
-    try {
-      pdfjs = require('pdfjs-dist/legacy/build/pdf.js');
-    } finally {
-      console.log = log;
-      console.warn = warn;
-    }
+// pdfjs-dist v4 ships ESM builds (.mjs). Load lazily so CLI paths that never
+// verify don't pay the import cost, and point GlobalWorkerOptions.workerSrc at
+// the file:// URL so Node on Windows resolves the fake-worker module cleanly.
+let pdfjsPromise = null;
+export async function loadPdfjs() {
+  if (!pdfjsPromise) {
+    pdfjsPromise = (async () => {
+      const require = createRequire(import.meta.url);
+      const log = console.log;
+      const warn = console.warn;
+      console.log = () => {};
+      console.warn = () => {};
+      try {
+        const mod = await import('pdfjs-dist/legacy/build/pdf.mjs');
+        const workerPath = require.resolve('pdfjs-dist/legacy/build/pdf.worker.mjs');
+        if (mod.GlobalWorkerOptions) {
+          mod.GlobalWorkerOptions.workerSrc = pathToFileURL(workerPath).href;
+        }
+        return mod;
+      } finally {
+        console.log = log;
+        console.warn = warn;
+      }
+    })();
   }
-  return pdfjs;
+  return pdfjsPromise;
 }
 
 /**
@@ -48,19 +51,25 @@ function getPdfjs() {
  */
 export async function extractPages(file) {
   const data = new Uint8Array(fs.readFileSync(file));
-  const doc = await getPdfjs().getDocument({
+  const lib = await loadPdfjs();
+  const doc = await lib.getDocument({
     data,
     useSystemFonts: true,
     disableFontFace: true,
+    isEvalSupported: false,
     verbosity: 0,
   }).promise;
-  const texts = [];
-  for (let i = 1; i <= doc.numPages; i++) {
-    const page = await doc.getPage(i);
-    const tc = await page.getTextContent();
-    texts.push(tc.items.map((t) => t.str).join(' ').replace(/\s+/g, ' '));
+  try {
+    const texts = [];
+    for (let i = 1; i <= doc.numPages; i++) {
+      const page = await doc.getPage(i);
+      const tc = await page.getTextContent();
+      texts.push(tc.items.map((t) => t.str).join(' ').replace(/\s+/g, ' '));
+    }
+    return texts;
+  } finally {
+    await doc.destroy();
   }
-  return texts;
 }
 
 async function lastPageText(file) {
@@ -93,33 +102,171 @@ export function probeRegex(probe) {
   return new RegExp(escaped, 'i');
 }
 
+/** Default minimum share of source letters and digits required in the PDF. */
+export const DEFAULT_CONTENT_THRESHOLD = 0.99;
+
+const RTL_RE = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/;
+
+function compactAlphaNum(s) {
+  return String(s || '').normalize('NFKC').toLowerCase().replace(/\s+/g, '');
+}
+
+/**
+ * Match a content probe against extracted PDF text, supporting NFKC
+ * normalization and right-to-left scripts whose extracted glyphs arrive
+ * space-separated and in visual (reversed) order.
+ * @param {string} text extracted PDF text
+ * @param {string|RegExp} probe
+ * @returns {boolean}
+ */
+export function matchProbe(text, probe) {
+  const raw = String(text || '');
+  if (probeRegex(probe).test(raw)) return true;
+  const normText = raw.normalize('NFKC');
+  if (probe instanceof RegExp) {
+    return probeRegex(probe).test(normText);
+  }
+  const normProbe = String(probe).normalize('NFKC');
+  if (probeRegex(normProbe).test(normText)) return true;
+  if (!RTL_RE.test(normProbe)) return false;
+
+  const compactText = compactAlphaNum(normText);
+  const compactRev = Array.from(compactText).reverse().join('');
+  const compactProbe = compactAlphaNum(normProbe);
+  if (compactProbe && (compactText.includes(compactProbe) || compactRev.includes(compactProbe))) {
+    return true;
+  }
+
+  // Mixed LTR+RTL phrases: check contiguous RTL runs (forward or reversed) and
+  // LTR runs (forward) independently.
+  const tokens = normProbe.split(/\s+/).filter(Boolean);
+  if (!tokens.length) return false;
+  let rtlRun = [];
+  let ltrRun = [];
+  const flushRtl = () => {
+    if (!rtlRun.length) return true;
+    const joined = compactAlphaNum(rtlRun.join(''));
+    rtlRun = [];
+    return compactText.includes(joined) || compactRev.includes(joined);
+  };
+  const flushLtr = () => {
+    if (!ltrRun.length) return true;
+    const phrase = ltrRun.join(' ');
+    ltrRun = [];
+    return probeRegex(phrase).test(normText);
+  };
+  for (const tok of tokens) {
+    if (RTL_RE.test(tok)) {
+      if (!flushLtr()) return false;
+      rtlRun.push(tok);
+    } else {
+      if (!flushRtl()) return false;
+      ltrRun.push(tok);
+    }
+  }
+  return flushRtl() && flushLtr();
+}
+
+/**
+ * Compare letters and digits from the rendered source DOM against text
+ * extracted from the produced PDF. Uses a character multiset so scripts that
+ * pdfjs splits letter-by-letter (e.g. Arabic) still score accurately.
+ * @param {string} sourceText
+ * @param {string[]|string} pdfTexts
+ * @param {{ threshold?: number, maxMissing?: number }} [options]
+ * @returns {{ ok: boolean, ratio: number, threshold: number, sourceChars: number, matchedChars: number, missingChars: number, missingWords: string[] }}
+ */
+export function compareContentText(sourceText, pdfTexts, options = {}) {
+  const threshold = options.threshold == null ? DEFAULT_CONTENT_THRESHOLD : Number(options.threshold);
+  const maxMissing = options.maxMissing == null ? 20 : Number(options.maxMissing);
+  const srcNorm = String(sourceText || '').normalize('NFKC');
+  const srcLower = srcNorm.toLowerCase();
+  const pdfRaw = Array.isArray(pdfTexts) ? pdfTexts.join(' ') : String(pdfTexts || '');
+  const pdfLower = pdfRaw.normalize('NFKC').toLowerCase();
+
+  const srcChars = srcLower.match(/[\p{L}\p{N}]/gu) || [];
+  const pdfChars = pdfLower.match(/[\p{L}\p{N}]/gu) || [];
+  const have = new Map();
+  for (const ch of pdfChars) have.set(ch, (have.get(ch) || 0) + 1);
+  let matchedChars = 0;
+  for (const ch of srcChars) {
+    const count = have.get(ch) || 0;
+    if (count > 0) {
+      matchedChars++;
+      have.set(ch, count - 1);
+    }
+  }
+  const sourceChars = srcChars.length;
+  const missingChars = sourceChars - matchedChars;
+  const ratio = sourceChars === 0 ? 1 : Number((matchedChars / sourceChars).toFixed(4));
+  const ok = sourceChars === 0 ? true : ratio >= threshold;
+
+  const missingWords = [];
+  if (missingChars > 0 && maxMissing > 0) {
+    const pdfTokens = new Map();
+    for (const tok of pdfLower.match(/[\p{L}\p{N}]+/gu) || []) {
+      pdfTokens.set(tok, (pdfTokens.get(tok) || 0) + 1);
+    }
+    const pdfCompact = pdfLower.replace(/[^\p{L}\p{N}]+/gu, '');
+    const pdfCompactRev = Array.from(pdfCompact).reverse().join('');
+    const seenMissing = new Set();
+    for (const tok of srcNorm.match(/[\p{L}\p{N}]+/gu) || []) {
+      const low = tok.toLowerCase();
+      const left = pdfTokens.get(low) || 0;
+      if (left > 0) {
+        pdfTokens.set(low, left - 1);
+        continue;
+      }
+      if (RTL_RE.test(low) && (pdfCompact.includes(low) || pdfCompactRev.includes(low))) {
+        continue;
+      }
+      if (!seenMissing.has(low)) {
+        seenMissing.add(low);
+        missingWords.push(tok);
+        if (missingWords.length >= maxMissing) break;
+      }
+    }
+  }
+
+  return { ok, ratio, threshold, sourceChars, matchedChars, missingChars, missingWords };
+}
+
 /**
  * Verify converted outputs.
  * @param {object} result { master, email?, detection }
- * @param {object} [options] { probe?: string|RegExp }
- * @returns {Promise<object>} { ok, sectionCount, outputs[] }
+ * @param {object} [options] { probe?: string|RegExp, sourceText?: string, contentCheck?: boolean, contentThreshold?: number }
+ * @returns {Promise<object>} { ok, sectionCount, content?, outputs[] }
  */
 export async function verifyOutputs(result, options = {}) {
   // Teaser runs produce fewer pages than detected sections; callers pass the
   // converted count explicitly via options.expectedPages.
   const expected = options.expectedPages ?? result.detection.sections.length;
+  const checkContent = options.sourceText != null && options.contentCheck !== false;
   const outputs = [];
+  let content = null;
   for (const file of [result.master, result.email].filter(Boolean)) {
     const pages = (await PDFDocument.load(fs.readFileSync(file))).getPageCount();
-    const text = await lastPageText(file);
-    const probeOk = options.probe == null ? null : probeRegex(options.probe).test(text);
+    const pageTexts = await extractPages(file);
+    const text = pageTexts[pageTexts.length - 1] || '';
+    const probeOk = options.probe == null ? null : matchProbe(text, options.probe);
+    const fileContent = checkContent
+      ? compareContentText(options.sourceText, pageTexts, { threshold: options.contentThreshold })
+      : null;
+    if (file === result.master || !content) content = fileContent;
     outputs.push({
       file,
       pages,
       expected,
       pagesOk: pages === expected,
       probeOk,
+      ...(fileContent ? { contentOk: fileContent.ok } : {}),
       sizeBytes: fs.statSync(file).size,
     });
   }
   return {
-    ok: outputs.every((o) => o.pagesOk && o.probeOk !== false),
+    ok: outputs.every((o) => o.pagesOk && o.probeOk !== false && o.contentOk !== false),
     sectionCount: expected,
+    ...(content ? { content } : {}),
     outputs,
   };
 }

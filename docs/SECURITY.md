@@ -173,18 +173,10 @@ Be explicit with security reviews about these gaps:
   protect the state directory at the filesystem/volume level.
 - **The receipt is unsigned.** Use your own signing/records system on the
   receipt JSON when provenance matters.
-- **Known dependency advisories are not zero.** Audited on 2026-12-29 with
-  `npm audit --omit=dev`: **4 advisories (1 moderate, 2 high, 1 critical)**:
-  - `pdfjs-dist@3.11.174` (high, `GHSA-wgrm-67xf-hhpq`): intentionally pinned
-    for deterministic PDF verification (`verify.js` reads only Colophon's own
-    Chromium-generated PDFs, never untrusted third-party PDFs); upgrading to
-    `pdfjs-dist@6.x` is a breaking change requiring a deliberate engine pass.
-  - `semver` (moderate, `GHSA-rfgr-cjwv-66j6`), `tar` (critical,
-    `<=8.1.5`), and `@mapbox/node-pre-gyp` (high, `<=1.0.11`): transitive
-    under `optional: true` `canvas@2.11.2`, not installed in production
-    (`npm ls tar semver --omit=dev` returns `(empty)`).
-  Treat these as accepted, documented residual risks to review on each engine
-  or dependency bump, not as a clean audit.
+- **Production dependency advisories: zero.** Updated `pdfjs-dist` from
+  `3.11.174` to `4.10.38` in `0.10.1` (disabling eval with
+  `isEvalSupported: false` on PDF parsing). `npm audit --omit=dev` reports
+  `found 0 vulnerabilities` (verified 2026-12-31).
 
 ## Threat model
 

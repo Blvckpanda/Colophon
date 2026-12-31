@@ -78,6 +78,13 @@ function describeVerification(v, standardsValidation) {
     if (v.clippedPages && v.clippedPages.length) issues.push(`clipped page(s): ${v.clippedPages.join(', ')}`);
     if (v.overflowPx > 0) issues.push(`overflow ${v.overflowPx}px`);
     if (v.probeOk === false) issues.push('probe missing');
+    if (v.content && v.content.ok === false) {
+      const pct = (v.content.ratio * 100).toFixed(1);
+      const sample = v.content.missingWords && v.content.missingWords.length
+        ? `; missing: ${v.content.missingWords.slice(0, 6).join(', ')}`
+        : '';
+      issues.push(`missing text (${pct}% kept${sample})`);
+    }
     if (v.pageBudget && v.pageBudget.ok === false) {
       issues.push(`page budget exceeded (${v.pageBudget.pages} > ${v.pageBudget.max})`);
     }
@@ -96,6 +103,13 @@ function describeVerification(v, standardsValidation) {
   const issues = [];
   if (outputs.some((o) => !o.pagesOk)) issues.push('page count mismatch');
   if (outputs.some((o) => o.probeOk === false)) issues.push('probe missing');
+  if (v.content && v.content.ok === false) {
+    const pct = (v.content.ratio * 100).toFixed(1);
+    const sample = v.content.missingWords && v.content.missingWords.length
+      ? `; missing: ${v.content.missingWords.slice(0, 6).join(', ')}`
+      : '';
+    issues.push(`missing text (${pct}% kept${sample})`);
+  }
   if (v.pageBudget && v.pageBudget.ok === false) {
     issues.push(`page budget exceeded (${v.pageBudget.pages} > ${v.pageBudget.max})`);
   }
@@ -224,6 +238,19 @@ export function buildReceipt(result, meta = {}) {
     ok: verification ? verification.ok === true : null,
     detail: describeVerification(verification, result.standardsValidation || null),
   });
+  const content = verification && verification.content ? verification.content : null;
+  if (content) {
+    const pct = (content.ratio * 100).toFixed(1);
+    const reqPct = Math.round(content.threshold * 100);
+    const missing = Array.isArray(content.missingWords) && content.missingWords.length
+      ? ` — missing: ${content.missingWords.slice(0, 8).join(', ')}`
+      : '';
+    checks.push({
+      id: 'content-completeness',
+      ok: content.ok === true,
+      detail: `${pct}% of ${content.sourceChars} char(s) kept (min ${reqPct}%)${content.ok ? '' : missing}`,
+    });
+  }
   const budget = (verification && verification.pageBudget) || result.pageBudget || null;
   if (budget) {
     checks.push({
@@ -1194,6 +1221,7 @@ export async function buildProofSheetPdf(receipt) {
   sectionLabel('CHECKS');
   const labelFor = {
     verification: 'Self-verification',
+    'content-completeness': 'Content completeness',
     'page-budget': 'Page budget',
     'fit-plan': 'Fit plan',
     'page-header': 'Running header',

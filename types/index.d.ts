@@ -220,6 +220,10 @@ export interface ConvertOptions {
   inspector?: boolean;
   /** Set false to skip self-verification. Default true. */
   verify?: boolean;
+  /** Set false to skip HTML-vs-PDF text completeness verification. Default true. */
+  contentCheck?: boolean;
+  /** Minimum share (0..1) of source letters and digits required in the PDF. Default 0.99. */
+  contentThreshold?: number;
   /** Gather the source accessibility audit (used by `lint --a11y`). */
   auditA11y?: boolean;
   /**
@@ -242,7 +246,19 @@ export interface ConvertOptions {
 export interface SectionDetection {
   strategy: 'selector' | 'page-section-class' | 'data-attribute' | 'semantic-children' | 'whole-document';
   confidence: number;
+  fallbackFrom?: 'semantic-children';
+  coverageBeforeFallback?: number;
   sections: Array<{ html: string; id: string; title?: string | null; lead?: string | null; prelude?: boolean }>;
+}
+
+export interface ContentCompleteness {
+  ok: boolean;
+  ratio: number;
+  threshold: number;
+  sourceChars: number;
+  matchedChars: number;
+  missingChars: number;
+  missingWords: string[];
 }
 
 export interface OutputVerification {
@@ -251,6 +267,7 @@ export interface OutputVerification {
   expected: number;
   pagesOk: boolean;
   probeOk: boolean | null;
+  contentOk?: boolean;
   sizeBytes: number;
 }
 
@@ -848,6 +865,8 @@ export interface ConvertResult {
     keepTogether?: { measured: boolean; blocks: number | null };
     /** Present when options.maxPages was set. */
     pageBudget?: { max: number; pages: number; ok: boolean } | null;
+    /** Present when HTML-vs-PDF text completeness ran. */
+    content?: ContentCompleteness | null;
     probeOk?: boolean | null;
     sizeBytes?: number | null;
     sectionCount?: number;
@@ -958,6 +977,7 @@ export declare function resolveGeometry(options?: ConvertOptions): {
 };
 
 export declare function findChromium(options?: { executablePath?: string }): string | null;
+export declare function pinnedChromiumPath(): string | null;
 
 /** Environment/engine checks behind `colophon doctor`. */
 export declare function enginePin(): { pinned: string | null; installed: string | null; exact: boolean };
@@ -1924,6 +1944,8 @@ export declare function withPrelude(
   prelude: { html: string; title?: string | null; id?: string } | null
 ): SectionDetection['sections'];
 export declare function describeDetection(detection: SectionDetection): string;
+export declare function cleanBodyHtmlInPage(): string;
+export declare function extractVisibleTextInPage(opts?: { excludeNav?: boolean; htmlFragments?: string[] }): string;
 
 export declare const CONTRAST_NORMAL: number;
 export declare const CONTRAST_LARGE: number;
@@ -2090,12 +2112,25 @@ export declare function mergeFooter(
   footerHtml: string | null
 ): SectionDetection['sections'];
 
+export declare const DEFAULT_CONTENT_THRESHOLD: number;
 export declare function verifyOutputs(
   result: { master: string; email?: string | null; detection: SectionDetection },
-  options?: { probe?: string | RegExp; expectedPages?: number }
-): Promise<{ ok: boolean; sectionCount: number; outputs: OutputVerification[] }>;
+  options?: {
+    probe?: string | RegExp;
+    expectedPages?: number;
+    sourceText?: string;
+    contentCheck?: boolean;
+    contentThreshold?: number;
+  }
+): Promise<{ ok: boolean; sectionCount: number; content?: ContentCompleteness; outputs: OutputVerification[] }>;
 export declare function extractPages(file: string): Promise<string[]>;
 export declare function probeRegex(probe: string | RegExp): RegExp;
+export declare function matchProbe(text: string, probe: string | RegExp): boolean;
+export declare function compareContentText(
+  sourceText: string,
+  pdfTexts: string[] | string,
+  options?: { threshold?: number; maxMissing?: number }
+): ContentCompleteness;
 
 export declare function isPrivateTarget(host: string): boolean;
 export declare function armRequestPolicy(

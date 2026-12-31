@@ -128,18 +128,21 @@ function jsonReportFor(result, meta = {}) {
             keepTogether: result.verification.keepTogether || { measured: false, blocks: null },
             pageBudget: result.verification.pageBudget ?? null,
             probeOk: result.verification.probeOk ?? null,
+            content: result.verification.content ?? null,
             sizeBytes: result.verification.sizeBytes ?? null,
           }
         : {
             mode: 'section',
             ok: result.verification.ok,
             pageBudget: result.verification.pageBudget ?? null,
+            content: result.verification.content ?? null,
             outputs: (result.verification.outputs || []).map((o) => ({
               file: o.file,
               pages: o.pages,
               expected: o.expected,
               pagesOk: o.pagesOk,
               probeOk: o.probeOk ?? null,
+              ...(o.contentOk != null ? { contentOk: o.contentOk } : {}),
               sizeBytes: o.sizeBytes,
             })),
           }

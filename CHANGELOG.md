@@ -4,6 +4,23 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/) and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [0.10.1] - 2026-12-31
+
+### Fixed
+- **HTML-vs-PDF content-completeness verification (`src/verify.js`, `src/flow.js`, `src/pipeline.js`, `src/receipt.js`, `src/report.js`, `bin/colophon.js`):** compares source letters and digits against extracted PDF text (character multiset, NFKC normalized, default threshold `0.99`), fails verification loudly listing sample missing words, and records a `content-completeness` check in render receipts and proof sheets. Added `--content-threshold <n>` and `--no-content-check`.
+- **Silent content loss on hybrid pages (`src/detect.js`, `src/pipeline.js`):** when heuristic `semantic-children` detection covers less than 99% of non-`<nav>` visible body text (sibling blocks, headers, asides, content after `</main>`, or multiple wrapper `<div>`s), Colophon falls back cleanly to `whole-document` with scripts/styles/templates stripped (`cleanBodyHtmlInPage()`), and auto-flows oversized fallbacks (unless `--layout deck`, `--email`, or `--inspector` is requested). Added a clear error when section-mode shrink falls below Chromium's `0.1` scale minimum.
+- **Lazy images, scroll reveals, and app scroll containers (`src/pipeline.js`, `src/template.js`):** promotes `loading="lazy"` images to `eager` (preventing 60s `img.complete` deadlocks), scrolls top-to-bottom (bounded at 60 steps) before capture to trigger `IntersectionObserver` reveals, catches stalled external image waits, sets `overflow-y: visible !important` on `html, body`, and expands `vh`-sized `overflow: auto`/`scroll` containers in `clampViewportSizedBlocksInPage()`.
+- **Arabic / RTL `--probe` matching (`src/verify.js`):** `matchProbe()` normalizes with NFKC and matches RTL visual-order space-separated extracted glyphs (including mixed LTR+RTL phrases).
+- **Docker browser discovery and pinning (`src/browser.js`, `src/doctor.js`):** checks Playwright's pinned `chromium.executablePath()` first (honoring `PLAYWRIGHT_BROWSERS_PATH` and preventing version drift) and checks `PLAYWRIGHT_BROWSERS_PATH` ahead of home-folder caches during fallback scans; `runDoctor()` catches missing `COLOPHON_CHROMIUM` paths and reports fallback vs exact pin.
+- **CLI errors and flow progress log (`bin/colophon.js`, `src/pipeline.js`):** top-level error boundary prints concise `colophon: <message>` without raw stack traces unless `COLOPHON_DEBUG=1`; flow mode logs `compiled N page(s)` instead of `merged N page(s)`.
+- **Line endings and report compatibility (`src/pipeline.js`, `src/report.js`):** normalized `src/pipeline.js` from CRLF to LF; omitted `contentOk` on section JSON output entries when absent.
+
+### Security
+- **Upgraded `pdfjs-dist` from `3.11.174` to `4.10.38` (`src/verify.js`, `src/flow.js`, `src/golden.js`, `test/determinism-cold.test.mjs`, `package.json`):** migrated all call sites to v4 ESM `.mjs` bundles (with `isEvalSupported: false`, `doc.destroy()`, and Blob-URL fake-worker loading in `golden.js`). `npm audit --omit=dev` now reports `0 vulnerabilities` (eliminating `GHSA-wgrm-67xf-hhpq` and the optional `canvas` advisory chain).
+
+### Tests
+- Added `test/content-loss.test.mjs` covering pure completeness/RTL/browser-path/CLI-error checks, all 14 content-loss audit patterns (both section and `--flow`), and a redacted hybrid post-`</main>` tall document with lazy images.
+
 ## [0.10.0] - 2026-12-26
 
 **Colophon is the new name and framing.** The project formerly called Tympan is

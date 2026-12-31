@@ -29,9 +29,8 @@
  * "true".
  */
 import fs from 'node:fs';
-import { createRequire } from 'node:module';
 import { openGatedPage } from './security.js';
-import { probeRegex } from './verify.js';
+import { loadPdfjs, matchProbe, compareContentText } from './verify.js';
 import { clampViewportSizedBlocksInPage } from './template.js';
 import { FIT_FLOOR } from './fit.js';
 
@@ -237,9 +236,17 @@ export async function printFlow(browser, docHtml, outPath, geo, opts = {}) {
   const { page } = gated;
   try {
     await page.setContent(docHtml, { waitUntil: 'load' });
+    await page.evaluate(() => {
+      for (const img of Array.from(document.images)) {
+        if (img.loading === 'lazy' || img.getAttribute('loading') === 'lazy') {
+          img.loading = 'eager';
+          img.setAttribute('loading', 'eager');
+        }
+      }
+    });
     await fontsSettled(page);
     await page
-      .waitForFunction(() => Array.from(document.images).every((i) => i.complete), null, { timeout: 30000 })
+      .waitForFunction(() => Array.from(document.images).every((i) => i.complete || !i.currentSrc), null, { timeout: 30000 })
       .catch(() => {});
     if (opts.waitFor) await page.waitForSelector(opts.waitFor, { timeout: opts.waitTimeout ?? 10000 });
     // Same dimensional fix as printSection: a screen `min-height:100vh` cover
@@ -301,24 +308,6 @@ export async function printFlow(browser, docHtml, outPath, geo, opts = {}) {
  * PDF measurement (pdfjs) — what the sheet actually carries.
  * ------------------------------------------------------------------ */
 
-let pdfjs = null;
-function getPdfjs() {
-  if (!pdfjs) {
-    const require = createRequire(import.meta.url);
-    const log = console.log;
-    const warn = console.warn;
-    console.log = () => {};
-    console.warn = () => {};
-    try {
-      pdfjs = require('pdfjs-dist/legacy/build/pdf.js');
-    } finally {
-      console.log = log;
-      console.warn = warn;
-    }
-  }
-  return pdfjs;
-}
-
 /** Multiply two PDF matrices [a,b,c,d,e,f]. */
 function mul(m1, m2) {
   return [
@@ -366,7 +355,7 @@ const PT_PER_PX = 0.75; // 96 CSS px per inch, 72 pt per inch
  * @returns {Promise<object>} { pages: [...], medianTextHeight, pageCount }
  */
 export async function analyzeFlowPdf(file, geo) {
-  const lib = getPdfjs();
+  const lib = await loadPdfjs();
   const OPS = lib.OPS;
   const IMAGE_OPS = new Set(
     [
@@ -381,7 +370,13 @@ export async function analyzeFlowPdf(file, geo) {
       .filter((v) => typeof v === 'number')
   );
   const data = new Uint8Array(fs.readFileSync(file));
-  const doc = await lib.getDocument({ data, useSystemFonts: true, disableFontFace: true, verbosity: 0 }).promise;
+  const doc = await lib.getDocument({
+    data,
+    useSystemFonts: true,
+    disableFontFace: true,
+    isEvalSupported: false,
+    verbosity: 0,
+  }).promise;
   const margins = geo.margins || {};
   const printablePt = [
     (margins.left || 0) * 72,
@@ -620,14 +615,29 @@ export function verifyFlow(analysis, opts = {}) {
   const clippedPages = pages.filter((p) => p.clipped).map((p) => p.index);
   const overflowPx = Number(opts.overflowPx) || 0;
   const lastText = pages.length ? pages[pages.length - 1].text : '';
-  // verify.js owns probe semantics (whitespace flexing, literal strings); both
+  // verify.js owns probe semantics (whitespace flexing, NFKC, RTL order); both
   // modes match through it so a probe cannot pass in one and fail in the other.
-  const probeOk = opts.probe == null ? null : probeRegex(opts.probe).test(lastText);
+  const probeOk = opts.probe == null ? null : matchProbe(lastText, opts.probe);
+  const content =
+    opts.sourceText != null && opts.contentCheck !== false
+      ? compareContentText(
+          opts.sourceText,
+          pages.map((p) => p.text || ''),
+          { threshold: opts.contentThreshold }
+        )
+      : null;
   const expected = opts.expectedPages ?? null;
   const pagesOk = expected == null ? pages.length > 0 : pages.length === expected;
   return {
     mode: 'flow',
-    ok: pages.length > 0 && pagesOk && !blankPages.length && !clippedPages.length && overflowPx <= 0 && probeOk !== false,
+    ok:
+      pages.length > 0 &&
+      pagesOk &&
+      !blankPages.length &&
+      !clippedPages.length &&
+      overflowPx <= 0 &&
+      probeOk !== false &&
+      (!content || content.ok === true),
     pages: pages.length,
     pagesOk,
     blankPages,
@@ -640,6 +650,7 @@ export function verifyFlow(analysis, opts = {}) {
     // a DOM block landed on. Reported as unmeasured rather than assumed clean.
     keepTogether: { measured: false, blocks: opts.keepTogetherBlocks ?? null },
     probeOk,
+    ...(content ? { content } : {}),
     sizeBytes: opts.sizeBytes ?? null,
   };
 }

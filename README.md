@@ -21,9 +21,13 @@ system.
   designed block on one sheet (with a closed shrink-to-fit loop); **flow
   layout** lets prose fill sheets by flowing. Runtime print CSS injected by an
   app or AI bundle is stripped before printing, so it cannot fragment pages.
-- **Is right.** Verification checks page counts, blank/clipped pages, column
-  overflow, probes, and page budgets. `colophon lint` explains bad-looking
-  output; `lint --a11y` audits source accessibility.
+- **Is right.** Verification checks HTML-vs-PDF text completeness (fails loudly
+  listing missing words when a layout clips or drops text), page counts,
+  blank/clipped pages, column overflow, probes (including RTL Arabic), and page
+  budgets. When heuristic `semantic-children` detection would drop sibling
+  content, Colophon falls back to `whole-document` (and auto-flows oversized
+  fallbacks). `colophon lint` explains bad-looking output; `lint --a11y` audits
+  source accessibility.
 - **Can prove it.** `--receipt <path>` writes a deterministic JSON render
   receipt (hashes, checks, warnings, engine identity). `--proof` writes a
   separate one-page proof-sheet PDF. Neither modifies the artifact.
@@ -165,8 +169,11 @@ briefs, proposals, and designed pages.
 
 **Flow layout** (`--flow`): the clean body prints once and Chromium paginates
 prose. Pages fill by flowing, not shrinking. Verification asserts a different
-set (no blank/clipped pages, no column overflow, probe, budget) and reports
-keep-together as unmeasured because Chromium does not expose the mapping.
+set (content completeness, no blank/clipped pages, no column overflow, probe,
+budget) and reports keep-together as unmeasured because Chromium does not
+expose the mapping. To force whole-body pagination explicitly (bypassing section
+detection), pass `--flow --selector body`. Bare `--selector body` in section
+mode shrinks the whole document onto a single sheet.
 
 `--layout auto` measures first and picks one, recording its arithmetic.
 
@@ -271,7 +278,7 @@ No build step; ESM JavaScript plus hand-written `types/index.d.ts`. See
 
 ## Status and compatibility
 
-- Current package version: **0.10.0**; receipt schema **1.0**.
+- Current package version: **0.10.1**; receipt schema **1.0**.
 - Rename window: `tympan` commands and `TYMPAN_*` env vars remain as aliases /
   fallbacks; current docs use `colophon` and `COLOPHON_*`.
 - PDF bytes differ from Tympan 0.9.x once because producer, keyword, and `/ID`

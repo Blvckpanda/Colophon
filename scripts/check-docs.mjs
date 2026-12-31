@@ -196,6 +196,8 @@ function checkWiring(root) {
     '--facturx-validator',
     '--pdfx-validator',
     '--data',
+    '--content-threshold',
+    '--no-content-check',
   ]) {
     if (!cli.includes(flag)) errors.push(`bin/colophon.js: missing flag ${flag}`);
     if (!cliDoc.includes(flag)) errors.push(`docs/CLI.md: missing documentation for ${flag}`);

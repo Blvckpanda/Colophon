@@ -261,7 +261,7 @@ export function buildCleanTemplate({ maxWidthPx, background }) {
   // so section-level rgba fills layer over the same base as in the source.
   const bg = (background && String(background).trim()) || '#ffffff';
   const reset = document.createElement('style');
-  reset.textContent = 'html,body{margin:0;padding:0} '
+  reset.textContent = 'html,body{margin:0;padding:0;height:auto!important;max-height:none!important;overflow-y:visible!important} '
     + 'html{background:' + bg + '} '
     + 'body{background:inherit} '
     + 'main{margin:0 auto;max-width:' + max + 'px}';
@@ -354,8 +354,19 @@ export function clampViewportSizedBlocksInPage(spec) {
     if (!isVhHeight && !isVhMin) continue;
     const r = el.getBoundingClientRect();
     if (r.height < vh * 0.95) continue;
-    if (isVhHeight) el.style.height = target + 'px';
-    if (isVhMin) el.style.minHeight = target + 'px';
+    const cs = getComputedStyle(el);
+    const isScrollContainer =
+      (cs.overflowY === 'auto' || cs.overflowY === 'scroll') &&
+      (el.scrollHeight > el.clientHeight + 2 || el.scrollHeight > target + 2);
+    if (isScrollContainer) {
+      el.style.height = 'auto';
+      el.style.maxHeight = 'none';
+      el.style.overflow = 'visible';
+      el.style.overflowY = 'visible';
+    } else {
+      if (isVhHeight) el.style.height = target + 'px';
+      if (isVhMin) el.style.minHeight = target + 'px';
+    }
     out.clamped++;
     if (out.samples.length < 5) {
       out.samples.push(el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + (el.className && typeof el.className === 'string' ? '.' + el.className.trim().split(/\s+/).join('.') : ''));

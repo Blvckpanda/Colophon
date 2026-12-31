@@ -125,19 +125,90 @@ export function detectSectionsInPage(selector) {
 
   // Fallback: the whole document is one section (still gets the clean-doc
   // treatment and one-page auto-fit, so even an unknown page produces a
-  // sane, verifiable single-page PDF).
+  // sane, verifiable single-page PDF). Clone with scripts/styles/templates
+  // stripped and lazy images promoted to eager.
+  const clone = document.body.cloneNode(true);
+  for (const el of Array.from(clone.querySelectorAll('script, style, noscript, template'))) {
+    el.remove();
+  }
+  for (const img of Array.from(clone.querySelectorAll('img[loading="lazy"]'))) {
+    img.setAttribute('loading', 'eager');
+  }
   return {
     strategy: 'whole-document',
     confidence: 0.2,
     sections: [
       {
-        html: document.body.innerHTML,
+        html: clone.innerHTML,
         id: 'document',
         title: titleOf(document.body) || document.title || null,
         lead: leadOf(document.body),
       },
     ],
   };
+}
+
+/**
+ * DOM-side: clone document.body with scripts, styles, noscript and template
+ * tags stripped and lazy images promoted to eager. Used when heuristic
+ * detection falls back to whole-document to avoid dropping sibling content.
+ * @returns {string}
+ */
+export function cleanBodyHtmlInPage() {
+  const clone = document.body.cloneNode(true);
+  for (const el of Array.from(clone.querySelectorAll('script, style, noscript, template'))) {
+    el.remove();
+  }
+  for (const img of Array.from(clone.querySelectorAll('img[loading="lazy"]'))) {
+    img.setAttribute('loading', 'eager');
+  }
+  return clone.innerHTML;
+}
+
+/**
+ * DOM-side: extract visible text for coverage and content-completeness checks.
+ * When `opts.htmlFragments` is passed, extracts text from those serialized
+ * fragments. Otherwise walks visible text nodes under `document.body`,
+ * skipping script/style/noscript/template, hidden subtrees, and optionally
+ * `<nav>` / `[role="navigation"]` chrome.
+ * @param {{ excludeNav?: boolean, htmlFragments?: string[] }} [opts]
+ * @returns {string}
+ */
+export function extractVisibleTextInPage(opts = {}) {
+  const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE']);
+  if (Array.isArray(opts.htmlFragments)) {
+    const parts = [];
+    for (const frag of opts.htmlFragments) {
+      const box = document.createElement('div');
+      box.innerHTML = String(frag || '');
+      for (const el of Array.from(box.querySelectorAll('script, style, noscript, template'))) {
+        el.remove();
+      }
+      const t = (box.textContent || '').replace(/\s+/g, ' ').trim();
+      if (t) parts.push(t);
+    }
+    return parts.join(' ');
+  }
+  const excludeNav = opts.excludeNav === true;
+  const out = [];
+  const walk = (node) => {
+    if (!node) return;
+    if (node.nodeType === 3) {
+      const val = node.nodeValue;
+      if (val && val.trim()) out.push(val);
+      return;
+    }
+    if (node.nodeType !== 1) return;
+    if (SKIP_TAGS.has(node.tagName)) return;
+    if (excludeNav && (node.tagName === 'NAV' || node.getAttribute('role') === 'navigation')) return;
+    const cs = getComputedStyle(node);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return;
+    for (let child = node.firstChild; child; child = child.nextSibling) {
+      walk(child);
+    }
+  };
+  walk(document.body);
+  return out.join(' ').replace(/\s+/g, ' ').trim();
 }
 
 /**

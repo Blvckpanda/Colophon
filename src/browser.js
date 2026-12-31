@@ -5,15 +5,20 @@
  *   1. explicit override in options (testability)
  *   2. COLOPHON_CHROMIUM environment variable (legacy TYMPAN_CHROMIUM is read
  *      during the migration window)
- *   3. Playwright-managed browser cache (newest chromium-* build), scanned for
- *      a real chrome executable on Windows / macOS / Linux
- *   4. null — callers surface a clear "run npx playwright install chromium"
+ *   3. Playwright's own pinned Chromium executable (`chromium.executablePath()`),
+ *      which respects PLAYWRIGHT_BROWSERS_PATH and prevents version drift
+ *   4. Fallback scan of PLAYWRIGHT_BROWSERS_PATH (when set and not "0") and
+ *      standard home-folder Playwright caches
+ *   5. null — callers surface a clear "run npx playwright install chromium"
  *      error rather than a cryptic launch failure
  */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { env } from './brand.js';
+
+const require = createRequire(import.meta.url);
 
 const EXECUTABLE_CANDIDATES = [
   // Windows
@@ -52,6 +57,10 @@ function chromeExecutableUnder(buildDir) {
 function cacheRoots() {
   const home = os.homedir();
   const roots = [];
+  const pwPath = process.env.PLAYWRIGHT_BROWSERS_PATH;
+  if (pwPath && pwPath !== '0') {
+    roots.push(path.resolve(pwPath));
+  }
   if (process.env.LOCALAPPDATA) {
     roots.push(path.join(process.env.LOCALAPPDATA, 'ms-playwright'));
   }
@@ -59,6 +68,24 @@ function cacheRoots() {
   roots.push(path.join(home, 'Library', 'Caches', 'ms-playwright')); // macOS
   roots.push(path.join(home, '.cache', 'ms-playwright')); // Linux
   return roots;
+}
+
+/**
+ * Return the Chromium executable path expected by the pinned Playwright
+ * installation (respects PLAYWRIGHT_BROWSERS_PATH). Returns null if Playwright
+ * cannot be resolved or has no executablePath().
+ */
+export function pinnedChromiumPath() {
+  try {
+    const pw = require('playwright');
+    if (pw && pw.chromium && typeof pw.chromium.executablePath === 'function') {
+      const exe = pw.chromium.executablePath();
+      return typeof exe === 'string' && exe.length > 0 ? exe : null;
+    }
+  } catch {
+    /* playwright not resolvable */
+  }
+  return null;
 }
 
 /**
@@ -74,7 +101,13 @@ export function findChromium(options = {}) {
     }
     return explicit;
   }
+  const pinned = pinnedChromiumPath();
+  if (pinned && fs.existsSync(pinned)) {
+    return pinned;
+  }
   for (const root of cacheRoots()) {
+    const direct = chromeExecutableUnder(root);
+    if (direct) return direct;
     const build = newestChromiumBuild(root);
     if (!build) continue;
     const exe = chromeExecutableUnder(build);
