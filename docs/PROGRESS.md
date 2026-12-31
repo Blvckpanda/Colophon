@@ -91,6 +91,7 @@ page holds **status, evidence, and blockers**.
 1. **`0.10.1` release pending CI + user sign-off:**
    - All Dec 31 audit content-loss blockers are fixed in the working tree: `check.mjs` improved from `10/28` to `26/28 ok 100.0%`, with only `fixed_height_card.html` (section and `--flow`) failing loudly (`exit 1`) listing missing words.
    - Private `proteus.html` test (outside git): auto-flowed to 13 pages with `100.0%` of `10,640` chars and all 13 images kept; honestly reported a genuine `overflow 280px` from a wide decorative `<div class="glow">` element.
+   - `0.10.1` content-completeness check caught missing CJK kanji system fonts on `ubuntu-latest` (`intl-cjk` and `intl-vertical`); Linux CI and Release `verify` jobs now install `fonts-noto-cjk`.
    - Tag `v0.10.1` waits for green 4-job CI + user approval.
 2. **Deprecation follow-up:** deprecate `colophon-pdf@0.0.0-stage`, `colophon-pdf@0.0.1`, and legacy
    `tympan@0.9.0` (still carries the pre-proxy leaking gate) pointing users to

@@ -16,11 +16,14 @@ npm run smoke:real     # optional real-deck acceptance (COLOPHON_REAL_DECK)
 `colophon doctor` should pass Node, exact Playwright pin, installed Playwright
 match, and Chromium discovery before browser-backed tests are meaningful.
 
-CI (`.github/workflows/ci.yml`) runs Node 20 and Node 22: `npm ci` → install
-Chromium → `npm test` → `npm run docs:check` → `npm run smoke` → emit the Acid
-Test corpus → `colophon acid --scorecard-dir acid-scorecard` → append
-`SCORECARD.md` to the job summary → upload the `acid-scorecard-node<version>`
-artifact (including `scorecard.json`, `SCORECARD.md`, and the emitted corpus).
+CI (`.github/workflows/ci.yml`) runs Node 20, 22, and 24 on `ubuntu-latest`
+(installing `fonts-noto-cjk` so Acid `intl-cjk` and `intl-vertical` render real
+kanji glyphs verified by content completeness) plus Node 24 on
+`windows-latest`: `npm ci` → install Chromium → `npm test` →
+`npm run docs:check` → `npm run smoke` → emit the Acid Test corpus →
+`colophon acid --scorecard-dir acid-scorecard` → append `SCORECARD.md` to the
+job summary → upload the `acid-scorecard-<os>-node<version>` artifact
+(including `scorecard.json`, `SCORECARD.md`, and the emitted corpus).
 The release workflow runs the same checks in a `verify` job before publishing.
 `npm test` generates the gitignored `test/corpus/` fixtures via `pretest`, so a
 clean checkout does not depend on a hidden local folder.

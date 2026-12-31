@@ -31,6 +31,9 @@ jobs:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
       - name: Install Chromium
         run: npx playwright install chromium
+      - name: Install CJK system fonts (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-cjk
       - run: npm test
       - name: Docs consistency
         run: npm run docs:check
