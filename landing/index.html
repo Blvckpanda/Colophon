@@ -3,116 +3,180 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Colophon: See what your PDF left out.</title>
-  <meta name="description" content="Colophon compares every printed PDF against the source HTML and fails loudly when text goes missing. Open source, MIT, on npm as colophon-pdf.">
-  <meta property="og:title" content="Colophon: See what your PDF left out.">
-  <meta property="og:description" content="HTML-to-PDF conversion that checks for missing text and fails loudly when content gets dropped or clipped.">
+  <title>Colophon — HTML in. Verified PDF out.</title>
+  <meta name="description" content="Colophon is a print compiler for the web: HTML/CSS in, verified PDF out. Two layout engines, contract profiles, deterministic render receipts and proof sheets.">
+  <meta property="og:title" content="Colophon — HTML in. Verified PDF out.">
+  <meta property="og:description" content="A print compiler for the web: two layout engines, 8 contract profiles, deterministic render receipts, proof sheets, capture/replay, and the Paged Media Acid Test.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://blvckpanda.github.io/Colophon/">
-  <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Colophon: See what your PDF left out.">
-  <meta name="twitter:description" content="Checks every printed PDF against the source HTML and lists what went missing.">
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23141816'/%3E%3Ctext x='7' y='23' font-family='system-ui,sans-serif' font-weight='700' font-size='21' fill='%23f5f3ee'%3Ec%3C/text%3E%3Ccircle cx='24' cy='21' r='3.5' fill='%23135941'/%3E%3C/svg%3E">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="Colophon — HTML in. Verified PDF out.">
+  <meta name="twitter:description" content="HTML/CSS in, verified PDF out. Deterministic render receipts, proof sheets, and fail-closed standards gates.">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23101214'/%3E%3Ctext x='6' y='24' font-family='system-ui,sans-serif' font-weight='700' font-size='22' fill='%23f4f1ea'%3Ec%3C/text%3E%3Ccircle cx='23' cy='21' r='3.5' fill='%23155e46'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
 
   <header class="wrap top">
-    <a class="mark" href="#top" aria-label="Colophon home">colophon<span class="dot">.</span></a>
+    <a class="mark" href="#top" aria-label="Colophon home">colophon<b>.</b></a>
     <nav aria-label="Primary">
-      <a href="#checks">Checks</a>
-      <a href="#docs">Docs</a>
+      <a href="#how">How it works</a>
+      <a href="#proof">Proof</a>
+      <a href="https://github.com/Blvckpanda/Colophon/blob/main/docs/README.md">Docs</a>
       <a href="https://github.com/Blvckpanda/Colophon">GitHub</a>
     </nav>
   </header>
 
   <main id="main">
     <section class="wrap hero" id="top">
-      <p class="eyebrow">colophon-pdf 0.10.1 · MIT · Node 20+</p>
-      <h1>See what your PDF left out.</h1>
-      <p class="lede">Ordinary HTML-to-PDF tools silently drop clipped rows, lazy images, and blocks outside <code>&lt;main&gt;</code>. Colophon checks the PDF text against your page and fails loudly with the exact missing words.</p>
-
-      <div class="cta-row">
-        <div class="cmd">
-          <code><span class="prompt" aria-hidden="true">$</span> npx -y colophon-pdf@latest statement.html</code>
-          <button type="button" data-copy>Copy</button>
-        </div>
-        <a class="btn ghost" href="https://github.com/Blvckpanda/Colophon">GitHub</a>
-        <a class="btn ghost" href="https://github.com/Blvckpanda/Colophon/blob/main/docs/README.md">Docs</a>
+      <p class="eyebrow">Print compiler for the web</p>
+      <h1>HTML in.<br><em>Verified</em> PDF out.</h1>
+      <p class="lede">Colophon turns HTML/CSS into PDFs with explicit layout engines, contract profiles, verification, deterministic render receipts, and one-page proof sheets. It is the successor to Tympan — same proven engines, new proof.</p>
+      <div class="cta">
+        <div class="cmd"><code><span class="p">$</span> npx -y colophon-pdf brief.html --receipt brief.receipt.json --proof</code><button type="button" data-copy>Copy</button></div>
+        <a class="btn ghost" href="https://github.com/Blvckpanda/Colophon">View on GitHub</a>
       </div>
-      <p class="note">Install Chromium once with <code>npx playwright install chromium</code>. Package name is <code>colophon-pdf</code>; CLI command is <code>colophon</code>.</p>
+      <p class="fine">Open source, MIT. Needs Node 20+ and Chromium (<span class="mono">npx playwright install chromium</span>). 0.10.0 is pre-release: clone from <a href="https://github.com/Blvckpanda/Colophon">GitHub</a> until the first <span class="mono">colophon-pdf</span> npm publish (command: <span class="mono">colophon</span>).</p>
     </section>
 
-    <section class="wrap proof-block" aria-label="Real HTML vs PDF comparison">
-      <div class="compare-grid">
-        <figure class="compare-frame">
-          <figcaption class="frame-head">
-            <span>Source HTML</span>
-            <span class="tag-ok">6 items in DOM</span>
-          </figcaption>
-          <img src="assets/demo-source-html.png" alt="Synthetic invoice HTML showing all 6 line items, with the last 3 rows including Total due $6,450.00 highlighted in red." width="1396" height="980">
-        </figure>
-        <figure class="compare-frame">
-          <figcaption class="frame-head">
-            <span>Printed PDF</span>
-            <span class="tag-fail">3 rows cut off</span>
-          </figcaption>
-          <img src="assets/demo-pdf-clipped.png" alt="Rasterized PDF printed from the same HTML showing row 3 sliced at the bottom edge and Hosting migration, Security audit, and Total due missing." width="1400" height="720">
-        </figure>
-      </div>
-      <div class="terminal" role="region" aria-label="Actual Colophon 0.10.1 failure output">
-        <div class="term-line"><span class="term-muted">$</span> colophon statement.html</div>
-        <div class="term-line term-err">colophon: statement.pdf: verification failed: missing text: 75.9% found (99% required) missing: Hosting, migration, DNS, 600, 00, Security, audit, headers, Total, due</div>
-        <div class="term-line term-muted">exit code 1 · receipt records the failed content-completeness check</div>
-      </div>
-      <p class="caption">Real output from Colophon 0.10.1 on a synthetic statement whose summary card uses <code>height: 150px; overflow: hidden</code>.</p>
+    <section class="wrap strip" aria-label="At a glance">
+      <div><b>2</b><span>layout engines: section &amp; flow</span></div>
+      <div><b>9</b><span>contract profiles: web, document, accessible, archive, archive4, archive4e, accessible2, print, einvoice</span></div>
+      <div><b>1.0</b><span>deterministic receipt schema</span></div>
+      <div><b>0</b><span>external validators claimed without evidence</span></div>
     </section>
 
-    <section class="wrap section" id="checks">
-      <h2>Built so silent breakage cannot ship.</h2>
-      <dl class="check-list">
-        <div class="check-row">
-          <dt>Text-loss check</dt>
-          <dd>Compares source letters and digits with the extracted PDF text using NFKC normalization and RTL visual-order matching. Fails when fewer than 99% survive (<code>--content-threshold</code> to adjust).</dd>
-        </div>
-        <div class="check-row">
-          <dt>Full-page coverage</dt>
-          <dd>When heuristic section detection misses sibling blocks, headers, asides, or content after <code>&lt;/main&gt;</code>, Colophon falls back to the full body and auto-flows oversized documents. Promotes <code>loading="lazy"</code> images and scrolls to trigger reveals.</dd>
-        </div>
-        <div class="check-row">
-          <dt>Deterministic &amp; gated</dt>
-          <dd>Exact-pinned Playwright and Chromium discovery (honors <code>PLAYWRIGHT_BROWSERS_PATH</code>), loopback filtering proxy against SSRF/redirects/WebSockets/popups, and zero production dependency advisories on <code>pdfjs-dist 4.10.38</code>.</dd>
-        </div>
-        <div class="check-row">
-          <dt>Receipts &amp; replay</dt>
-          <dd>Write a deterministic JSON receipt (<code>--receipt</code>) and one-page proof sheet (<code>--proof</code>) without altering the PDF. Verify offline with <code>colophon verify-receipt</code>, or archive assets with <code>colophon bundle</code>.</dd>
-        </div>
-      </dl>
+    <section class="wrap band" id="how">
+      <p class="eyebrow">The model</p>
+      <h2>Stop selling conversion. Compile a document and prove it.</h2>
+      <p class="lede">Every engine has a peak: Chromium owns web fidelity, paged-media engines own typesetting, validators own checking. Colophon owns the pipeline that connects them — and the record of what happened.</p>
+      <ol class="steps">
+        <li><span>01</span><div><h3>Capture &amp; clean</h3><p>Load the source in a sandboxed Chromium, wait for fonts/images/ready signal, strip injected print CSS, and build the clean template with its own background and width.</p></div></li>
+        <li><span>02</span><div><h3>Lay out</h3><p>Section layout prints one designed block per sheet and closes a shrink-to-fit loop. Flow layout prints the whole body once and lets Chromium paginate prose. <span class="mono">auto</span> measures and picks.</p></div></li>
+        <li><span>03</span><div><h3>Finish &amp; verify</h3><p>Attach fixed metadata and an input-derived identity. Check page counts, blank/clipped/overflow pages, probes, and page budgets. Fail loudly when a contract breaks.</p></div></li>
+        <li><span>04</span><div><h3>Prove</h3><p>Write the PDF, a deterministic render receipt, and a separate one-page proof sheet. The proof never changes the artifact it describes.</p></div></li>
+      </ol>
     </section>
 
-    <section class="wrap section" id="docs">
-      <h2>Documentation</h2>
-      <ul class="doc-list">
-        <li><a href="https://github.com/Blvckpanda/Colophon/blob/main/docs/CLI.md">CLI reference</a><span>Flags, exit codes, and batch commands</span></li>
-        <li><a href="https://github.com/Blvckpanda/Colophon/blob/main/docs/PROFILES.md">Contract profiles</a><span><code>web</code>, <code>document</code>, <code>accessible</code>, <code>archive4</code>, <code>archive4e</code>, <code>print</code>, <code>einvoice</code></span></li>
-        <li><a href="https://github.com/Blvckpanda/Colophon/blob/main/docs/RECEIPT.md">Receipts &amp; proofs</a><span>Schema 1.0 and offline verification</span></li>
-        <li><a href="https://github.com/Blvckpanda/Colophon/blob/main/docs/BUNDLE.md">Capture &amp; replay</a><span>Self-contained bundles and known limits</span></li>
-        <li><a href="https://github.com/Blvckpanda/Colophon/blob/main/docs/STANDARDS.md">Standards evidence</a><span>Real veraPDF and Mustangproject results</span></li>
-        <li><a href="https://github.com/Blvckpanda/Colophon/blob/main/docs/SECURITY.md">Security model</a><span>Filtering proxy, SSRF gate, and audit status</span></li>
-        <li><a href="https://github.com/Blvckpanda/Colophon/blob/main/docs/COMPETITORS.md">Competitor notes</a><span>Honest comparison with Gotenberg, Prince, PDFreactor, and WeasyPrint</span></li>
-        <li><a href="https://github.com/Blvckpanda/Colophon/blob/main/docs/ACID.md">Acid Test</a><span>Public 30-case corpus and known Chromium gaps</span></li>
-      </ul>
+    <section class="wrap band" id="proof">
+      <div class="split">
+        <div>
+          <p class="eyebrow">The proof pair</p>
+          <h2>A receipt for CI. <br>A proof sheet for humans.</h2>
+          <p>The receipt is JSON: product and engine identity, input and output hashes, profile and layout, checks, warnings, quality, and a content-derived receipt id. It is deterministic by default and written even when verification fails.</p>
+          <p>The proof sheet is a one-page PDF built from the receipt. It states its own scope: these are Colophon's checks, not a third-party PDF/UA or PDF/A certificate.</p>
+          <p class="links"><a href="https://github.com/Blvckpanda/Colophon/blob/main/docs/RECEIPT.md">Read the receipt spec</a> · <a href="https://github.com/Blvckpanda/Colophon/blob/main/docs/ROADMAP.md">See what is next</a></p>
+        </div>
+        <div class="artifact" aria-label="Example proof sheet and receipt">
+          <div class="sheet">
+            <div class="sheet-top"><span>C O L O P H O N</span><span>PROOF SHEET / 1.0</span></div>
+            <div class="sheet-rule"></div>
+            <p class="sheet-kicker">PROOF OF RENDER</p>
+            <h3>statement.html</h3>
+            <div class="badge">VERIFIED</div>
+            <div class="sheet-facts">
+              <div><span>PAGES</span><b>2</b></div>
+              <div><span>LAYOUT</span><b>flow</b></div>
+              <div><span>SIZE</span><b>84 KB</b></div>
+              <div><span>PROFILE</span><b>document</b></div>
+            </div>
+            <div class="sheet-rule"></div>
+            <dl class="sheet-lines">
+              <dt>SELF-VERIFICATION</dt><dd class="ok">pass · 2 pages, all checks passed</dd>
+              <dt>PAGE BUDGET</dt><dd class="ok">pass · 2 of 2 allowed</dd>
+              <dt>OUTPUT SHA-256</dt><dd class="hash">7f3c9a1e…b4d2</dd>
+            </dl>
+            <p class="sheet-foot">Generated deterministically by Colophon · scope note included</p>
+          </div>
+          <pre class="receipt" aria-label="Abridged receipt JSON"><span class="c">// statement.receipt.json (abridged)</span>
+{
+  <span class="k">"status"</span>: <span class="v">"passed"</span>,
+  <span class="k">"profile"</span>: <span class="v">"document"</span>,
+  <span class="k">"layout"</span>: <span class="v">"flow"</span>,
+  <span class="k">"pageBudget"</span>: {
+    <span class="k">"max"</span>: 2, <span class="k">"pages"</span>: 2, <span class="k">"ok"</span>: true
+  },
+  <span class="k">"output"</span>: {
+    <span class="k">"file"</span>: <span class="v">"statement.pdf"</span>,
+    <span class="k">"sha256"</span>: <span class="v">"7f3c9a1e…"</span>,
+    <span class="k">"pages"</span>: 2
+  },
+  <span class="k">"checks"</span>: [
+    { <span class="k">"id"</span>: <span class="v">"verification"</span>, <span class="k">"ok"</span>: true },
+    { <span class="k">"id"</span>: <span class="v">"page-budget"</span>, <span class="k">"ok"</span>: true }
+  ]
+}</pre>
+        </div>
+      </div>
+    </section>
+
+    <section class="wrap band" id="engines">
+      <p class="eyebrow">Two engines, one pipeline</p>
+      <h2>Designed pages stay whole. Prose flows.</h2>
+      <div class="two">
+        <article>
+          <span class="tag">section layout · default</span>
+          <h3>One semantic block per sheet</h3>
+          <p>Built for decks, briefs, proposals, and designed pages. The prelude becomes a cover, a trailing footer joins the last sheet. If a section is too big, Colophon prints, counts pages, and shrinks only until the one-sheet invariant holds.</p>
+          <p class="mono small">--layout deck · default</p>
+        </article>
+        <article>
+          <span class="tag">flow layout</span>
+          <h3>Prose that fills pages</h3>
+          <p>One clean print, Chromium pagination. Page numbers, static running footer, generated Contents, outline mapping, and a bounded fill ladder. Verification proves no blank/clipped/overflowing sheets, and marks keep-together as unmeasured rather than pretending.</p>
+          <p class="mono small">--flow · --layout flow</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="wrap band" id="profiles">
+      <p class="eyebrow">Contracts, not checkboxes</p>
+      <h2>Pick the outcome. See the proof.</h2>
+      <div class="profiles">
+        <div><code>--profile web</code><p>No extra claim. The default layout.</p></div>
+        <div><code>--profile document</code><p>Flow + page numbers for prose.</p></div>
+        <div><code>--profile accessible</code><p>Flow + tagged output: structure tree, language, title bar, XMP, PDF/UA-1 identifier.</p></div>
+        <div><code>--profile archive</code><p>Flow + PDF/A-2b-shaped output with sRGB OutputIntent and pdfaid XMP.</p></div>
+        <div><code>--profile archive4</code><p>PDF 2.0 archival claim (PDF/A-4/4f): sRGB OutputIntent, font and embedded-file checks, fail-closed veraPDF gate.</p></div>
+        <div><code>--profile archive4e</code><p>PDF/A-4e engineering claim: pdfaid:conformance E, engineering-file Associated Files with AFRelationship, 3D/annotation checks, fail-closed veraPDF 4e gate.</p></div>
+        <div><code>--profile accessible2</code><p>PDF/UA-2: PDF 2.0 structure namespace, notes, MathML Associated Files, structure destinations, fail-closed veraPDF gate.</p></div>
+        <div><code>--profile print</code><p>PDF/X-4/X-6: GTS_PDFX output intent, bleed/trim/crop boxes, marks, spot colors, structural preflight, optional external validator.</p></div>
+        <div><code>--profile einvoice</code><p>Factur-X/ZUGFeRD on PDF/A-3b: embedded CII XML, Factur-X XMP, fail-closed veraPDF 3b + Mustangproject gates.</p></div>
+      </div>
+      <p class="fine">Profiles compose with presets (<span class="mono">--preset book --profile accessible</span>); explicit flags win. The PDF 1.7 claims cannot combine at the pinned validator model; the PDF 2.0 pair (<span class="mono">--profile archive4 --tagged2</span>) can combine when both validator runs pass. PDF/A-4/4f/4e, PDF/UA-2, and e-invoice gates require local veraPDF / Mustangproject installations (fail-closed); print runs built-in preflight plus optional external <span class="mono">--pdfx-validator</span>. Measured claims are in <a href="https://github.com/Blvckpanda/Colophon/blob/main/docs/STANDARDS.md">docs/STANDARDS.md</a>.</p>
+    </section>
+
+    <section class="wrap band" id="also">
+      <p class="eyebrow">In the 0.10.0 line</p>
+      <h2>Everything around the page.</h2>
+      <div class="grid4">
+        <div><h3>Page budgets</h3><p><span class="mono">--max-pages N</span> runs a bounded fit plan — readable shrink ladder, flow reflow, optional alternate template — records the strategy and scale in the receipt and proof sheet, and fails only if the budget still cannot be met.</p></div>
+        <div><h3>Lint &amp; a11y</h3><p>Named findings for sparse, stranded, overflowed, or broken pages. <span class="mono">--a11y</span> audits source language, alt text, contrast, headings, links, and tables.</p></div>
+        <div><h3>Page inspector &amp; preview</h3><p>See sheet fill, shrink, boxes, break decisions, overflow/clipping overlays, reading order, and findings linked to DOM nodes in <span class="mono">colophon preview</span> and <span class="mono">colophon-ui</span>; export a layout trace. Fingerprint every page for CI; <span class="mono">--diff</span> writes side-by-side review images.</p></div>
+        <div><h3>Safe &amp; steady</h3><p>File and SSRF gate on by default; offline/allowlists explicit. Exact-pinned engine, fixed metadata epoch, content-derived ID, byte-identical repeats.</p></div>
+      </div>
+      <p class="fine" style="margin-top:22px"><strong>Capture bundle &amp; replay:</strong> <span class="mono">colophon bundle</span> writes one self-contained snapshot + asset archive + engine pins + expected hashes; <span class="mono">colophon replay</span> reproduces the PDF bytes and receipt offline, refusing tampered bundles or engine drift unless explicitly allowed. <a href="https://github.com/Blvckpanda/Colophon/blob/main/docs/BUNDLE.md">Read the bundle spec</a>.</p>
+      <p class="fine" style="margin-top:10px"><strong>Paged Media Acid Test:</strong> <span class="mono">colophon acid</span> runs a public, versioned 30-case corpus across modern CSS, paged media, international scripts, standards, security, and scale — publishing pinned-environment scorecards with honest known-gap failures and validator skips. <a href="https://github.com/Blvckpanda/Colophon/blob/main/docs/ACID.md">Read the Acid Test spec</a>.</p>
+    </section>
+
+    <section class="wrap band close">
+      <p class="eyebrow">Read the manual</p>
+      <h2>Everything is documented. The docs are checked.</h2>
+      <p class="lede">Concepts, CLI, API, profiles, receipts, standards, security, testing, deployment, roadmap, ADRs, migration, and the truth labels that separate shipped from planned.</p>
+      <div class="cta">
+        <a class="btn" href="https://github.com/Blvckpanda/Colophon/blob/main/docs/README.md">Documentation map</a>
+        <a class="btn ghost" href="https://github.com/Blvckpanda/Colophon/blob/main/docs/ROADMAP.md">Roadmap</a>
+        <a class="btn ghost" href="https://github.com/Blvckpanda/Colophon">Star on GitHub</a>
+      </div>
     </section>
   </main>
 
-  <footer class="wrap foot">
-    <span>colophon-pdf 0.10.1 · MIT License · formerly Tympan</span>
-    <span class="foot-links">
-      <a href="https://www.npmjs.com/package/colophon-pdf">npm</a>
-      <a href="https://github.com/Blvckpanda/Colophon">GitHub</a>
-      <a href="https://github.com/Blvckpanda/Colophon/blob/main/CHANGELOG.md">Changelog</a>
-    </span>
+  <footer>
+    <div class="wrap">
+      <span>colophon · MIT · Node 20+ · formerly Tympan</span>
+      <span><a href="https://github.com/Blvckpanda/Colophon">GitHub</a> · <a href="https://github.com/Blvckpanda/Colophon/releases">Releases</a></span>
+    </div>
   </footer>
 
   <script src="main.js"></script>
