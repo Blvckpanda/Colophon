@@ -1,6 +1,6 @@
 # Progress tracker
 
-> **Last updated:** 2026-12-29 · **Version:** 0.10.0 (unreleased) · **Branch:** `main`
+> **Last updated:** 2026-12-31 · **Version:** 0.10.0 (published) · **Branch:** `main`
 > · **Project:** Colophon (`colophon-pdf`)
 
 This is the single place to see where the project actually stands. It is
@@ -23,9 +23,9 @@ page holds **status, evidence, and blockers**.
 | Roadmap milestone 4 — visual page-layout inspector | Done; locally verified | `src/inspector.js`, preview/local UI inspector + trace export, CLI `preview --trace`, `test/inspector.test.mjs`; preview `<title>` escaping, loopback Host gate, POST-only `/refresh` |
 | Roadmap milestone 5 — Paged Media Acid Test | Done; locally verified (default + real validators) | `src/acid-corpus.js`, `src/acid.js`, bundled OFL fonts in `assets/fonts/` (including `acid-japanese-noto.woff2` kana subset), corpus `1.1.1` (`9c23a21b0f07977d`), CLI `acid`, `docs/ACID.md`, `test/acid.test.mjs`; default CI mode: 44 runs (`32 pass, 12 known-gap fail, 0 unexpected, 3 skip`); 2026-12-29 local real validators (`veraPDF 1.30.4` + `Mustangproject 2.27.0`): 47 runs (`34 pass, 13 fail: 12 known gap, 1 unexpected standards-pdfua2, 0 skip`) |
 | Roadmap milestone 6 — print + e-invoice profiles | Done; `einvoice` real-validator verified (external PDF/X unverified) | `src/print.js`, `src/einvoice.js`, validator adapters (Mustangproject `--help` probe + Windows `.bat`/`.cmd` safe spawn + optional PDF/X), PDF/X-4 `%PDF-1.6` + `/Trapped /False`, PDF/X-6 & PDF/A-4 trailer `/Info` omission, XXE rejection, `BleedBox`-scoped background-matched RGB bleed fill, XObject stream unwrapping, `test/print-einvoice.test.mjs`; 2026-12-29 local `veraPDF 1.30.4 -f 3b` + `Mustangproject 2.27.0` passed `MINIMUM` JSON, `EN 16931` JSON, HTML `data-invoice`, and Acid `standards-facturx`; external PDF/X binary still unverified |
-| npm first-publish bootstrap | Placeholder `0.0.1` live (Trusted Publisher held for security fix) | `colophon-pdf@0.0.1` published `2026-12-29T23:34:09Z`; configure Trusted Publisher and tag `v0.10.0` only after the network-gate fix passes all 4 CI jobs (`ubuntu` 20/22/24, `windows` 24). See [RELEASING.md](RELEASING.md) |
+| npm first-publish bootstrap & Trusted Publisher | **Done — `0.10.0` live via OIDC** | `colophon-pdf@0.10.0` published `2026-12-31T07:28:26Z` via [Release Run 52922947237](https://github.com/Blvckpanda/Colophon/actions/runs/52922947237) (no token, SLSA v1 provenance [logIndex 4664775394](https://search.sigstore.dev/?logIndex=4664775394)); [GitHub Release `v0.10.0`](https://github.com/Blvckpanda/Colophon/releases/tag/v0.10.0) live; clean `npx -y colophon-pdf@latest doctor` passed |
 | GitHub repository rename (`Tympan` → `Colophon`) | Done | Repository is live at `Blvckpanda/Colophon` |
-| CI on `main` | **Red-team fix pending CI** | Prior baseline [Run 52624020752](https://github.com/Blvckpanda/Colophon/actions/runs/52624020752) passed at `5773766` (Node 20 & 22: 451/451), but red-team repro caught redirect/WebSocket/popup gate leaks; CI matrix expanded to `ubuntu` 20/22/24 + `windows` 24 for the filtering-proxy fix |
+| CI on `main` | **Green at `bf51e65`** | [Run 52725364336](https://github.com/Blvckpanda/Colophon/actions/runs/52725364336) at `bf51e65`: all 4 jobs (`ubuntu-latest` Node 20/22/24, `windows-latest` Node 24) passed `472/472` (`0` fail, `0` skipped, docs check OK, smoke OK, Acid Test `32 pass, 12 known gap, 0 unexpected, 3 skip`) |
 
 ## Milestones
 
@@ -78,24 +78,25 @@ page holds **status, evidence, and blockers**.
 - [x] Fix commit for Milestones 7–15 pushed and CI green on Node 20/22 at `11fd05b` ([CI Run 52559089164](https://github.com/Blvckpanda/Colophon/actions/runs/52559089164), [Pages Run 52559089219](https://github.com/Blvckpanda/Colophon/actions/runs/52559089219))
 - [x] Milestones 16–32 pushed at `951877d` and CI green on Node 20/22 ([CI Run 52611252556](https://github.com/Blvckpanda/Colophon/actions/runs/52611252556)); audit/hardening follow-up committed on `main`
 - [x] Rename GitHub repo to `Blvckpanda/Colophon` (or configure publishers for the old name)
-- [x] First publish of `colophon-pdf` placeholder (`0.0.1`, `2026-12-29T23:34:09Z`; deprecate after `0.10.0` is live)
-- [ ] Network-gate filtering-proxy fix green on all 4 CI matrix jobs (`ubuntu` 20/22/24, `windows` 24)
-- [ ] Configure Trusted Publisher for `colophon-pdf` and complete a successful OIDC publish (`v0.10.0`) within 2 days
+- [x] First publish of `colophon-pdf` placeholder (`0.0.1`, `2026-12-29T23:34:09Z`; deprecate now that `0.10.0` is live)
+- [x] Network-gate filtering-proxy fix green on all 4 CI matrix jobs (`ubuntu` 20/22/24, `windows` 24) at `bf51e65` ([Run 52725364336](https://github.com/Blvckpanda/Colophon/actions/runs/52725364336))
+- [x] Configure Trusted Publisher for `colophon-pdf` and complete a successful OIDC publish (`v0.10.0`, [Release Run 52922947237](https://github.com/Blvckpanda/Colophon/actions/runs/52922947237), `https://search.sigstore.dev/?logIndex=4664775394`)
+- [x] Verify `npm view colophon-pdf version` (`0.10.0`, `latest`, SLSA v1 attestation) and clean `npx -y colophon-pdf@latest doctor` (`exit 0`)
+- [ ] Deprecate placeholder `colophon-pdf@0.0.1` and old `tympan@0.9.0` (which still carries the pre-proxy network gate)
 - [ ] Deprecate old `tympan` package / update `tympan` Trusted Publisher after `colophon-pdf@0.10.0` is live
 
 ## Current blockers / risks
 
-1. **npm bootstrap:** Trusted Publishing needs an existing package. Use
-   interactive `npm login`/2FA (or a staged placeholder), create the package,
-   configure the Trusted Publisher, and complete the first OIDC publish within
-   2 days.
-2. **Token policy:** the release workflow uses OIDC and no npm token secret.
+1. **Real-world HTML bugs queued for `0.10.1` (found 2026-12-31):**
+   - `loading="lazy"` on off-screen images (including inline `data:image/...` URIs) leaves `img.complete === false` and deadlocks `loadAndExtract()` at 60s.
+   - Hybrid documents with sibling content blocks *after* `</main>` cause `semantic-children` to grab only `<main>`'s `<section>` children and silently drop post-`</main>` content in both section and `--flow` modes while still writing a `VERIFIED` proof sheet.
+   - Dark `--flow` documents leave white A4 margins around the dark canvas (section mode paints edge-to-edge), and `--flow` stderr logged `merged 4 page(s)` on a 3-page PDF.
+2. **Deprecation follow-up:** deprecate `colophon-pdf@0.0.1` and legacy
+   `tympan@0.9.0` (still carries the pre-proxy leaking gate) pointing users to
+   `colophon-pdf@0.10.0`.
+3. **Token policy:** the release workflow uses OIDC and no npm token secret.
    Any legacy granular token can be allowed to expire or be revoked; do not add
    it to CI.
-3. **Repo rename side effect:** existing Trusted Publisher connections cannot
-   be edited; a GitHub repo rename changes the OIDC repository claim, so any
-   connection created for `Blvckpanda/Tympan` must be deleted and recreated for
-   `Blvckpanda/Colophon` before publishing the old `tympan` package.
 4. **Bundle feature limits:** snapshot/replay does not capture canvas bitmaps,
    JS `blob:` URLs, or dynamic iframe DOM; documented in [BUNDLE.md](BUNDLE.md).
 5. **Known dependency advisories:** `npm audit --omit=dev` reports 4 advisories
