@@ -26,7 +26,39 @@ export const DETECTION_LADDER = [
  * directly callable under jsdom in tests.
  * @param {string} [selector] optional explicit CSS selector
  */
-export function detectSectionsInPage(selector) {
+export function detectSectionsInPage(selector, opts = {}) {
+  // page.evaluate passes one argument, so options may arrive as that argument.
+  if (selector && typeof selector === 'object') {
+    opts = selector;
+    selector = opts.selector;
+  }
+  // What is hidden on screen (inactive views, templates) must not print as a
+  // blank sheet. Decks are the exception: a slideshow shows one slide at a
+  // time but is meant to be printed whole.
+  const shown = (el) =>
+    typeof el.checkVisibility !== 'function' || el.checkVisibility({ checkVisibilityCSS: true });
+  let hidden = 0;
+  const visibleOnly = (nodes, deck) => {
+    const visible = nodes.filter(shown);
+    if (visible.length === nodes.length) return nodes;
+    if (deck || opts.showHidden) {
+      const model = visible[0] ? getComputedStyle(visible[0]).display : 'block';
+      for (const el of nodes) {
+        if (shown(el)) continue;
+        el.style.setProperty('display', model === 'none' ? 'block' : model, 'important');
+        el.style.setProperty('visibility', 'visible', 'important');
+        el.style.setProperty('opacity', '1', 'important');
+        el.removeAttribute('hidden');
+      }
+      return nodes;
+    }
+    hidden += nodes.length - visible.length;
+    return visible;
+  };
+  const record = (nodes) => {
+    if (typeof window !== 'undefined') window.__colophonSections = nodes;
+    return nodes;
+  };
   // Section title for the PDF outline: first heading's text, else data-label,
   // aria-label, or title attr, else null. Capped so mega-headings don't bloat
   // the outline panel.
@@ -56,7 +88,7 @@ export function detectSectionsInPage(selector) {
       return {
         strategy: 'selector',
         confidence: 1,
-        sections: nodes.map((el, i) => ({
+        sections: record(nodes).map((el, i) => ({
           html: el.outerHTML,
           id: el.id || `${selector}#${i + 1}`,
           title: titleOf(el),
@@ -70,7 +102,8 @@ export function detectSectionsInPage(selector) {
   if (byClass.length) {
     return {
       strategy: 'page-section-class',
-      confidence: 0.9,        sections: byClass.map((el, i) => ({
+      confidence: 0.9,
+      sections: record(visibleOnly(byClass, true)).map((el, i) => ({
           html: el.outerHTML,
           id: el.id || `section-${i + 1}`,
           title: titleOf(el),
@@ -85,7 +118,7 @@ export function detectSectionsInPage(selector) {
       return {
         strategy: 'data-attribute',
         confidence: 0.85,
-        sections: nodes.map((el, i) => ({
+        sections: record(visibleOnly(nodes, true)).map((el, i) => ({
           html: el.outerHTML,
           id: el.getAttribute(attr) || `${attr}-${i + 1}`,
           title: titleOf(el),
@@ -110,11 +143,13 @@ export function detectSectionsInPage(selector) {
     const width = container.getBoundingClientRect().width;
     if (!best || width > best.width) best = { width, kids };
   }
-  if (best) {
+  if (best && best.kids.some(shown)) {
+    const kids = visibleOnly(best.kids, false);
     return {
       strategy: 'semantic-children',
       confidence: 0.6,
-      sections: best.kids.map((el, i) => ({
+      hiddenSections: hidden,
+      sections: record(kids).map((el, i) => ({
         html: el.outerHTML,
         id: el.id || `section-${i + 1}`,
         title: titleOf(el),
@@ -166,52 +201,6 @@ export function cleanBodyHtmlInPage() {
 }
 
 /**
- * DOM-side: extract visible text for coverage and content-completeness checks.
- * When `opts.htmlFragments` is passed, extracts text from those serialized
- * fragments. Otherwise walks visible text nodes under `document.body`,
- * skipping script/style/noscript/template, hidden subtrees, and optionally
- * `<nav>` / `[role="navigation"]` chrome.
- * @param {{ excludeNav?: boolean, htmlFragments?: string[] }} [opts]
- * @returns {string}
- */
-export function extractVisibleTextInPage(opts = {}) {
-  const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE']);
-  if (Array.isArray(opts.htmlFragments)) {
-    const parts = [];
-    for (const frag of opts.htmlFragments) {
-      const box = document.createElement('div');
-      box.innerHTML = String(frag || '');
-      for (const el of Array.from(box.querySelectorAll('script, style, noscript, template'))) {
-        el.remove();
-      }
-      const t = (box.textContent || '').replace(/\s+/g, ' ').trim();
-      if (t) parts.push(t);
-    }
-    return parts.join(' ');
-  }
-  const excludeNav = opts.excludeNav === true;
-  const out = [];
-  const walk = (node) => {
-    if (!node) return;
-    if (node.nodeType === 3) {
-      const val = node.nodeValue;
-      if (val && val.trim()) out.push(val);
-      return;
-    }
-    if (node.nodeType !== 1) return;
-    if (SKIP_TAGS.has(node.tagName)) return;
-    if (excludeNav && (node.tagName === 'NAV' || node.getAttribute('role') === 'navigation')) return;
-    const cs = getComputedStyle(node);
-    if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return;
-    for (let child = node.firstChild; child; child = child.nextSibling) {
-      walk(child);
-    }
-  };
-  walk(document.body);
-  return out.join(' ').replace(/\s+/g, ' ').trim();
-}
-
-/**
  * DOM-side prelude capture (serialized by pipeline.js): the document's own
  * opening content — hero, cover — before the first detected <section>, as
  * one serialized fragment. Files are NOT split (a <div class="hero"> plus a
@@ -254,6 +243,7 @@ export function capturePreludeInPage() {
     if (isSignificant(node)) chunks.push(node);
     node = node.nextElementSibling;
   }
+  if (typeof window !== 'undefined') window.__colophonPrelude = chunks;
   const html = chunks.map((el) => el.outerHTML).join('\n').trim();
   if (!html) return null;
   const root = document.createElement('div');

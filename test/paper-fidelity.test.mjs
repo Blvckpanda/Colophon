@@ -1,0 +1,114 @@
+/**
+ * paper-fidelity.test.mjs — what a screen page does that paper cannot, and the
+ * completeness check that has to catch the difference. Every fixture is
+ * synthetic and built from a pattern seen in a real document.
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { compareContentText } from '../src/verify.js';
+import { findChromium } from '../src/browser.js';
+import { analyzeFlowPdf } from '../src/flow.js';
+import { resolveGeometry } from '../src/pipeline.js';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const CLI = path.join(ROOT, 'bin', 'colophon.js');
+const skip = findChromium() ? false : 'Chromium not available';
+
+const PROSE = 'Ordinary prose that takes up room on the sheet. '.repeat(8);
+
+async function run(body, { style = '', args = [] } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'colophon-paper-'));
+  const input = path.join(dir, 'in.html');
+  const out = path.join(dir, 'out.pdf');
+  fs.writeFileSync(
+    input,
+    `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>t</title><style>body{font-family:sans-serif;margin:0}${style}</style></head><body>${body}</body></html>`
+  );
+  const r = spawnSync(process.execPath, [CLI, input, '-o', out, ...args], {
+    encoding: 'utf8',
+    timeout: 120000,
+  });
+  const pdf = fs.existsSync(out) ? await analyzeFlowPdf(out, resolveGeometry({})) : null;
+  fs.rmSync(dir, { recursive: true, force: true });
+  return {
+    status: r.status,
+    log: r.stderr + r.stdout,
+    pages: pdf ? pdf.pages : [],
+    text: pdf ? pdf.pages.map((p) => p.text).join(' ') : '',
+  };
+}
+
+test('completeness: a short run cannot take text out of a longer one', () => {
+  const res = compareContentText(
+    ['Port Harcourt, Rivers State, Nigeria', 'Rivers'],
+    ['Rivers', 'Port Harcourt, Rivers State, Nigeria']
+  );
+  assert.deepEqual(res.missingWords, []);
+});
+
+test('completeness: one copy of a repeated line does not excuse a lost copy', () => {
+  const res = compareContentText(['Unaffected', 'Unaffected'], ['Unaffected']);
+  assert.equal(res.ok, false);
+});
+
+test('a stylesheet that is not there fails the run', { skip }, async () => {
+  const r = await run('<link rel="stylesheet" href="gone.css"><h1>Invoice</h1>');
+  assert.equal(r.status, 1);
+  assert.match(r.log, /missing stylesheet: gone\.css/);
+});
+
+test('lines cropped by a scroll box or a fixed-height card are printed', { skip }, async () => {
+  const lines = (tag) => Array.from({ length: 30 }, (_, i) => `<p>${tag}${i} entry</p>`).join('');
+  const r = await run(
+    `<div style="height:150px;overflow:auto">${lines('SCROLL')}</div>` +
+      `<div style="height:150px;overflow:hidden">${lines('CROP')}</div>`
+  );
+  assert.equal(r.status, 0, r.log);
+  assert.match(r.text, /SCROLL29/);
+  assert.match(r.text, /CROP29/);
+});
+
+test('print-only hiding is honoured, screen chrome and spacers are dropped', { skip }, async () => {
+  const r = await run(
+    '<div class="bar">PRINTBUTTON</div><a href="#top" style="position:fixed;right:9px;bottom:9px">Top</a>' +
+      `<p>${PROSE}</p><div style="height:90vh"></div>`,
+    { style: '@media print{.bar{display:none}}' }
+  );
+  assert.equal(r.status, 0, r.log);
+  assert.doesNotMatch(r.text, /PRINTBUTTON|\bTop\b/);
+  assert.equal(r.pages.length, 1);
+});
+
+test('a file that swaps in print-only content keeps its screen version', { skip }, async () => {
+  const r = await run('<p class="screen">SCREENVERSION</p><p class="paper">PAPERVERSION</p>', {
+    style: '.paper{display:none}@media print{.screen{display:none}.paper{display:block}}',
+  });
+  assert.equal(r.status, 0, r.log);
+  assert.match(r.text, /SCREENVERSION/);
+});
+
+test('a widget that rewrites itself is captured in one state', { skip }, async () => {
+  const r = await run(
+    '<div id="w">STATEONE</div><script>let n=0;setInterval(()=>{document.getElementById("w").textContent=++n%2?"STATETWO":"STATEONE"},30)</script>'
+  );
+  assert.equal(r.status, 0, r.log);
+});
+
+test('a long page flows at a readable size instead of shrinking to one sheet', { skip }, async () => {
+  const r = await run(Array.from({ length: 40 }, (_, i) => `<p>ROW${i} ${PROSE}</p>`).join(''));
+  assert.equal(r.status, 0, r.log);
+  assert.ok(r.pages.length > 2, `expected several sheets, got ${r.pages.length}`);
+});
+
+test('an oversized decorative numeral near the edge is not called clipped', { skip }, async () => {
+  const r = await run(
+    `<div style="position:relative;height:220px;overflow:hidden"><span style="position:absolute;right:0;top:-20px;font-size:260px;opacity:.1">2</span><h1>Title</h1></div><p>${PROSE}</p>`,
+    { args: ['--flow'] }
+  );
+  assert.equal(r.status, 0, r.log);
+});

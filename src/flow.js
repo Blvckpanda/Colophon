@@ -32,6 +32,7 @@ import fs from 'node:fs';
 import { openGatedPage } from './security.js';
 import { loadPdfjs, matchProbe, compareContentText } from './verify.js';
 import { clampViewportSizedBlocksInPage } from './template.js';
+import { unfoldScrollBoxesInPage } from './prepare.js';
 import { FIT_FLOOR } from './fit.js';
 
 // Fonts settle deterministically: a stylesheet `@import` applies after the
@@ -254,6 +255,7 @@ export async function printFlow(browser, docHtml, outPath, geo, opts = {}) {
     // shrinks) and strand a nearly-empty sheet behind it. Made absolute to
     // the sheet's text-area height here, before the print; the count is
     // reported, never silent.
+    await page.evaluate(unfoldScrollBoxesInPage);
     const vhClamped = await page.evaluate(clampViewportSizedBlocksInPage, {
       targetPx: Math.round((geo.H_IN - geo.margins.top - geo.margins.bottom) * 96),
     });
@@ -262,8 +264,33 @@ export async function printFlow(browser, docHtml, outPath, geo, opts = {}) {
     // and reported by verification instead of discovered by eye.
     const overflow = await page.evaluate(() => {
       const doc = document.documentElement;
+      // Only content that gets cut counts: text, media and boxes that paint.
+      // A decorative glow hanging off the edge is clipped instead of failing
+      // the document (and instead of making Chromium shrink every page).
+      let overflowPx = Math.max(0, Math.round(doc.scrollWidth - doc.clientWidth));
+      if (overflowPx > 0) {
+        let right = doc.clientWidth;
+        const range = document.createRange();
+        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          if (node.nodeType === 3) {
+            if (!node.nodeValue.trim()) continue;
+            range.selectNodeContents(node);
+            for (const r of range.getClientRects()) if (r.width) right = Math.max(right, r.right);
+          } else if (/^(IMG|SVG|CANVAS|VIDEO|TABLE|PRE|IFRAME|INPUT|TEXTAREA)$/i.test(node.tagName)) {
+            const r = node.getBoundingClientRect();
+            if (r.width && r.height) right = Math.max(right, r.right);
+          }
+        }
+        overflowPx = Math.max(0, Math.round(right - doc.clientWidth));
+        if (!overflowPx) {
+          const clip = document.createElement('style');
+          clip.textContent = 'main{overflow-x:clip!important}';
+          document.head.appendChild(clip);
+        }
+      }
       return {
-        overflowPx: Math.max(0, Math.round(doc.scrollWidth - doc.clientWidth)),
+        overflowPx,
         widthPx: Math.round(doc.clientWidth),
         // The document language is what /Lang on the tagged tail carries —
         // harvested where the DOM is already in hand, never re-opened later.
@@ -404,7 +431,9 @@ export async function analyzeFlowPdf(file, geo) {
         const h = Number(item.height) || Math.abs(item.transform[3]) || 0;
         const w = Number(item.width) || 0;
         const box = [item.transform[4], item.transform[5], item.transform[4] + w, item.transform[5] + h];
-        allBox = union(allBox, box);
+        // `h` is the font size, not the ink: capitals and digits reach about
+        // 0.72 of it. Using the full size flags large watermarks that fit.
+        allBox = union(allBox, [box[0], box[1], box[2], item.transform[5] + h * 0.72]);
         const visible = intersect(box, printablePt);
         if (visible) fillBox = union(fillBox, visible);
         if (h > 1) textHeights.push(h);

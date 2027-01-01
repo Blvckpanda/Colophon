@@ -25,7 +25,8 @@ export { convert,
   DEFAULT_MARGINS,
   cssColorToRgb,
 } from './pipeline.js';
-export { detectSectionsInPage, capturePreludeInPage, withPrelude, describeDetection, cleanBodyHtmlInPage, extractVisibleTextInPage } from './detect.js';
+export { detectSectionsInPage, capturePreludeInPage, withPrelude, describeDetection, cleanBodyHtmlInPage } from './detect.js';
+export { collectVisibleRunsInPage, applyResourceCheck, describeAssets, compactText } from './completeness.js';
 export { auditAccessibilityInPage, a11yFindings, CONTRAST_NORMAL, CONTRAST_LARGE } from './a11y.js';
 export { auditPdfBytes, classifyStream, formatBytesReport, BYTE_KINDS } from './bytes.js';
 export { minifyPdf, OBJSTM_MAX_OBJECTS, OBJSTM_MAX_BYTES, MINIFY_LEVEL } from './minify.js';

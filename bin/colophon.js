@@ -7,6 +7,7 @@
  * src/glob.js, batching and warm-browser reuse live in src/pipeline.js, and
  * `colophon test` is src/golden.js. Nothing here does pipeline work.
  */
+import { describeAssets } from '../src/completeness.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -222,6 +223,9 @@ Options:
                        Minimum share (0..1) of source letters and digits
                        required in the PDF (default 0.99)
   --no-content-check   Skip the HTML-vs-PDF text completeness check
+  --allow-missing-assets
+                       Report a missing local stylesheet or image without failing
+  --show-hidden        Also print sections that are hidden on screen
   --no-verify          Skip the verification pass
   --quiet              Suppress per-section progress lines
   -h, --help           Show this help
@@ -465,6 +469,8 @@ const SPEC = {
     '--json',
     '--offline',
     '--no-content-check',
+    '--allow-missing-assets',
+    '--show-hidden',
     '--no-verify',
     '--quiet',
     '--update',
@@ -968,6 +974,8 @@ function convertOptions() {
     opts.waitTimeout = n;
   }
   if (args.has('--no-content-check')) opts.contentCheck = false;
+  if (args.has('--allow-missing-assets')) opts.allowMissingAssets = true;
+  if (args.has('--show-hidden')) opts.showHidden = true;
   if (args.has('--content-threshold')) {
     const n = Number(args.value('--content-threshold'));
     if (!Number.isFinite(n) || n < 0 || n > 1) {
@@ -1915,9 +1923,10 @@ if (resolved.inputs.length === 1) {
       v.clippedPages?.length ? `clipped page(s): ${v.clippedPages.join(', ')}` : null,
       v.overflowPx > 0 ? `content ${v.overflowPx}px wider than the column` : null,
       v.probeOk === false ? 'probe text not found on the last page' : null,
+      ...(v.assets && !v.assets.ok ? describeAssets(v.assets) : []),
       v.content && v.content.ok === false
-        ? `missing text: ${(v.content.ratio * 100).toFixed(1)}% found (${Math.round(v.content.threshold * 100)}% required)` +
-          (v.content.missingWords?.length ? ` — missing: ${v.content.missingWords.slice(0, 10).join(', ')}` : '')
+        ? `missing text: ${(v.content.ratio * 100).toFixed(1)}% found (${Math.round(v.content.threshold * 1000) / 10}% required)` +
+          (v.content.missingWords?.length ? ` — missing: ${v.content.missingWords.slice(0, 10).map((w) => JSON.stringify(w)).join(', ')}` : '')
         : null,
       v.pageBudget && v.pageBudget.ok === false
         ? `page budget exceeded: ${v.pageBudget.pages} page(s), ${v.pageBudget.max} allowed` +
