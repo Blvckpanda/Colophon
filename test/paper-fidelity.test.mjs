@@ -13,6 +13,8 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { compareContentText } from '../src/verify.js';
 import { findChromium } from '../src/browser.js';
+import { PDFDict, PDFDocument, PDFName } from 'pdf-lib';
+import { markArtifacts } from '../src/artifacts.js';
 import { analyzeFlowPdf } from '../src/flow.js';
 import { resolveGeometry } from '../src/pipeline.js';
 
@@ -142,4 +144,34 @@ test('the browser itself contacts nobody during a conversion', { skip }, async (
     proxy.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('unmarked painting is declared an artifact, tagged painting is not', () => {
+  const out = markArtifacts(Buffer.from('0 0 9 9 re f /P <</MCID 0>> BDC BT (f S) Tj ET EMC 1 1 m 2 2 l S q /X1 Do Q'))
+    .toString()
+    .replace(/\s+/g, ' ');
+  assert.match(out, /\/Artifact BMC 0 0 9 9 re f EMC/);
+  assert.match(out, /BDC BT \(f S\) Tj ET EMC/);
+  assert.match(out, /\/Artifact BMC 1 1 m 2 2 l S EMC/);
+  assert.match(out, /\/Artifact BMC \/X1 Do EMC/);
+});
+
+test('the accessible profile wraps list bodies and refuses an image with no alt', { skip }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'colophon-ua-'));
+  const input = path.join(dir, 'in.html');
+  const out = path.join(dir, 'out.pdf');
+  fs.writeFileSync(input, '<!doctype html><html lang="en"><head><title>t</title></head><body><main><h1>T</h1><ul><li>one <b>two</b></li></ul></main></body></html>');
+  const ok = spawnSync(process.execPath, [CLI, input, '-o', out, '--profile', 'accessible'], { encoding: 'utf8' });
+  assert.equal(ok.status, 0, ok.stderr);
+  const doc = await PDFDocument.load(fs.readFileSync(out));
+  const types = doc.context
+    .enumerateIndirectObjects()
+    .map(([, o]) => (o instanceof PDFDict ? String(o.get(PDFName.of('S'))) : ''));
+  assert.ok(types.includes('/LBody'));
+
+  fs.writeFileSync(input, '<!doctype html><html lang="en"><head><title>t</title></head><body><main><h1>T</h1><img width="9" height="9" src="data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw=="></main></body></html>');
+  const bad = spawnSync(process.execPath, [CLI, input, '-o', out, '--profile', 'accessible'], { encoding: 'utf8' });
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /no alt attribute/);
+  fs.rmSync(dir, { recursive: true, force: true });
 });

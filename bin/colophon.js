@@ -1925,7 +1925,7 @@ if (resolved.inputs.length === 1) {
       v.probeOk === false ? 'probe text not found on the last page' : null,
       ...(v.assets && !v.assets.ok ? describeAssets(v.assets) : []),
       v.content && v.content.ok === false
-        ? `missing text: ${(v.content.ratio * 100).toFixed(1)}% found (${Math.round(v.content.threshold * 1000) / 10}% required)` +
+        ? `missing text: ${(Math.floor(v.content.ratio * 1000) / 10).toFixed(1)}% found (${Math.round(v.content.threshold * 1000) / 10}% required)` +
           (v.content.missingWords?.length ? ` — missing: ${v.content.missingWords.slice(0, 10).map((w) => JSON.stringify(w)).join(', ')}` : '')
         : null,
       v.pageBudget && v.pageBudget.ok === false
@@ -1966,6 +1966,11 @@ if (resolved.inputs.length === 1) {
     console.error(`colophon: wrote ${result.master}${result.email ? ` + ${result.email}` : ''}`);
     if (receiptArg) console.error(`colophon: receipt ${path.resolve(receiptArg)}`);
     if (proofWanted) console.error(`colophon: proof sheet ${proofPathFor(result.master)}`);
+  }
+  const unread = result.verification?.unreadText || [];
+  if (unread.length && !args.has('--json') && !args.has('--quiet')) {
+    const sample = unread.slice(0, 5).map((t) => JSON.stringify(t)).join(', ');
+    console.error(`colophon: a screen reader will skip text filed as decoration: ${sample}${unread.length > 5 ? `, and ${unread.length - 5} more` : ''}`);
   }
   if (!args.has('--json') && result.quality) console.error(`colophon: ${formatQualityLine(result.quality)}`);
   // The detailed failure line (when not --json) already says "verification

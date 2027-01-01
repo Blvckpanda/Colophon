@@ -130,6 +130,7 @@ function jsonReportFor(result, meta = {}) {
             probeOk: result.verification.probeOk ?? null,
             content: result.verification.content ?? null,
             assets: result.verification.assets ?? null,
+            unreadText: result.verification.unreadText ?? null,
             sizeBytes: result.verification.sizeBytes ?? null,
           }
         : {
@@ -138,6 +139,7 @@ function jsonReportFor(result, meta = {}) {
             pageBudget: result.verification.pageBudget ?? null,
             content: result.verification.content ?? null,
             assets: result.verification.assets ?? null,
+            unreadText: result.verification.unreadText ?? null,
             outputs: (result.verification.outputs || []).map((o) => ({
               file: o.file,
               pages: o.pages,

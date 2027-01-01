@@ -39,6 +39,7 @@
  *     in SPEC §6, not asserted.
  */
 import fs from 'node:fs';
+import { markArtifactsInDocument, repairStructure } from './artifacts.js';
 import { fileURLToPath } from 'node:url';
 import { PDFArray, PDFDict, PDFHexString, PDFName, PDFRawStream, PDFRef, PDFString } from 'pdf-lib';
 import { PRODUCER } from './brand.js';
@@ -320,6 +321,11 @@ export function applyStandardsTail(doc, opts = {}) {
     doc.catalog.set(PDFName.of('OutputIntents'), ctx.obj([intentRef]));
   }
 
+  if (opts.tagged || opts.tagged2) {
+    markArtifactsInDocument(doc);
+    repairStructure(doc, { roleMap: !opts.tagged2 });
+  }
+
   // PDF/UA-1 7.18: every visible link annotation carries an alternate
   // description. Chromium's print emits Link annots with no Contents and no
   // Alt entry, so the annotation fails both 7.18.1 and 7.18.5 even though
@@ -344,8 +350,13 @@ export function applyStandardsTail(doc, opts = {}) {
       const uri = actionDict ? actionDict.get(PDFName.of('URI')) : null;
       // /URI arrives as a text string value; anything else is skipped rather
       // than guessed.
-      const uriText = uri instanceof PDFString || uri instanceof PDFHexString ? uri.asString() : null;
-      if (!uriText) continue;
+      let uriText = uri instanceof PDFString || uri instanceof PDFHexString ? uri.asString() : null;
+      if (!uriText) {
+        // A link within the document points at a named destination.
+        const dest = dict.get(PDFName.of('Dest')) || actionDict?.get(PDFName.of('D'));
+        const name = dest instanceof PDFName ? dest.decodeText() : dest instanceof PDFString || dest instanceof PDFHexString ? dest.decodeText() : '';
+        uriText = name ? `Go to ${name}` : 'Link within this document';
+      }
       dict.set(PDFName.of('Contents'), PDFString.of(uriText));
     }
   }

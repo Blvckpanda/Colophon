@@ -24,11 +24,14 @@ const REORDERED_RE = /[\u0590-\u08FF\u0900-\u0DFF\u0E00-\u0FFF\u1000-\u109F\u178
  * @param {object|null} verification
  * @param {{missing: {type: string, url: string, local: boolean}[], fonts: string[]}|null} resources
  * @param {boolean} [allowMissing] report without failing
+ * @param {boolean} [needsDescriptions] an accessible PDF is being claimed, so
+ *   an image with no `alt` fails too
  */
-export function applyResourceCheck(verification, resources, allowMissing = false) {
-  if (!verification || !resources || (!resources.missing.length && !resources.fonts.length)) return verification;
+export function applyResourceCheck(verification, resources, allowMissing = false, needsDescriptions = false) {
+  const undescribed = needsDescriptions ? resources?.undescribed || 0 : 0;
+  if (!verification || !resources || (!resources.missing.length && !resources.fonts.length && !undescribed)) return verification;
   const blocking = resources.missing.filter((m) => m.local);
-  const assets = { ok: allowMissing || !blocking.length, missing: resources.missing, fonts: resources.fonts };
+  const assets = { ok: (allowMissing || !blocking.length) && !undescribed, missing: resources.missing, fonts: resources.fonts, undescribed };
   return { ...verification, ok: verification.ok === true && assets.ok, assets };
 }
 
@@ -37,6 +40,9 @@ export function describeAssets(assets) {
   if (!assets) return [];
   const out = assets.missing.map((m) => `missing ${m.type}: ${m.url}`);
   if (assets.fonts.length) out.push(`font(s) not loaded, a substitute was used: ${assets.fonts.join(', ')}`);
+  if (assets.undescribed) {
+    out.push(`${assets.undescribed} image(s) have no alt attribute, so the PDF is not accessible (use alt="" for decoration)`);
+  }
   return out;
 }
 

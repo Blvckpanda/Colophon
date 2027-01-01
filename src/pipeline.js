@@ -45,7 +45,8 @@ import {
   cleanBodyHtmlInPage,
 } from './detect.js';
 import { collectVisibleRunsInPage, applyResourceCheck } from './completeness.js';
-import { unfoldScrollBoxesInPage, freezeLiveStateInPage, stopTimersInPage, tidyForPaperInPage, findMissingResourcesInPage } from './prepare.js';
+import { listUnreadText } from './artifacts.js';
+import { unfoldScrollBoxesInPage, freezeLiveStateInPage, stopTimersInPage, tidyForPaperInPage, describeGraphicsInPage, materializeGeneratedTextInPage, findMissingResourcesInPage } from './prepare.js';
 import {
   verifyOutputs,
   applyPageBudget,
@@ -218,8 +219,11 @@ export async function loadAndExtract(browser, inputPath, selector, opts = {}) {
   await page.evaluate(stopTimersInPage);
   await page.evaluate(unfoldScrollBoxesInPage);
   await page.evaluate(tidyForPaperInPage);
+  if (opts.realText) await page.evaluate(materializeGeneratedTextInPage);
   const frozen = await page.evaluate(freezeLiveStateInPage);
+  const graphics = await page.evaluate(describeGraphicsInPage);
   const resources = await page.evaluate(findMissingResourcesInPage, failedUrls);
+  resources.undescribed = graphics.undescribed;
   const measured = await page.evaluate(measurePageBackgroundAndWidth, DEFAULT_CONTENT_MAX_WIDTH);
   const background = opts.background || measured.background;
   // What the document ASKS for (its own container max-width), and what it gets:
@@ -1281,6 +1285,7 @@ export async function convert(inputPath, raw = {}) {
           collectEngineeringModels: pdf2.pdfa4 && pdf2.pdfa4Conformance === '4e',
           teaser: options.teaser || null,
           showHidden: !!options.showHidden,
+          realText: !!(options.tagged || options.tagged2),
           localAssetRoot,
           ...secOpts,
         });
@@ -1733,7 +1738,10 @@ export async function convert(inputPath, raw = {}) {
           contentCheck: options.contentCheck,
           contentThreshold: options.contentThreshold,
         }), options.maxPages);
-        verification = applyResourceCheck(verification, resources, options.allowMissingAssets);
+        verification = applyResourceCheck(verification, resources, options.allowMissingAssets, !!(options.tagged || options.tagged2));
+        if (options.tagged || options.tagged2) {
+          verification = { ...verification, unreadText: await listUnreadText(fs.readFileSync(outputs.master)) };
+        }
         if (printFinal && printFinal.imposition) {
           const imp = printFinal.imposition;
           verification = {
@@ -2138,7 +2146,7 @@ export async function convert(inputPath, raw = {}) {
           sourceText: expectedSourceText,
           expectedPages: options.toc ? limited.length + tocSheets : limited.length,
         }), options.maxPages);
-        result.verification = applyResourceCheck(result.verification, resources, options.allowMissingAssets);
+        result.verification = applyResourceCheck(result.verification, resources, options.allowMissingAssets, !!(options.tagged || options.tagged2));
       }
       if (options.inspector) {
         const label = isUrl ? inputPath : path.basename(inputPath);

@@ -169,6 +169,73 @@ export function tidyForPaperInPage() {
 }
 
 /**
+ * Chromium takes a figure's PDF description from an SVG `<title>`, not from
+ * `aria-label`, so copy one across. An `<img>` with no `alt` at all cannot be
+ * described by anyone but its author.
+ * @returns {{undescribed: number}}
+ */
+export function describeGraphicsInPage() {
+  for (const svg of document.querySelectorAll('svg')) {
+    if (svg.querySelector(':scope > title')) continue;
+    const by = (svg.getAttribute('aria-labelledby') || '').split(/\s+/).map((id) => document.getElementById(id)?.textContent || '');
+    const label = (svg.getAttribute('aria-label') || by.join(' ')).trim();
+    if (!label) continue;
+    const title = document.createElementNS('http://www.w3.org/2000/svg', 'title');
+    title.textContent = label;
+    svg.prepend(title);
+  }
+  // Chromium tags `<figure>` as a second, undescribed graphic around the
+  // image it wraps. It is a grouping element, so say so.
+  for (const figure of document.querySelectorAll('figure:not([role]):not([aria-label])')) {
+    figure.setAttribute('role', 'group');
+  }
+  const undescribed = Array.from(document.querySelectorAll('img:not([alt])')).filter(
+    (img) => img.checkVisibility() && !/^(none|presentation)$/.test(img.getAttribute('role') || '') && !img.closest('[aria-hidden="true"]')
+  );
+  return { undescribed: undescribed.length };
+}
+
+/**
+ * Turn CSS-generated words into real elements. Chromium leaves `::before` and
+ * `::after` text untagged, so in an accessible PDF a "Warning:" written in CSS
+ * would be filed as decoration and never read aloud. Faint or floating
+ * pseudo-elements are decoration and stay as they are. Counters cannot be
+ * resolved from script and are left to the unread-text report.
+ * @returns {number} how many were made real
+ */
+export function materializeGeneratedTextInPage() {
+  const made = [];
+  for (const el of Array.from(document.body.querySelectorAll('*'))) {
+    if (el.namespaceURI !== 'http://www.w3.org/1999/xhtml' || el.matches('input,img,br,hr,textarea,select,iframe,canvas,video')) continue;
+    if (el.closest('[aria-hidden="true"]')) continue;
+    for (const side of ['before', 'after']) {
+      const style = getComputedStyle(el, `::${side}`);
+      const literal = /^"((?:[^"\\]|\\.)*)"(\s*\/.*)?$/.exec(style.content);
+      if (!literal || !/[\p{L}\p{N}]/u.test(literal[1])) continue;
+      if (style.display === 'none' || Number(style.opacity) < 0.5 || /^(absolute|fixed)$/.test(style.position)) continue;
+      const span = document.createElement('span');
+      span.textContent = literal[1].replace(/\\(.)/g, '$1');
+      for (const property of Array.from(style)) {
+        if (property !== 'content') span.style.setProperty(property, style.getPropertyValue(property));
+      }
+      made.push({ el, side, span });
+    }
+  }
+  // Insert after every style has been read, so one change cannot alter the next.
+  for (const { el, side, span } of made) {
+    el.setAttribute(`data-colophon-no-${side}`, '');
+    if (side === 'before') el.prepend(span);
+    else el.append(span);
+  }
+  if (made.length) {
+    const off = document.createElement('style');
+    off.textContent = '[data-colophon-no-before]::before,[data-colophon-no-after]::after{content:none!important}';
+    document.head.appendChild(off);
+  }
+  return made.length;
+}
+
+/**
  * Keep what lives only in memory: canvas bitmaps and form values are lost
  * when a section is serialized to HTML.
  * @returns {{canvases: number, tainted: number}}
