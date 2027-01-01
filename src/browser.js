@@ -135,6 +135,9 @@ export function launchOptions(options = {}) {
       '--disable-component-update',
       '--disable-domain-reliability',
       '--no-pings',
+      // Full Chromium builds ask accounts.google.com who is signed in, on every
+      // launch, and no "disable" switch stops it. Point that somewhere dead.
+      '--gaia-url=http://127.0.0.1:9',
     ],
   };
 }

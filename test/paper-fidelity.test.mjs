@@ -8,7 +8,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import http from 'node:http';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { compareContentText } from '../src/verify.js';
 import { findChromium } from '../src/browser.js';
@@ -111,4 +112,34 @@ test('an oversized decorative numeral near the edge is not called clipped', { sk
     { args: ['--flow'] }
   );
   assert.equal(r.status, 0, r.log);
+});
+
+test('the browser itself contacts nobody during a conversion', { skip }, async () => {
+  const seen = [];
+  const proxy = http.createServer((req, res) => {
+    seen.push(req.url);
+    res.writeHead(403).end();
+  });
+  proxy.on('connect', (req, socket) => {
+    seen.push(req.url);
+    socket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
+  });
+  await new Promise((r) => proxy.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${proxy.address().port}`;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'colophon-quiet-'));
+  fs.writeFileSync(path.join(dir, 'in.html'), '<h1>Quiet</h1>');
+  try {
+    // Asynchronous spawn: the proxy has to be able to answer while it runs.
+    const code = await new Promise((resolve) => {
+      spawn(process.execPath, [CLI, path.join(dir, 'in.html'), '-o', path.join(dir, 'out.pdf')], {
+        stdio: 'ignore',
+        env: { ...process.env, HTTP_PROXY: url, HTTPS_PROXY: url, http_proxy: url, https_proxy: url, NO_PROXY: '', no_proxy: '' },
+      }).on('close', resolve);
+    });
+    assert.equal(code, 0);
+    assert.deepEqual(seen, []);
+  } finally {
+    proxy.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
