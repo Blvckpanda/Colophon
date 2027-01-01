@@ -54,6 +54,8 @@ export interface ConvertOptions {
   /** Wait for this CSS selector before printing (charts, JS-mounted sections). */
   waitFor?: string;
   /** Timeout (ms) for `waitFor`. Default 10000. */
+  /** Milliseconds before an unsettled page is abandoned. Default 120000; 0 disables. */
+  pageTimeout?: number;
   waitTimeout?: number;
   /** Override the detected content max-width (px) of the clean column. */
   contentMaxWidth?: number;

@@ -215,6 +215,7 @@ Options:
   --creator <c>        PDF metadata creator (application)
   --wait-for <css>     Wait for this selector before printing (charts, JS-mounted sections)
   --wait-timeout <ms>  Timeout for --wait-for (default 10000)
+  --page-timeout <ms>  Give up on a page that has not settled (default 120000, 0 = never)
   --json               Machine-readable report on stdout (progress stays on stderr)
   --offline            Block every network request (fonts, images, CDNs)
   --allow-net <host>   Permit requests to this host (repeatable; wins over the blocklist)
@@ -421,6 +422,7 @@ const SPEC = {
     '--content-threshold',
     '--wait-for',
     '--wait-timeout',
+    '--page-timeout',
     '--golden',
     '--tolerance',
     '--target-fill',
@@ -972,6 +974,13 @@ function convertOptions() {
       usageError(`--wait-timeout expects a non-negative integer (ms), got: ${args.value('--wait-timeout')}`);
     }
     opts.waitTimeout = n;
+  }
+  if (args.has('--page-timeout')) {
+    const n = Number(args.value('--page-timeout'));
+    if (!Number.isInteger(n) || n < 0) {
+      usageError(`--page-timeout expects a non-negative integer (ms), got: ${args.value('--page-timeout')}`);
+    }
+    opts.pageTimeout = n;
   }
   if (args.has('--no-content-check')) opts.contentCheck = false;
   if (args.has('--allow-missing-assets')) opts.allowMissingAssets = true;

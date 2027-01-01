@@ -22,6 +22,7 @@ All notable changes to this project are documented here. The format is based on
 - `--profile accessible` output now passes veraPDF PDF/UA-1 on ordinary documents. It did not before, even for a single paragraph: unmarked painting, list items without `LBody`, unmapped `Strong`/`Em`, links without descriptions and `<figure>` wrappers.
 - CSS-generated text is turned into real text for tagged output, and any text still filed as decoration is listed.
 - An accessible run fails when an image has no `alt` attribute.
+- A page with a looping script no longer hangs the run or holds a `serve` worker for good. `--page-timeout` (default 2 minutes) abandons it.
 
 ### Fixed
 - **HTML-vs-PDF content-completeness verification (`src/verify.js`, `src/flow.js`, `src/pipeline.js`, `src/receipt.js`, `src/report.js`, `bin/colophon.js`):** compares source letters and digits against extracted PDF text (character multiset, NFKC normalized, default threshold `0.99`), fails verification loudly listing sample missing words, and records a `content-completeness` check in render receipts and proof sheets. Added `--content-threshold <n>` and `--no-content-check`.

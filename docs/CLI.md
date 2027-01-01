@@ -116,6 +116,7 @@ machine-readable report as the only **stdout** content.
 | `--wait-timeout <ms>` | `10000` | Timeout for `--wait-for` |
 | `--probe <text>` | none | Text that must appear on the last page (case-insensitive, whitespace-flexible, NFKC + RTL visual-order aware) |
 | `--content-threshold <n>` | `1` | Minimum share (`0` to `1`) of the reader-visible letters and digits required in the PDF |
+| `--page-timeout <ms>` | `120000` | Give up on a page whose scripts have not let it settle. `0` waits forever |
 | `--no-content-check` | off | Skip the HTML-vs-PDF text completeness check |
 | `--allow-missing-assets` | off | Report a missing local stylesheet or image without failing the run |
 | `--show-hidden` | off | Also print sections the page hides, such as inactive tabs |

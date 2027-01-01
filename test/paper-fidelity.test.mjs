@@ -175,3 +175,13 @@ test('the accessible profile wraps list bodies and refuses an image with no alt'
   assert.match(bad.stderr, /no alt attribute/);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('a script that loops forever is abandoned, not waited on', { skip }, async () => {
+  const started = Date.now();
+  const r = await run('<h1>x</h1><script>addEventListener("load",()=>setTimeout(()=>{for(;;){}},5))</script>', {
+    args: ['--page-timeout', '6000'],
+  });
+  assert.equal(r.status, 1);
+  assert.match(r.log, /did not settle within 6s/);
+  assert.ok(Date.now() - started < 60000);
+});

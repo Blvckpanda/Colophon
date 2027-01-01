@@ -54,6 +54,7 @@ options are described in [CLI.md](CLI.md); library-only options are:
 | `contentCheck` | Set `false` to skip the HTML-vs-PDF text completeness check (default `true`) |
 | `contentThreshold` | Minimum share (`0` to `1`) of source letters and digits required in the PDF (default `1`) |
 | `allowMissingAssets` | Set `true` to report a missing local stylesheet or image without failing verification |
+| `pageTimeout` | Milliseconds before an unsettled page is abandoned (default `120000`, `0` disables) |
 | `showHidden` | Set `true` to also print sections the page hides, such as inactive tabs |
 | `maxPages` | Positive integer page budget: runs the bounded fit plan and fails verification only if still over |
 | `fit` | Page-budget fit options (`{ alternateTemplate, slot }`); requires `maxPages`. The alternate template is an HTML string containing the slot marker exactly once (default `DEFAULT_FIT_SLOT`, `<!-- colophon-slot -->`) |

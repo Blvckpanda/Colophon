@@ -150,6 +150,35 @@ async function preparePageForCaptureInPage() {
   return true;
 }
 
+/** How long a page may take to load and settle before it is abandoned (ms). */
+export const DEFAULT_PAGE_TIMEOUT_MS = 120000;
+
+/**
+ * A script that never yields leaves `page.evaluate` waiting forever, and in
+ * `colophon serve` that holds a worker for good. Closing the page does not end
+ * the wait, so the tab's renderer is crashed; the browser and any other
+ * conversion using it carry on. The debugging session is opened up front
+ * because a busy page can no longer accept one.
+ */
+async function crashAfter(page, ms = DEFAULT_PAGE_TIMEOUT_MS) {
+  let fired = false;
+  let timer = null;
+  if (ms > 0) {
+    const session = await page.context().newCDPSession(page);
+    timer = setTimeout(() => {
+      fired = true;
+      session.send('Page.crash').catch(() => {});
+    }, ms);
+  }
+  return {
+    clear: () => clearTimeout(timer),
+    explain: (error) =>
+      fired
+        ? new Error(`the page did not settle within ${ms / 1000}s; a script in it may be looping (raise --page-timeout if it is only slow)`)
+        : error,
+  };
+}
+
 export async function loadAndExtract(browser, inputPath, selector, opts = {}) {
   const loadW = opts.loadW || clampLoadWidth(CONTENT_W);
   const url = /^https?:\/\//i.test(inputPath) ? inputPath : pathToFileURL(inputPath).href;
@@ -168,6 +197,7 @@ export async function loadAndExtract(browser, inputPath, selector, opts = {}) {
     }
   );
   const { page, gate } = gated;
+  const deadline = await crashAfter(page, opts.pageTimeout);
   try {
   const failedUrls = [];
   page.on('requestfailed', (r) => failedUrls.push(r.url()));
@@ -378,7 +408,10 @@ export async function loadAndExtract(browser, inputPath, selector, opts = {}) {
     frozen,
     blocked: gate.blocked(),
   };
+  } catch (e) {
+    throw deadline.explain(e);
   } finally {
+    deadline.clear();
     await gated.close();
   }
 }
@@ -1285,6 +1318,7 @@ export async function convert(inputPath, raw = {}) {
           collectEngineeringModels: pdf2.pdfa4 && pdf2.pdfa4Conformance === '4e',
           teaser: options.teaser || null,
           showHidden: !!options.showHidden,
+          pageTimeout: options.pageTimeout,
           realText: !!(options.tagged || options.tagged2),
           localAssetRoot,
           ...secOpts,
