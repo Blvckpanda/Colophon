@@ -218,7 +218,8 @@ export async function findMissingResourcesInPage(failedUrls = []) {
   const local = (url) => {
     try {
       const u = new URL(url, document.baseURI);
-      return u.protocol === 'file:' || (location.protocol !== 'file:' && u.origin === location.origin);
+      // A web page pointing at file:// is refused on purpose, not lost.
+      return location.protocol === 'file:' ? u.protocol === 'file:' : u.origin === location.origin;
     } catch {
       return false;
     }

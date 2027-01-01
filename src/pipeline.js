@@ -1341,7 +1341,10 @@ export async function convert(inputPath, raw = {}) {
           detection.strategy === 'page-section-class' || detection.strategy === 'data-attribute'
             ? READABLE_SCALE_DECK
             : READABLE_SCALE;
-        const smallest = Math.min(...measured.map((m) => m.scaleUsed ?? 1));
+        // Only height is a reason to flow. Flow cannot narrow a wide table or a
+        // wide block, it can only cut it off, so width keeps shrinking.
+        const tall = measured.filter((m) => (m.scaleUsed ?? 1) < (m.widthScaleUsed ?? 1) * 0.98);
+        const smallest = Math.min(1, ...tall.map((m) => m.scaleUsed ?? 1));
         if (smallest < floor) {
           useFlow = true;
           layoutChoice = {
