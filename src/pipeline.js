@@ -284,8 +284,8 @@ export async function loadAndExtract(browser, inputPath, selector, opts = {}) {
   });
   // Heuristic semantic-children picks one container's <section>/<article>
   // kids and can silently drop sibling blocks, headers, asides, or content
-  // after </main>. Fall back to whole-document whenever assembled text covers
-  // less than 99% of non-nav visible body text. Explicit selectors,
+  // after </main>. Fall back to whole-document whenever the fragments miss
+  // any visible non-nav text run. Explicit selectors,
   // .page-section, and data-page/data-slide keep their contract.
   if (detection.strategy === 'semantic-children') {
     const assembled = withPrelude(mergeFooter(detection.sections, footerHtml), prelude);

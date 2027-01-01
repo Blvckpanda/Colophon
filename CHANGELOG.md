@@ -6,6 +6,20 @@ All notable changes to this project are documented here. The format is based on
 
 ## [0.10.1] - 2026-12-31
 
+### Changed
+- The completeness check requires all reader-visible text by default (was 99% of all letters). A short line such as an invoice total could be dropped and still pass. Text hidden on screen is no longer counted.
+- A missing local stylesheet or image fails the run. `--allow-missing-assets` downgrades it to a report.
+- Without `--layout`, a document that would have to shrink below 75% (60% for slide decks) to keep one section per sheet now flows. `--layout deck` keeps the old behaviour.
+- Print CSS is still ignored, except rules that hide elements.
+- Hidden sections are skipped. `--show-hidden` prints them.
+
+### Also fixed
+- Scroll boxes and cropped cards are unfolded, canvases and form values are kept, and `html`/`body` attributes (theme classes, `dir`) reach the print copy.
+- Timers and animations are stilled before capture, so self-rewriting widgets cannot fail the check or print text as pixels.
+- Floating jump buttons and trailing empty spacers no longer print.
+- Large decorative numerals near the edge are no longer reported as clipped.
+- Chromium no longer contacts `accounts.google.com` on each run.
+
 ### Fixed
 - **HTML-vs-PDF content-completeness verification (`src/verify.js`, `src/flow.js`, `src/pipeline.js`, `src/receipt.js`, `src/report.js`, `bin/colophon.js`):** compares source letters and digits against extracted PDF text (character multiset, NFKC normalized, default threshold `0.99`), fails verification loudly listing sample missing words, and records a `content-completeness` check in render receipts and proof sheets. Added `--content-threshold <n>` and `--no-content-check`.
 - **Silent content loss on hybrid pages (`src/detect.js`, `src/pipeline.js`):** when heuristic `semantic-children` detection covers less than 99% of non-`<nav>` visible body text (sibling blocks, headers, asides, content after `</main>`, or multiple wrapper `<div>`s), Colophon falls back cleanly to `whole-document` with scripts/styles/templates stripped (`cleanBodyHtmlInPage()`), and auto-flows oversized fallbacks (unless `--layout deck`, `--email`, or `--inspector` is requested). Added a clear error when section-mode shrink falls below Chromium's `0.1` scale minimum.

@@ -227,7 +227,7 @@ export interface ConvertOptions {
   verify?: boolean;
   /** Set false to skip HTML-vs-PDF text completeness verification. Default true. */
   contentCheck?: boolean;
-  /** Minimum share (0..1) of source letters and digits required in the PDF. Default 0.99. */
+  /** Minimum share (0..1) of reader-visible letters and digits required in the PDF. Default 1. */
   contentThreshold?: number;
   /** Report missing local stylesheets or images without failing verification. */
   allowMissingAssets?: boolean;

@@ -115,8 +115,10 @@ machine-readable report as the only **stdout** content.
 | `--wait-for <css>` | none | Wait for a selector before measuring/printing |
 | `--wait-timeout <ms>` | `10000` | Timeout for `--wait-for` |
 | `--probe <text>` | none | Text that must appear on the last page (case-insensitive, whitespace-flexible, NFKC + RTL visual-order aware) |
-| `--content-threshold <n>` | `0.99` | Minimum share (`0` to `1`) of source letters and digits required in the PDF |
+| `--content-threshold <n>` | `1` | Minimum share (`0` to `1`) of the reader-visible letters and digits required in the PDF |
 | `--no-content-check` | off | Skip the HTML-vs-PDF text completeness check |
+| `--allow-missing-assets` | off | Report a missing local stylesheet or image without failing the run |
+| `--show-hidden` | off | Also print sections the page hides, such as inactive tabs |
 | `--no-verify` | off | Skip the verification pass; incompatible with `--max-pages` |
 | `--offline` | off | Block every network request |
 | `--allow-net <host>` | none | Permit this host despite the private-network blocklist (repeatable) |

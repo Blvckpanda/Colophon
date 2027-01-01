@@ -221,7 +221,7 @@ Options:
   --probe <text>       Text that must appear on the LAST page (verification)
   --content-threshold <n>
                        Minimum share (0..1) of source letters and digits
-                       required in the PDF (default 0.99)
+                       required in the PDF (default 1)
   --no-content-check   Skip the HTML-vs-PDF text completeness check
   --allow-missing-assets
                        Report a missing local stylesheet or image without failing

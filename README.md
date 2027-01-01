@@ -21,8 +21,9 @@ system.
   designed block on one sheet (with a closed shrink-to-fit loop); **flow
   layout** lets prose fill sheets by flowing. Runtime print CSS injected by an
   app or AI bundle is stripped before printing, so it cannot fragment pages.
-- **Is right.** Verification checks HTML-vs-PDF text completeness (fails loudly
-  listing missing words when a layout clips or drops text), page counts,
+- **Is right.** Verification checks that every line a reader can see is in the
+  PDF's text layer and fails, naming the missing lines, when one is not. It also
+  fails on a missing stylesheet or image. Beyond that it checks page counts,
   blank/clipped pages, column overflow, probes (including RTL Arabic), and page
   budgets. When heuristic `semantic-children` detection would drop sibling
   content, Colophon falls back to `whole-document` (and auto-flows oversized
