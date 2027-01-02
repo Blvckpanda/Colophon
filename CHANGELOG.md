@@ -10,7 +10,7 @@ All notable changes to this project are documented here. The format is based on
 - The completeness check requires all reader-visible text by default (was 99% of all letters). A short line such as an invoice total could be dropped and still pass. Text hidden on screen is no longer counted.
 - A missing local stylesheet or image fails the run. `--allow-missing-assets` downgrades it to a report.
 - Without `--layout`, a document that would have to shrink below 75% (60% for slide decks) to keep one section per sheet now flows. `--layout deck` keeps the old behaviour.
-- Print CSS is still ignored, except rules that hide elements.
+- Print CSS is still ignored, except rules that hide elements. Text left out that way is listed after the run, and `--show-hidden` keeps it.
 - Hidden sections are skipped. `--show-hidden` prints them.
 
 ### Also fixed

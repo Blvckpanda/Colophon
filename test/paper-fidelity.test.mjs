@@ -16,7 +16,7 @@ import { findChromium } from '../src/browser.js';
 import { PDFDict, PDFDocument, PDFName } from 'pdf-lib';
 import { markArtifacts } from '../src/artifacts.js';
 import { analyzeFlowPdf } from '../src/flow.js';
-import { resolveGeometry } from '../src/pipeline.js';
+import { convert, resolveGeometry } from '../src/pipeline.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CLI = path.join(ROOT, 'bin', 'colophon.js');
@@ -184,4 +184,19 @@ test('a script that loops forever is abandoned, not waited on', { skip }, async 
   assert.equal(r.status, 1);
   assert.match(r.log, /did not settle within 6s/);
   assert.ok(Date.now() - started < 60000);
+});
+
+test('text removed by a print rule is listed, and --show-hidden keeps it', { skip }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'colophon-printhidden-'));
+  try {
+    const file = path.join(dir, 'a.html');
+    fs.writeFileSync(file, '<html><head><style>@media print{.t{display:none}}</style></head><body><main><h1>Report</h1><p>Body text here.</p><p class="t">Total billed 184,300</p><button class="t">Print</button></main></body></html>');
+    const left = await convert(file, { flow: true, out: path.join(dir, 'a.pdf') });
+    assert.equal(left.verification.ok, true);
+    assert.deepEqual(left.verification.printHidden, ['Total billed 184,300']);
+    const kept = await convert(file, { flow: true, showHidden: true, out: path.join(dir, 'b.pdf') });
+    assert.equal(kept.verification.printHidden, undefined);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

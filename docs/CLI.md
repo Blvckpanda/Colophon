@@ -119,7 +119,7 @@ machine-readable report as the only **stdout** content.
 | `--page-timeout <ms>` | `120000` | Give up on a page whose scripts have not let it settle. `0` waits forever |
 | `--no-content-check` | off | Skip the HTML-vs-PDF text completeness check |
 | `--allow-missing-assets` | off | Report a missing local stylesheet or image without failing the run |
-| `--show-hidden` | off | Also print sections the page hides, such as inactive tabs |
+| `--show-hidden` | off | Also print sections the page hides, such as inactive tabs, and keep elements its print CSS would hide |
 | `--no-verify` | off | Skip the verification pass; incompatible with `--max-pages` |
 | `--offline` | off | Block every network request |
 | `--allow-net <host>` | none | Permit this host despite the private-network blocklist (repeatable) |

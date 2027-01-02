@@ -248,12 +248,13 @@ export async function loadAndExtract(browser, inputPath, selector, opts = {}) {
   }
   await page.evaluate(stopTimersInPage);
   await page.evaluate(unfoldScrollBoxesInPage);
-  await page.evaluate(tidyForPaperInPage);
+  const tidied = await page.evaluate(tidyForPaperInPage, !!opts.showHidden);
   if (opts.realText) await page.evaluate(materializeGeneratedTextInPage);
   const frozen = await page.evaluate(freezeLiveStateInPage);
   const graphics = await page.evaluate(describeGraphicsInPage);
   const resources = await page.evaluate(findMissingResourcesInPage, failedUrls);
   resources.undescribed = graphics.undescribed;
+  resources.printHidden = tidied.printHidden;
   const measured = await page.evaluate(measurePageBackgroundAndWidth, DEFAULT_CONTENT_MAX_WIDTH);
   const background = opts.background || measured.background;
   // What the document ASKS for (its own container max-width), and what it gets:

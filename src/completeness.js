@@ -29,7 +29,10 @@ const REORDERED_RE = /[\u0590-\u08FF\u0900-\u0DFF\u0E00-\u0FFF\u1000-\u109F\u178
  */
 export function applyResourceCheck(verification, resources, allowMissing = false, needsDescriptions = false) {
   const undescribed = needsDescriptions ? resources?.undescribed || 0 : 0;
-  if (!verification || !resources || (!resources.missing.length && !resources.fonts.length && !undescribed)) return verification;
+  if (!verification || !resources) return verification;
+  // Reported, not failed: hiding things from print is usually what the author meant.
+  if (resources.printHidden?.length) verification = { ...verification, printHidden: resources.printHidden };
+  if (!resources.missing.length && !resources.fonts.length && !undescribed) return verification;
   const blocking = resources.missing.filter((m) => m.local);
   const assets = { ok: (allowMissing || !blocking.length) && !undescribed, missing: resources.missing, fonts: resources.fonts, undescribed };
   return { ...verification, ok: verification.ok === true && assets.ok, assets };

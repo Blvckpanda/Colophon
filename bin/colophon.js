@@ -226,7 +226,7 @@ Options:
   --no-content-check   Skip the HTML-vs-PDF text completeness check
   --allow-missing-assets
                        Report a missing local stylesheet or image without failing
-  --show-hidden        Also print sections that are hidden on screen
+  --show-hidden        Also print hidden sections and print-hidden elements
   --no-verify          Skip the verification pass
   --quiet              Suppress per-section progress lines
   -h, --help           Show this help
@@ -1980,6 +1980,11 @@ if (resolved.inputs.length === 1) {
     console.error(`colophon: wrote ${result.master}${result.email ? ` + ${result.email}` : ''}`);
     if (receiptArg) console.error(`colophon: receipt ${path.resolve(receiptArg)}`);
     if (proofWanted) console.error(`colophon: proof sheet ${proofPathFor(result.master)}`);
+  }
+  const printHidden = result.verification?.printHidden || [];
+  if (printHidden.length && !args.has('--json') && !args.has('--quiet')) {
+    const sample = printHidden.slice(0, 5).map((t) => JSON.stringify(t)).join(', ');
+    console.error(`colophon: left out because the page's print CSS hides it: ${sample}${printHidden.length > 5 ? `, and ${printHidden.length - 5} more` : ''} (--show-hidden keeps it)`);
   }
   const unread = result.verification?.unreadText || [];
   if (unread.length && !args.has('--json') && !args.has('--quiet')) {

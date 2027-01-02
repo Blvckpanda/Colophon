@@ -87,7 +87,7 @@ export function unfoldScrollBoxesInPage() {
  * spacers after the last line, which print as a blank final page.
  * @returns {{hidden: number, floating: number, spacers: number}}
  */
-export function tidyForPaperInPage() {
+export function tidyForPaperInPage(keepPrintHidden = false) {
   const MEDIA = 'img,svg,canvas,video,table,iframe,input,textarea,picture,object';
   const bare = (el) => !el.matches(MEDIA) && !el.querySelector(MEDIA) && !(el.textContent || '').trim();
   // "Do not print this" is safe to honour even though the rest of the print
@@ -123,9 +123,16 @@ export function tidyForPaperInPage() {
     }
   }
   let hidden = 0;
-  if (!reveals) {
+  // Words the reader could see on screen that are about to be left out. The run
+  // says so: a print rule that hides a total is easy to forget about.
+  const printHidden = [];
+  if (!reveals && !keepPrintHidden) {
     for (const el of hides) {
       if (el === document.body || el === document.documentElement) continue;
+      if (!el.closest('nav,button,[role="navigation"],[role="toolbar"]') && el.checkVisibility({ visibilityProperty: true })) {
+        const text = (el.innerText || '').replace(/\s+/g, ' ').trim();
+        if (text && printHidden.length < 20) printHidden.push(text.length > 80 ? `${text.slice(0, 77)}...` : text);
+      }
       el.style.setProperty('display', 'none', 'important');
       hidden++;
     }
@@ -165,7 +172,7 @@ export function tidyForPaperInPage() {
     }
     scope = last;
   }
-  return { hidden, floating, spacers };
+  return { hidden, floating, spacers, printHidden };
 }
 
 /**
