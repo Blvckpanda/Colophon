@@ -181,7 +181,10 @@ test('file:// reads E2E: a converted page can never leak local file content', as
   const src = path.join(dir, 'attack.html');
   fs.writeFileSync(src, attackHtml('<img src="http://169.254.169.254/latest/meta-data/">'));
   const r2 = await convert(src, { out: path.join(dir, 'file.pdf') });
-  assert.equal(r2.verification.ok, true, 'file scenario: conversion succeeds');
+  // The local file it points at is not an image, so the picture is missing and
+  // the run says so. That is a completeness failure, not a leak.
+  assert.equal(r2.verification.ok, false, 'file scenario: the broken local image is reported');
+  assert.ok(r2.verification.assets.missing.some((m) => m.local && m.type === 'image'));
   // Chromium retries aborted image requests, so the count can exceed one;
   // the guarantee is that the gate engaged and nothing leaked.
   assert.ok(r2.blockedRequests >= 1, `the metadata fetch must be gate-blocked, got ${r2.blockedRequests}`);

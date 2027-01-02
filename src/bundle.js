@@ -188,6 +188,8 @@ const BUNDLE_OPTION_KEYS = new Set([
   'verify',
   'contentCheck',
   'contentThreshold',
+  'allowMissingAssets',
+  'showHidden',
   'targetFill',
 ]);
 

@@ -55,6 +55,8 @@ export interface ConvertOptions {
   waitFor?: string;
   /** Timeout (ms) for `waitFor`. Default 10000. */
   waitTimeout?: number;
+  /** Milliseconds before an unsettled page is abandoned. Default 120000; 0 disables. */
+  pageTimeout?: number;
   /** Override the detected content max-width (px) of the clean column. */
   contentMaxWidth?: number;
   /**
@@ -72,12 +74,17 @@ export interface ConvertOptions {
   /** With `flow`: print "n / total" in the bottom margin (Chrome 131+). */
   pageNumbers?: boolean;
   /**
-   * Layout picker: `deck` (default, one section per sheet), `flow` (sets   * `flow: true`), or `auto` — measures every section first and picks flow   * only when deck wastes more sheet area than `targetFill` allows or a   * section starts shrinking below 0.95 (`--layout`).
+   * Layout picker: `deck` (default, one section per sheet), `flow` (sets
+   * `flow: true`), or `auto` — measures every section first and picks flow
+   * only when deck wastes more sheet area than `targetFill` allows or a
+   * section starts shrinking below 0.95 (`--layout`).
    */
   layout?: 'deck' | 'flow' | 'auto';
   /**
    * With `flow`: fill policy. `balanced` (default) flows natively; `tight`
-   * tries a bounded micro-scale ladder (1, 0.98, 0.97) and keeps the   * fewest-pages winner (reported as `result.fillPolicy`); `loose` extends   * keep-together to `li, dd, dt` and accepts gaps.
+   * tries a bounded micro-scale ladder (1, 0.98, 0.97) and keeps the
+   * fewest-pages winner (reported as `result.fillPolicy`); `loose` extends
+   * keep-together to `li, dd, dt` and accepts gaps.
    */
   fill?: 'balanced' | 'tight' | 'loose';
   /**
@@ -222,8 +229,12 @@ export interface ConvertOptions {
   verify?: boolean;
   /** Set false to skip HTML-vs-PDF text completeness verification. Default true. */
   contentCheck?: boolean;
-  /** Minimum share (0..1) of source letters and digits required in the PDF. Default 0.99. */
+  /** Minimum share (0..1) of reader-visible letters and digits required in the PDF. Default 1. */
   contentThreshold?: number;
+  /** Report missing local stylesheets or images without failing verification. */
+  allowMissingAssets?: boolean;
+  /** Also print sections that are hidden on screen. */
+  showHidden?: boolean;
   /** Gather the source accessibility audit (used by `lint --a11y`). */
   auditA11y?: boolean;
   /**
@@ -556,6 +567,8 @@ export interface InvoiceLineInput {
   taxRate?: number | string;
   vatCategory?: string;
   taxCategory?: string;
+  exemptionReason?: string;
+  exemptionReasonCode?: string;
   lineTotal?: number | string;
   amount?: number | string;
 }
@@ -585,6 +598,8 @@ export interface InvoiceTaxInput {
   taxableAmount?: number | string;
   amount?: number | string;
   taxAmount?: number | string;
+  exemptionReason?: string;
+  exemptionReasonCode?: string;
 }
 
 export interface InvoiceInput {
@@ -600,6 +615,8 @@ export interface InvoiceInput {
     typeCode?: string | number;
     dueDate?: string | number;
     buyerReference?: string;
+    deliveryDate?: string | number;
+    deliveryCountry?: string;
   };
   number?: string | number;
   invoiceNumber?: string | number;
@@ -1945,7 +1962,15 @@ export declare function withPrelude(
 ): SectionDetection['sections'];
 export declare function describeDetection(detection: SectionDetection): string;
 export declare function cleanBodyHtmlInPage(): string;
-export declare function extractVisibleTextInPage(opts?: { excludeNav?: boolean; htmlFragments?: string[] }): string;
+export declare function collectVisibleRunsInPage(opts?: { excludeNav?: boolean; excludeFixed?: boolean; rootCount?: number | null }): string[];
+export declare function compactText(s: string): string;
+export declare function describeAssets(assets: { missing: { type: string; url: string; local: boolean }[]; fonts: string[]; undescribed?: number } | null): string[];
+export declare function applyResourceCheck<T extends { ok: boolean } | null>(
+  verification: T,
+  resources: { missing: { type: string; url: string; local: boolean }[]; fonts: string[]; undescribed?: number; printHidden?: string[] } | null,
+  allowMissing?: boolean,
+  needsDescriptions?: boolean
+): T;
 
 export declare const CONTRAST_NORMAL: number;
 export declare const CONTRAST_LARGE: number;

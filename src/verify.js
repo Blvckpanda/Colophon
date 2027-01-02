@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import { PDFDocument } from 'pdf-lib';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
+import { compareContentText, compactText, DEFAULT_CONTENT_THRESHOLD } from './completeness.js';
 
 // pdfjs-dist v4 ships ESM builds (.mjs). Load lazily so CLI paths that never
 // verify don't pay the import cost, and point GlobalWorkerOptions.workerSrc at
@@ -102,8 +103,7 @@ export function probeRegex(probe) {
   return new RegExp(escaped, 'i');
 }
 
-/** Default minimum share of source letters and digits required in the PDF. */
-export const DEFAULT_CONTENT_THRESHOLD = 0.99;
+export { compareContentText, DEFAULT_CONTENT_THRESHOLD };
 
 const RTL_RE = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/;
 
@@ -128,12 +128,15 @@ export function matchProbe(text, probe) {
   }
   const normProbe = String(probe).normalize('NFKC');
   if (probeRegex(normProbe).test(normText)) return true;
+  // Letter-spaced and justified type extracts as "H a r b or".
+  const needle = compactText(normProbe);
+  if (needle.length >= 4 && compactText(normText).includes(needle)) return true;
   if (!RTL_RE.test(normProbe)) return false;
 
-  const compactText = compactAlphaNum(normText);
-  const compactRev = Array.from(compactText).reverse().join('');
+  const compactRtl = compactAlphaNum(normText);
+  const compactRev = Array.from(compactRtl).reverse().join('');
   const compactProbe = compactAlphaNum(normProbe);
-  if (compactProbe && (compactText.includes(compactProbe) || compactRev.includes(compactProbe))) {
+  if (compactProbe && (compactRtl.includes(compactProbe) || compactRev.includes(compactProbe))) {
     return true;
   }
 
@@ -147,7 +150,7 @@ export function matchProbe(text, probe) {
     if (!rtlRun.length) return true;
     const joined = compactAlphaNum(rtlRun.join(''));
     rtlRun = [];
-    return compactText.includes(joined) || compactRev.includes(joined);
+    return compactRtl.includes(joined) || compactRev.includes(joined);
   };
   const flushLtr = () => {
     if (!ltrRun.length) return true;
@@ -165,70 +168,6 @@ export function matchProbe(text, probe) {
     }
   }
   return flushRtl() && flushLtr();
-}
-
-/**
- * Compare letters and digits from the rendered source DOM against text
- * extracted from the produced PDF. Uses a character multiset so scripts that
- * pdfjs splits letter-by-letter (e.g. Arabic) still score accurately.
- * @param {string} sourceText
- * @param {string[]|string} pdfTexts
- * @param {{ threshold?: number, maxMissing?: number }} [options]
- * @returns {{ ok: boolean, ratio: number, threshold: number, sourceChars: number, matchedChars: number, missingChars: number, missingWords: string[] }}
- */
-export function compareContentText(sourceText, pdfTexts, options = {}) {
-  const threshold = options.threshold == null ? DEFAULT_CONTENT_THRESHOLD : Number(options.threshold);
-  const maxMissing = options.maxMissing == null ? 20 : Number(options.maxMissing);
-  const srcNorm = String(sourceText || '').normalize('NFKC');
-  const srcLower = srcNorm.toLowerCase();
-  const pdfRaw = Array.isArray(pdfTexts) ? pdfTexts.join(' ') : String(pdfTexts || '');
-  const pdfLower = pdfRaw.normalize('NFKC').toLowerCase();
-
-  const srcChars = srcLower.match(/[\p{L}\p{N}]/gu) || [];
-  const pdfChars = pdfLower.match(/[\p{L}\p{N}]/gu) || [];
-  const have = new Map();
-  for (const ch of pdfChars) have.set(ch, (have.get(ch) || 0) + 1);
-  let matchedChars = 0;
-  for (const ch of srcChars) {
-    const count = have.get(ch) || 0;
-    if (count > 0) {
-      matchedChars++;
-      have.set(ch, count - 1);
-    }
-  }
-  const sourceChars = srcChars.length;
-  const missingChars = sourceChars - matchedChars;
-  const ratio = sourceChars === 0 ? 1 : Number((matchedChars / sourceChars).toFixed(4));
-  const ok = sourceChars === 0 ? true : ratio >= threshold;
-
-  const missingWords = [];
-  if (missingChars > 0 && maxMissing > 0) {
-    const pdfTokens = new Map();
-    for (const tok of pdfLower.match(/[\p{L}\p{N}]+/gu) || []) {
-      pdfTokens.set(tok, (pdfTokens.get(tok) || 0) + 1);
-    }
-    const pdfCompact = pdfLower.replace(/[^\p{L}\p{N}]+/gu, '');
-    const pdfCompactRev = Array.from(pdfCompact).reverse().join('');
-    const seenMissing = new Set();
-    for (const tok of srcNorm.match(/[\p{L}\p{N}]+/gu) || []) {
-      const low = tok.toLowerCase();
-      const left = pdfTokens.get(low) || 0;
-      if (left > 0) {
-        pdfTokens.set(low, left - 1);
-        continue;
-      }
-      if (RTL_RE.test(low) && (pdfCompact.includes(low) || pdfCompactRev.includes(low))) {
-        continue;
-      }
-      if (!seenMissing.has(low)) {
-        seenMissing.add(low);
-        missingWords.push(tok);
-        if (missingWords.length >= maxMissing) break;
-      }
-    }
-  }
-
-  return { ok, ratio, threshold, sourceChars, matchedChars, missingChars, missingWords };
 }
 
 /**

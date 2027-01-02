@@ -115,8 +115,11 @@ machine-readable report as the only **stdout** content.
 | `--wait-for <css>` | none | Wait for a selector before measuring/printing |
 | `--wait-timeout <ms>` | `10000` | Timeout for `--wait-for` |
 | `--probe <text>` | none | Text that must appear on the last page (case-insensitive, whitespace-flexible, NFKC + RTL visual-order aware) |
-| `--content-threshold <n>` | `0.99` | Minimum share (`0` to `1`) of source letters and digits required in the PDF |
+| `--content-threshold <n>` | `1` | Minimum share (`0` to `1`) of the reader-visible letters and digits required in the PDF |
+| `--page-timeout <ms>` | `120000` | Give up on a page whose scripts have not let it settle. `0` waits forever |
 | `--no-content-check` | off | Skip the HTML-vs-PDF text completeness check |
+| `--allow-missing-assets` | off | Report a missing local stylesheet or image without failing the run |
+| `--show-hidden` | off | Also print sections the page hides, such as inactive tabs, and keep elements its print CSS would hide |
 | `--no-verify` | off | Skip the verification pass; incompatible with `--max-pages` |
 | `--offline` | off | Block every network request |
 | `--allow-net <host>` | none | Permit this host despite the private-network blocklist (repeatable) |
@@ -355,8 +358,9 @@ colophon invoice invoice.html --einvoice-conformance MINIMUM > dist/factur-x.xml
   Dates accept `YYYY-MM-DD` or `YYYYMMDD`; currency is a 3-letter ISO code;
   lines require `description`, `quantity`, `unitPrice`, `vatRate` (optional
   `unit`, `vatCategory`, `id`, `lineTotal`). `seller` requires `name`,
-  two-letter `country`, and `vatId` or `taxId`; `buyer` requires `name` and
-  `country`.
+  two-letter `country`, and `vatId` or `taxId` (EN 16931: `vatId` or
+  `legalId`); `buyer` requires `name` and `country`. Exemption reasons,
+  `deliveryDate` and the per-category rules are in [API.md](API.md).
 - HTML input: an element with `data-invoice` carries `data-number`,
   `data-issue-date` (or `data-date`), `data-currency`, optional `data-type-code`,
   `data-due-date`, `data-buyer-reference`, `data-conformance` and

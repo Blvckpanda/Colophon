@@ -57,7 +57,7 @@ import {
 export const SERVE_DEFAULT_PORT = 8080;
 /** Largest accepted JSON body (bytes) — an HTML document, not an archive. */
 export const MAX_BODY_BYTES = 2 * 1024 * 1024;
-/** Jobs a tenant may hold at once, queued or running. */
+/** Jobs a tenant may have unfinished at once, queued or running. */
 export const MAX_JOBS_PER_TENANT = 16;
 /** How long a finished job and its PDF stay available (ms). */
 export const DEFAULT_TTL_MS = 15 * 60 * 1000;
@@ -952,6 +952,25 @@ export async function createServeServer(options = {}) {
   }
 
   const countFor = (tenant) => [...jobs.values()].filter((j) => j.tenant === tenant).length;
+  // The ceiling is on work in hand. Counting finished jobs too locked a tenant
+  // out for the whole retention period after `maxJobsPerTenant` conversions.
+  const activeFor = (tenant) => [...jobs.values()].filter((j) => j.tenant === tenant && !j.finishedAt).length;
+  const dropJob = (id, job, reason) => {
+    closeJobStreams(id, reason);
+    removeJobFiles(job);
+    jobs.delete(id);
+    if (state) state.dropJob(id);
+  };
+  // Results still take disk, so the oldest finished ones go first once a
+  // tenant holds eight times its ceiling.
+  const trimRetained = (tenant) => {
+    const finished = [...jobs.entries()]
+      .filter(([, j]) => j.tenant === tenant && j.finishedAt)
+      .sort((a, b) => Date.parse(a[1].finishedAt) - Date.parse(b[1].finishedAt));
+    for (const [id, job] of finished.slice(0, Math.max(0, finished.length - maxJobsPerTenant * 8))) {
+      dropJob(id, job, 'expired');
+    }
+  };
   const removeJobFiles = (job) => {
     for (const file of [job.pdfPath, job.htmlPath, job.receiptPath, job.proofPath]) {
       if (file && fs.existsSync(file)) fs.rmSync(file, { force: true });
@@ -962,10 +981,7 @@ export async function createServeServer(options = {}) {
     for (const [id, job] of jobs) {
       if (!job.finishedAt) continue;
       if (now - Date.parse(job.finishedAt) < ttlMs) continue;
-      closeJobStreams(id, 'expired');
-      removeJobFiles(job);
-      jobs.delete(id);
-      if (state) state.dropJob(id);
+      dropJob(id, job, 'expired');
     }
   };
   const sweeper = setInterval(sweep, Math.max(1000, Math.floor(ttlMs / 4)));
@@ -1043,6 +1059,7 @@ export async function createServeServer(options = {}) {
         json(res, 200, {
           tenant: auth.tenant,
           jobs: countFor(auth.tenant),
+          activeJobs: activeFor(auth.tenant),
           maxJobs: maxJobsPerTenant,
           concurrency,
           retentionMs: ttlMs,
@@ -1053,8 +1070,9 @@ export async function createServeServer(options = {}) {
       }
 
       if (route === '/v1/jobs' && req.method === 'POST') {
-        if (countFor(auth.tenant) >= maxJobsPerTenant) {
-          json(res, 429, { error: `too many jobs for this tenant (${maxJobsPerTenant})`, hint: 'wait for jobs to finish or expire' });
+        trimRetained(auth.tenant);
+        if (activeFor(auth.tenant) >= maxJobsPerTenant) {
+          json(res, 429, { error: `too many unfinished jobs for this tenant (${maxJobsPerTenant})`, hint: 'wait for a job to finish' });
           return;
         }
         const raw = await readBody(req);

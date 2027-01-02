@@ -539,15 +539,13 @@ test('serve: auth, isolation, caps and the PDF route (injected converter)', asyn
     assert.equal((await fetch(`${server.url}/v1/jobs/${job.id}/receipt`, { headers: AUTH_B })).status, 404);
     assert.equal((await fetch(`${server.url}/v1/jobs/${job.id}/proof`, { headers: AUTH_B })).status, 404);
 
-    // The per-tenant cap: acme already holds one job (its limit), so the next
-    // is refused rather than queued behind it.
-    const over = await fetch(`${server.url}/v1/jobs`, {
+    // A finished job does not count against the ceiling of one.
+    const next = await fetch(`${server.url}/v1/jobs`, {
       method: 'POST',
       headers: { ...AUTH_A, 'content-type': 'application/json' },
       body: JSON.stringify({ html: '<p>again</p>' }),
     });
-    assert.equal(over.status, 429);
-    assert.match((await over.json()).error, /too many jobs/);
+    assert.equal(next.status, 202);
 
     // A different tenant is unaffected by acme's cap.
     const other = await fetch(`${server.url}/v1/jobs`, {
@@ -1273,4 +1271,49 @@ test('servePolicy: the defaults a deploy is promising', () => {
   assert.equal(policy.offline, false);
   assert.equal(servePolicy({ concurrency: 4, ttlMs: 1000, offline: true }).concurrency, 4);
   assert.equal(servePolicy({ maxEventStreamsPerTenant: 2 }).maxEventStreamsPerTenant, 2);
+});
+
+test('serve: the ceiling counts unfinished jobs, and finished ones are bounded', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'colophon-serve-cap-'));
+  const fake = fakeConvert();
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  let server;
+  try {
+    server = await createServeServer({
+      port: 0,
+      keys: KEYS,
+      convertImpl: async (input, options) => { await gate; return fake(input, options); },
+      workdir: dir,
+      ttlMs: 60_000,
+      concurrency: 1,
+      maxJobsPerTenant: 1,
+    });
+    const post = () => fetch(`${server.url}/v1/jobs`, {
+      method: 'POST',
+      headers: { ...AUTH_A, 'content-type': 'application/json' },
+      body: JSON.stringify({ html: '<p>x</p>' }),
+    });
+    const me = async () => (await fetch(`${server.url}/v1/me`, { headers: AUTH_A })).json();
+    const idle = () => waitFor(async () => ((await me()).activeJobs === 0 ? true : null));
+
+    const first = await (await post()).json();
+    const over = await post();
+    assert.equal(over.status, 429);
+    assert.match((await over.json()).error, /too many unfinished jobs/);
+
+    release();
+    await idle();
+    for (let i = 0; i < 10; i += 1) {
+      assert.equal((await post()).status, 202);
+      await idle();
+    }
+    // Eight times the ceiling is kept, plus the one submitted after the last trim.
+    assert.equal((await me()).jobs, 9);
+    assert.equal((await fetch(`${server.url}/v1/jobs/${first.id}`, { headers: AUTH_A })).status, 404);
+  } finally {
+    release();
+    if (server) await server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

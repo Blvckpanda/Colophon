@@ -127,6 +127,13 @@ export function launchOptions(options = {}) {
   return {
     executablePath: exe,
     headless: true,
+    // Browser-process background services (clients2.google.com, update.googleapis.com,
+    // www.google.com, accounts.google.com) run outside any BrowserContext and bypass
+    // openGatedPage()'s per-context filtering proxy. Dead-end them on RFC 863 discard
+    // port 9 while letting direct loopback callers (like ui-browser tests) reach
+    // localhost; every openGatedPage() context overrides this with its own filtering
+    // proxy (`bypass: '<-loopback>'`) so pages still cannot reach loopback.
+    proxy: { server: 'http://127.0.0.1:9', bypass: '127.0.0.1,localhost,::1' },
     args: [
       '--hide-scrollbars',
       // No `force-` prefix: that spelling was measured and still sent STUN packets.
@@ -135,6 +142,9 @@ export function launchOptions(options = {}) {
       '--disable-component-update',
       '--disable-domain-reliability',
       '--no-pings',
+      // Full Chromium builds ask accounts.google.com who is signed in, on every
+      // launch, and no "disable" switch stops it. Point that somewhere dead.
+      '--gaia-url=http://127.0.0.1:9',
     ],
   };
 }

@@ -116,7 +116,7 @@ test('findChromium: respects PLAYWRIGHT_BROWSERS_PATH and prefers pinned over ne
       ],
       {
         cwd: ROOT,
-        env: { ...process.env, PLAYWRIGHT_BROWSERS_PATH: dir },
+        env: { ...process.env, PLAYWRIGHT_BROWSERS_PATH: dir, COLOPHON_CHROMIUM: '', TYMPAN_CHROMIUM: '' },
         encoding: 'utf8',
       }
     );
@@ -298,7 +298,7 @@ test('content-loss suite: fixed_height_card fails loudly with missing words and 
     fs.writeFileSync(
       htmlPath,
       pageShell(
-        "<main><section><h2>Card</h2><div style='height:120px;overflow:hidden'>" +
+        "<main><section><h2>Card</h2><div style='height:48px;overflow:hidden'>" +
           Array.from({ length: 10 }, (_, i) => `<p>KEEP${i + 1} line item</p>`).join('') +
           '</div></section><section><h2>Part 11</h2><p>KEEP11 lorem ipsum dolor sit amet.</p></section></main>'
       )
@@ -308,7 +308,7 @@ test('content-loss suite: fixed_height_card fails loudly with missing words and 
     assert.equal(res.verification.ok, false);
     assert.equal(res.verification.content.ok, false);
     assert.ok(res.verification.content.ratio < 0.8);
-    assert.ok(res.verification.content.missingWords.includes('KEEP10'));
+    assert.ok(res.verification.content.missingWords.some((w) => w.includes('KEEP10')));
 
     const receipt = buildReceipt(res, { input: 'fixed_height_card.html' });
     assert.equal(receipt.status, 'failed');

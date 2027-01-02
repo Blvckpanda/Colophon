@@ -22,6 +22,7 @@
  * document's own design. It is a colophon in the publishing sense — the note
  * that records how the work was made.
  */
+import { describeAssets } from './completeness.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -78,6 +79,7 @@ function describeVerification(v, standardsValidation) {
     if (v.clippedPages && v.clippedPages.length) issues.push(`clipped page(s): ${v.clippedPages.join(', ')}`);
     if (v.overflowPx > 0) issues.push(`overflow ${v.overflowPx}px`);
     if (v.probeOk === false) issues.push('probe missing');
+    if (v.assets && !v.assets.ok) issues.push(...describeAssets(v.assets));
     if (v.content && v.content.ok === false) {
       const pct = (v.content.ratio * 100).toFixed(1);
       const sample = v.content.missingWords && v.content.missingWords.length
@@ -103,6 +105,7 @@ function describeVerification(v, standardsValidation) {
   const issues = [];
   if (outputs.some((o) => !o.pagesOk)) issues.push('page count mismatch');
   if (outputs.some((o) => o.probeOk === false)) issues.push('probe missing');
+  if (v.assets && !v.assets.ok) issues.push(...describeAssets(v.assets));
   if (v.content && v.content.ok === false) {
     const pct = (v.content.ratio * 100).toFixed(1);
     const sample = v.content.missingWords && v.content.missingWords.length
@@ -241,7 +244,7 @@ export function buildReceipt(result, meta = {}) {
   const content = verification && verification.content ? verification.content : null;
   if (content) {
     const pct = (content.ratio * 100).toFixed(1);
-    const reqPct = Math.round(content.threshold * 100);
+    const reqPct = Math.round(content.threshold * 1000) / 10;
     const missing = Array.isArray(content.missingWords) && content.missingWords.length
       ? ` — missing: ${content.missingWords.slice(0, 8).join(', ')}`
       : '';
@@ -250,6 +253,10 @@ export function buildReceipt(result, meta = {}) {
       ok: content.ok === true,
       detail: `${pct}% of ${content.sourceChars} char(s) kept (min ${reqPct}%)${content.ok ? '' : missing}`,
     });
+  }
+  const assets = verification && verification.assets ? verification.assets : null;
+  if (assets) {
+    checks.push({ id: 'assets', ok: assets.ok === true, detail: describeAssets(assets).join('; ') });
   }
   const budget = (verification && verification.pageBudget) || result.pageBudget || null;
   if (budget) {
@@ -1222,6 +1229,7 @@ export async function buildProofSheetPdf(receipt) {
   const labelFor = {
     verification: 'Self-verification',
     'content-completeness': 'Content completeness',
+    assets: 'Linked files and fonts',
     'page-budget': 'Page budget',
     'fit-plan': 'Fit plan',
     'page-header': 'Running header',

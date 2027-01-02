@@ -17,7 +17,7 @@ import { convert } from '../src/pipeline.js';
 import { findChromium } from '../src/browser.js';
 import { analyzeFlowPdf } from '../src/flow.js';
 import { resolveGeometry } from '../src/pipeline.js';
-import { resolveLocalAssets } from '../src/assets.js';
+import { resolveLocalAssets, resolveLocalStylesheets } from '../src/assets.js';
 
 const FIXTURES = fileURLToPath(new URL('./fixtures/', import.meta.url));
 const OUT = fs.mkdtempSync(path.join(os.tmpdir(), 'tympan-assets-'));
@@ -109,5 +109,99 @@ test('resolveLocalAssets refuses outside paths, symlink escapes and missing sour
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
     fs.rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test('resolveLocalStylesheets enforces bounds and inlines local sibling url() assets', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'colophon-css-base-'));
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'colophon-css-out-'));
+  try {
+    const imgPath = path.join(base, 'bg.png');
+    fs.copyFileSync(fixture('asset-logo.png'), imgPath);
+    const outsideImg = path.join(outside, 'secret.png');
+    fs.copyFileSync(fixture('asset-logo.png'), outsideImg);
+    const cssPath = path.join(base, 'site.css');
+    fs.writeFileSync(
+      cssPath,
+      'body { background-image: url("./bg.png"); } .esc { background: url("../' +
+        path.basename(outside) +
+        '/secret.png"); } .ext { background: url("https://example.com/a.png"); }'
+    );
+    const outsideCss = path.join(outside, 'outside.css');
+    fs.writeFileSync(outsideCss, 'body { color: red; }');
+    const htmlPath = path.join(base, 'not-css.html');
+    fs.writeFileSync(htmlPath, '<p>x</p>');
+
+    const ok = resolveLocalStylesheets([pathToFileURL(cssPath).href], { baseDir: base });
+    assert.equal(ok.inlined.length, 1);
+    assert.match(ok.map[pathToFileURL(cssPath).href], /url\("\s*data:image\/png;base64,/);
+    assert.match(ok.map[pathToFileURL(cssPath).href], /secret\.png/);
+    assert.match(ok.map[pathToFileURL(cssPath).href], /https:\/\/example\.com\/a\.png/);
+
+    const missing = resolveLocalStylesheets([pathToFileURL(path.join(base, 'gone.css')).href], { baseDir: base });
+    assert.equal(missing.inlined.length, 0);
+    assert.equal(missing.skipped[0].reason, 'file does not exist');
+
+    const badExt = resolveLocalStylesheets([pathToFileURL(htmlPath).href], { baseDir: base });
+    assert.equal(badExt.inlined.length, 0);
+    assert.match(badExt.skipped[0].reason, /not a \.css stylesheet/);
+
+    const escaped = resolveLocalStylesheets([pathToFileURL(outsideCss).href], { baseDir: base });
+    assert.equal(escaped.inlined.length, 0);
+    assert.match(escaped.skipped[0].reason, /outside the source document directory/);
+
+    const link = path.join(base, 'link.css');
+    let linked = false;
+    try {
+      fs.symlinkSync(outsideCss, link);
+      linked = true;
+    } catch {
+      // Windows without symlink privilege cannot create the link.
+    }
+    if (linked) {
+      const viaLink = resolveLocalStylesheets([pathToFileURL(link).href], { baseDir: base });
+      assert.equal(viaLink.inlined.length, 0);
+      assert.match(viaLink.skipped[0].reason, /outside the source document directory/);
+    }
+
+    const noBase = resolveLocalStylesheets([pathToFileURL(cssPath).href]);
+    assert.equal(noBase.inlined.length, 0);
+    assert.match(noBase.skipped[0].reason, /no source directory/);
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test('local sibling stylesheet and image both apply cleanly while missing stylesheet fails loudly', async (t) => {
+  if (!findChromium()) return t.skip('Chromium not available');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'colophon-rel-assets-'));
+  try {
+    fs.copyFileSync(fixture('asset-logo.png'), path.join(dir, 'asset-logo.png'));
+    fs.writeFileSync(path.join(dir, 'style.css'), 'body { background: #123456; color: #ffffff; }');
+    const okHtml = path.join(dir, 'ok.html');
+    fs.writeFileSync(
+      okHtml,
+      '<!doctype html><html lang="en"><head><meta charset="utf-8"><link rel="stylesheet" href="./style.css"></head>' +
+        '<body><main><h1>Styled</h1><img src="./asset-logo.png" alt="Logo" width="24" height="24"></main></body></html>'
+    );
+    const okRes = await convert(okHtml, { out: path.join(dir, 'ok.pdf') });
+    assert.equal(okRes.verification.ok, true);
+    assert.equal(okRes.verification.assets ?? null, null);
+    assert.equal(okRes.audit.printCss.unreadableSheets, 0);
+    assert.equal(okRes.background, 'rgb(18, 52, 86)');
+    assert.equal(okRes.assetInlining.inlined, 2);
+
+    const badHtml = path.join(dir, 'bad.html');
+    fs.writeFileSync(
+      badHtml,
+      '<!doctype html><html lang="en"><head><meta charset="utf-8"><link rel="stylesheet" href="./missing.css"></head>' +
+        '<body><main><h1>Missing</h1></main></body></html>'
+    );
+    const badRes = await convert(badHtml, { out: path.join(dir, 'bad.pdf') });
+    assert.equal(badRes.verification.ok, false);
+    assert.ok(badRes.verification.assets.missing.some((m) => m.type === 'stylesheet' && m.url === 'missing.css'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

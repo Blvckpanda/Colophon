@@ -52,7 +52,10 @@ options are described in [CLI.md](CLI.md); library-only options are:
 | `out` / `emailOut` | Explicit output paths |
 | `verify` | Set `false` to skip verification (incompatible with `maxPages`) |
 | `contentCheck` | Set `false` to skip the HTML-vs-PDF text completeness check (default `true`) |
-| `contentThreshold` | Minimum share (`0` to `1`) of source letters and digits required in the PDF (default `0.99`) |
+| `contentThreshold` | Minimum share (`0` to `1`) of source letters and digits required in the PDF (default `1`) |
+| `allowMissingAssets` | Set `true` to report a missing local stylesheet or image without failing verification |
+| `pageTimeout` | Milliseconds before an unsettled page is abandoned (default `120000`, `0` disables) |
+| `showHidden` | Set `true` to also print sections the page hides, such as inactive tabs |
 | `maxPages` | Positive integer page budget: runs the bounded fit plan and fails verification only if still over |
 | `fit` | Page-budget fit options (`{ alternateTemplate, slot }`); requires `maxPages`. The alternate template is an HTML string containing the slot marker exactly once (default `DEFAULT_FIT_SLOT`, `<!-- colophon-slot -->`) |
 | `profile` | `'web' \| 'document' \| 'accessible' \| 'archive' \| 'archive4' \| 'archive4e' \| 'accessible2' \| 'print' \| 'einvoice'` |
@@ -224,7 +227,14 @@ The data model is strict and shared by JSON and HTML:
   (3-letter ISO code), optional `typeCode` (default `380`), `dueDate` and
   `buyerReference`.
 - `seller`: `name`, 2-letter `country`, and `vatId` or `taxId` (plus optional
-  `legalId`, `street`, `postcode`, `city`, `email`).
+  `legalId`, `street`, `postcode`, `city`, `email`). EN 16931 also needs
+  `vatId` or `legalId`; a tax number alone is refused.
+- VAT categories `E`, `AE`, `K`, `G` and `O` carry an exemption reason. Give
+  `exemptionReason` or `exemptionReasonCode` on a line or `taxes` entry. Only
+  `E` requires it; the others default to their standard `VATEX-EU-*` code.
+  `AE` and `K` need both VAT ids, `G` needs the seller's, `O` allows neither
+  and cannot be mixed. `K` also needs `invoice.deliveryDate`
+  (`invoice.deliveryCountry` defaults to the buyer's country).
 - `buyer`: `name`, 2-letter `country` (plus optional `vatId`/`taxId`, `legalId`,
   address fields, `email`).
 - `lines` (alias `items`): at least one line with `description`, positive
@@ -604,7 +614,7 @@ COLOPHON_KEYS="key_live_abc:acme" colophon serve --port 8080
 | Route | Auth | Purpose |
 |---|---|---|
 | `GET /healthz` | no | `{ ok, queued, active, jobs }` |
-| `GET /v1/me` | yes | tenant, live job count, ceiling, concurrency, retention, meter |
+| `GET /v1/me` | yes | tenant, held and unfinished job counts, ceiling, concurrency, retention, meter |
 | `POST /v1/jobs` | yes | `{ html \| url, options? }` → `202 { id, status, ... }` |
 | `GET /v1/jobs/:id` | yes | status, report (including artifact hashes), `pdfUrl`, `receiptUrl`, `proofUrl` |
 | `GET /v1/jobs/:id/pdf` | yes | the PDF, or `409` while not done |

@@ -7,6 +7,7 @@
  * src/glob.js, batching and warm-browser reuse live in src/pipeline.js, and
  * `colophon test` is src/golden.js. Nothing here does pipeline work.
  */
+import { describeAssets } from '../src/completeness.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -214,14 +215,18 @@ Options:
   --creator <c>        PDF metadata creator (application)
   --wait-for <css>     Wait for this selector before printing (charts, JS-mounted sections)
   --wait-timeout <ms>  Timeout for --wait-for (default 10000)
+  --page-timeout <ms>  Give up on a page that has not settled (default 120000, 0 = never)
   --json               Machine-readable report on stdout (progress stays on stderr)
   --offline            Block every network request (fonts, images, CDNs)
   --allow-net <host>   Permit requests to this host (repeatable; wins over the blocklist)
   --probe <text>       Text that must appear on the LAST page (verification)
   --content-threshold <n>
                        Minimum share (0..1) of source letters and digits
-                       required in the PDF (default 0.99)
+                       required in the PDF (default 1)
   --no-content-check   Skip the HTML-vs-PDF text completeness check
+  --allow-missing-assets
+                       Report a missing local stylesheet or image without failing
+  --show-hidden        Also print hidden sections and print-hidden elements
   --no-verify          Skip the verification pass
   --quiet              Suppress per-section progress lines
   -h, --help           Show this help
@@ -417,6 +422,7 @@ const SPEC = {
     '--content-threshold',
     '--wait-for',
     '--wait-timeout',
+    '--page-timeout',
     '--golden',
     '--tolerance',
     '--target-fill',
@@ -465,6 +471,8 @@ const SPEC = {
     '--json',
     '--offline',
     '--no-content-check',
+    '--allow-missing-assets',
+    '--show-hidden',
     '--no-verify',
     '--quiet',
     '--update',
@@ -967,7 +975,16 @@ function convertOptions() {
     }
     opts.waitTimeout = n;
   }
+  if (args.has('--page-timeout')) {
+    const n = Number(args.value('--page-timeout'));
+    if (!Number.isInteger(n) || n < 0) {
+      usageError(`--page-timeout expects a non-negative integer (ms), got: ${args.value('--page-timeout')}`);
+    }
+    opts.pageTimeout = n;
+  }
   if (args.has('--no-content-check')) opts.contentCheck = false;
+  if (args.has('--allow-missing-assets')) opts.allowMissingAssets = true;
+  if (args.has('--show-hidden')) opts.showHidden = true;
   if (args.has('--content-threshold')) {
     const n = Number(args.value('--content-threshold'));
     if (!Number.isFinite(n) || n < 0 || n > 1) {
@@ -990,6 +1007,31 @@ function convertOptions() {
     };
   }
   return opts;
+}
+
+/** Why a run failed verification, one phrase per cause. */
+function describeFailure(result) {
+  const v = result.verification || {};
+  return [
+    v.blankPages?.length ? `blank page(s): ${v.blankPages.join(', ')}` : null,
+    v.clippedPages?.length ? `clipped page(s): ${v.clippedPages.join(', ')}` : null,
+    v.overflowPx > 0 ? `content ${v.overflowPx}px wider than the column` : null,
+    v.probeOk === false ? 'probe text not found on the last page' : null,
+    ...(v.assets && !v.assets.ok ? describeAssets(v.assets) : []),
+    v.content && v.content.ok === false
+      ? `missing text: ${(Math.floor(v.content.ratio * 1000) / 10).toFixed(1)}% found (${Math.round(v.content.threshold * 1000) / 10}% required)` +
+        (v.content.missingWords?.length ? ` — missing: ${v.content.missingWords.slice(0, 10).map((w) => JSON.stringify(w)).join(', ')}` : '')
+      : null,
+    v.pageBudget && v.pageBudget.ok === false
+      ? `page budget exceeded: ${v.pageBudget.pages} page(s), ${v.pageBudget.max} allowed` +
+        (result.fitPlan && result.fitPlan.chosen
+          ? ` (fit plan: strategy ${result.fitPlan.chosen.strategy}, scale ${result.fitPlan.chosen.scale})`
+          : '')
+      : null,
+    result.standardsValidation && result.standardsValidation.ok === false
+      ? `standards validation failed: ${result.standardsValidation.error || 'see receipt'}`
+      : null,
+  ].filter(Boolean);
 }
 
 /**
@@ -1909,26 +1951,7 @@ if (resolved.inputs.length === 1) {
   // loop below only had `outputs` to look at and flow has none.
   let ok = result.verification ? result.verification.ok !== false : true;
   if (!ok && !args.has('--json')) {
-    const v = result.verification || {};
-    const why = [
-      v.blankPages?.length ? `blank page(s): ${v.blankPages.join(', ')}` : null,
-      v.clippedPages?.length ? `clipped page(s): ${v.clippedPages.join(', ')}` : null,
-      v.overflowPx > 0 ? `content ${v.overflowPx}px wider than the column` : null,
-      v.probeOk === false ? 'probe text not found on the last page' : null,
-      v.content && v.content.ok === false
-        ? `missing text: ${(v.content.ratio * 100).toFixed(1)}% found (${Math.round(v.content.threshold * 100)}% required)` +
-          (v.content.missingWords?.length ? ` — missing: ${v.content.missingWords.slice(0, 10).join(', ')}` : '')
-        : null,
-      v.pageBudget && v.pageBudget.ok === false
-        ? `page budget exceeded: ${v.pageBudget.pages} page(s), ${v.pageBudget.max} allowed` +
-          (result.fitPlan && result.fitPlan.chosen
-            ? ` (fit plan: strategy ${result.fitPlan.chosen.strategy}, scale ${result.fitPlan.chosen.scale})`
-            : '')
-        : null,
-      result.standardsValidation && result.standardsValidation.ok === false
-        ? `standards validation failed: ${result.standardsValidation.error || 'see receipt'}`
-        : null,
-    ].filter(Boolean);
+    const why = describeFailure(result);
     console.error(`colophon: ${result.master}: verification failed${why.length ? ' — ' + why.join('; ') : ''}`);
     for (const reason of (result.fitPlan && result.fitPlan.overflow) || []) {
       console.error(`colophon:   overflow: ${reason.sectionId || 'section'} — ${reason.detail}`);
@@ -1957,6 +1980,16 @@ if (resolved.inputs.length === 1) {
     console.error(`colophon: wrote ${result.master}${result.email ? ` + ${result.email}` : ''}`);
     if (receiptArg) console.error(`colophon: receipt ${path.resolve(receiptArg)}`);
     if (proofWanted) console.error(`colophon: proof sheet ${proofPathFor(result.master)}`);
+  }
+  const printHidden = result.verification?.printHidden || [];
+  if (printHidden.length && !args.has('--json') && !args.has('--quiet')) {
+    const sample = printHidden.slice(0, 5).map((t) => JSON.stringify(t)).join(', ');
+    console.error(`colophon: left out because the page's print CSS hides it: ${sample}${printHidden.length > 5 ? `, and ${printHidden.length - 5} more` : ''} (--show-hidden keeps it)`);
+  }
+  const unread = result.verification?.unreadText || [];
+  if (unread.length && !args.has('--json') && !args.has('--quiet')) {
+    const sample = unread.slice(0, 5).map((t) => JSON.stringify(t)).join(', ');
+    console.error(`colophon: a screen reader will skip text filed as decoration: ${sample}${unread.length > 5 ? `, and ${unread.length - 5} more` : ''}`);
   }
   if (!args.has('--json') && result.quality) console.error(`colophon: ${formatQualityLine(result.quality)}`);
   // The detailed failure line (when not --json) already says "verification
@@ -1996,7 +2029,8 @@ if (args.has('--json')) {
   for (const b of batch.entries) {
     const display = b.input === resolved.stdinPath ? '-' : displayLabel(b.input);
     if (!b.ok) {
-      console.error(`[FAIL] ${display}: ${b.error || 'conversion failed'}`);
+      const why = b.result ? describeFailure(b.result).join('; ') : '';
+      console.error(`[FAIL] ${display}: ${b.error || 'conversion failed'}${why ? ` — ${why}` : ''}`);
       continue;
     }
     const pages = (b.result.verification?.outputs || []).map((o) => `${o.pages}/${o.expected} pages`).join(', ') +

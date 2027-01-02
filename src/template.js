@@ -254,6 +254,13 @@ export function buildCleanTemplate({ maxWidthPx, background }) {
     } catch (e) { /* skip unresolvable href */ }
   }
 
+  // Theme switches live on <html>/<body> (class="dark", data-theme, dir).
+  for (const [from, to] of [[document.documentElement, doc.documentElement], [document.body, doc.body]]) {
+    for (const a of Array.from(from.attributes)) {
+      if (!/^on/i.test(a.name)) to.setAttribute(a.name, a.value);
+    }
+  }
+
   const main = document.createElement('main');
   doc.body.appendChild(main);
 
