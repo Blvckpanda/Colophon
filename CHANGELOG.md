@@ -25,6 +25,7 @@ All notable changes to this project are documented here. The format is based on
 - A page with a looping script no longer hangs the run or holds a `serve` worker for good. `--page-timeout` (default 2 minutes) abandons it.
 - `serve`: the per-tenant ceiling counts unfinished jobs only. Finished jobs used to count, so a key was locked out for 15 minutes after 16 conversions. Finished results are capped at eight times the ceiling, and `/v1/me` adds `activeJobs`.
 - A failed input in a batch run now says why.
+- `colophon invoice` wrote XML that broke the EN 16931 rules for exempt, reverse-charge, intra-EU, export and out-of-scope VAT. It now writes the rate and exemption reason, and refuses missing data with a message. A seller with only a tax number is refused for EN 16931.
 
 ### Fixed
 - **HTML-vs-PDF content-completeness verification (`src/verify.js`, `src/flow.js`, `src/pipeline.js`, `src/receipt.js`, `src/report.js`, `bin/colophon.js`):** compares source letters and digits against extracted PDF text (character multiset, NFKC normalized, default threshold `0.99`), fails verification loudly listing sample missing words, and records a `content-completeness` check in render receipts and proof sheets. Added `--content-threshold <n>` and `--no-content-check`.

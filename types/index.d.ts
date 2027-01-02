@@ -567,6 +567,8 @@ export interface InvoiceLineInput {
   taxRate?: number | string;
   vatCategory?: string;
   taxCategory?: string;
+  exemptionReason?: string;
+  exemptionReasonCode?: string;
   lineTotal?: number | string;
   amount?: number | string;
 }
@@ -596,6 +598,8 @@ export interface InvoiceTaxInput {
   taxableAmount?: number | string;
   amount?: number | string;
   taxAmount?: number | string;
+  exemptionReason?: string;
+  exemptionReasonCode?: string;
 }
 
 export interface InvoiceInput {
@@ -611,6 +615,8 @@ export interface InvoiceInput {
     typeCode?: string | number;
     dueDate?: string | number;
     buyerReference?: string;
+    deliveryDate?: string | number;
+    deliveryCountry?: string;
   };
   number?: string | number;
   invoiceNumber?: string | number;

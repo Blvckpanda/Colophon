@@ -703,3 +703,32 @@ test('generated Factur-X XML end-to-end through einvoice profile and CLI', { ski
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('invoice: VAT categories carry what EN 16931 requires, or are refused', () => {
+  const withLine = (line, extra = {}) => ({
+    ...BASE_DATA,
+    ...extra,
+    lines: [{ description: 'x', quantity: 1, unitPrice: 10, vatRate: 0, ...line }],
+  });
+  const reverse = buildCrossIndustryInvoiceXml(withLine({ vatCategory: 'AE' }));
+  assert.match(reverse, /<ram:ExemptionReason>Reverse charge<\/ram:ExemptionReason>/);
+  assert.match(reverse, /<ram:ExemptionReasonCode>VATEX-EU-AE<\/ram:ExemptionReasonCode>/);
+  assert.equal((reverse.match(/<ram:RateApplicablePercent>0</g) || []).length, 2);
+
+  assert.throws(() => buildCrossIndustryInvoiceXml(withLine({ vatCategory: 'E' })), /needs exemptionReason/);
+  assert.match(
+    buildCrossIndustryInvoiceXml(withLine({ vatCategory: 'E', exemptionReason: 'Article 132' })),
+    /<ram:ExemptionReason>Article 132</
+  );
+  assert.throws(() => buildCrossIndustryInvoiceXml(withLine({ vatCategory: 'K' })), /deliveryDate/);
+  assert.throws(() => buildCrossIndustryInvoiceXml(withLine({ vatCategory: 'O' })), /must not carry seller\.vatId/);
+
+  const outside = withLine(
+    { vatCategory: 'O' },
+    { seller: { name: 'S', legalId: 'RC1', country: 'NG' }, buyer: { name: 'B', country: 'NG' } }
+  );
+  assert.doesNotMatch(buildCrossIndustryInvoiceXml(outside), /RateApplicablePercent/);
+
+  const taxOnly = withLine({ vatRate: 7.5 }, { seller: { name: 'S', taxId: '1', country: 'NG' } });
+  assert.throws(() => buildCrossIndustryInvoiceXml(taxOnly), /seller\.vatId or seller\.legalId/);
+});

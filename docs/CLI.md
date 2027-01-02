@@ -358,8 +358,9 @@ colophon invoice invoice.html --einvoice-conformance MINIMUM > dist/factur-x.xml
   Dates accept `YYYY-MM-DD` or `YYYYMMDD`; currency is a 3-letter ISO code;
   lines require `description`, `quantity`, `unitPrice`, `vatRate` (optional
   `unit`, `vatCategory`, `id`, `lineTotal`). `seller` requires `name`,
-  two-letter `country`, and `vatId` or `taxId`; `buyer` requires `name` and
-  `country`.
+  two-letter `country`, and `vatId` or `taxId` (EN 16931: `vatId` or
+  `legalId`); `buyer` requires `name` and `country`. Exemption reasons,
+  `deliveryDate` and the per-category rules are in [API.md](API.md).
 - HTML input: an element with `data-invoice` carries `data-number`,
   `data-issue-date` (or `data-date`), `data-currency`, optional `data-type-code`,
   `data-due-date`, `data-buyer-reference`, `data-conformance` and

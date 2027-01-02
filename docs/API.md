@@ -227,7 +227,14 @@ The data model is strict and shared by JSON and HTML:
   (3-letter ISO code), optional `typeCode` (default `380`), `dueDate` and
   `buyerReference`.
 - `seller`: `name`, 2-letter `country`, and `vatId` or `taxId` (plus optional
-  `legalId`, `street`, `postcode`, `city`, `email`).
+  `legalId`, `street`, `postcode`, `city`, `email`). EN 16931 also needs
+  `vatId` or `legalId`; a tax number alone is refused.
+- VAT categories `E`, `AE`, `K`, `G` and `O` carry an exemption reason. Give
+  `exemptionReason` or `exemptionReasonCode` on a line or `taxes` entry. Only
+  `E` requires it; the others default to their standard `VATEX-EU-*` code.
+  `AE` and `K` need both VAT ids, `G` needs the seller's, `O` allows neither
+  and cannot be mixed. `K` also needs `invoice.deliveryDate`
+  (`invoice.deliveryCountry` defaults to the buyer's country).
 - `buyer`: `name`, 2-letter `country` (plus optional `vatId`/`taxId`, `legalId`,
   address fields, `email`).
 - `lines` (alias `items`): at least one line with `description`, positive

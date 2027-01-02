@@ -36,6 +36,14 @@ export const MAX_INVOICE_SOURCE_BYTES = 16 * 1024 * 1024;
 
 const VAT_CATEGORIES = new Set(['S', 'Z', 'E', 'AE', 'K', 'G', 'O', 'L', 'M']);
 const EXEMPT_CATEGORIES = new Set(['E', 'AE', 'K', 'G', 'O']);
+// Standard VATEX codes for the categories that have exactly one. `E` covers
+// many different exemptions, so its reason has to come from the author.
+const DEFAULT_EXEMPTIONS = Object.freeze({
+  AE: { code: 'VATEX-EU-AE', reason: 'Reverse charge' },
+  K: { code: 'VATEX-EU-IC', reason: 'Intra-Community supply' },
+  G: { code: 'VATEX-EU-G', reason: 'Export outside the EU' },
+  O: { code: 'VATEX-EU-O', reason: 'Not subject to VAT' },
+});
 const VOID_TAGS = new Set([
   'area',
   'base',
@@ -638,6 +646,8 @@ function parseLineElements(root) {
     read('unitPrice', ['data-unit-price', 'data-price', 'data-net-price']);
     read('vatRate', ['data-vat-rate', 'data-tax-rate', 'data-vat']);
     read('vatCategory', ['data-vat-category', 'data-tax-category']);
+    read('exemptionReason', ['data-exemption-reason']);
+    read('exemptionReasonCode', ['data-exemption-code', 'data-exemption-reason-code']);
     read('lineTotal', ['data-line-total', 'data-line-total-amount', 'data-total']);
     return line;
   });
@@ -678,6 +688,11 @@ export function parseInvoiceHtml(html) {
   if (dueDate !== undefined) data.invoice.dueDate = dueDate;
   const buyerReference = attrAny(root, ['data-buyer-reference', 'data-buyer-ref', 'data-reference']);
   if (buyerReference !== undefined) data.invoice.buyerReference = buyerReference;
+
+  const deliveryDate = attrAny(root, ['data-delivery-date', 'data-supply-date']);
+  if (deliveryDate !== undefined) data.invoice.deliveryDate = deliveryDate;
+  const deliveryCountry = attrAny(root, ['data-delivery-country']);
+  if (deliveryCountry !== undefined) data.invoice.deliveryCountry = deliveryCountry;
 
   const conformance = attrAny(root, ['data-conformance', 'data-level', 'data-profile']);
   if (conformance !== undefined) data.conformance = conformance;
@@ -748,7 +763,10 @@ function normalizeParty(raw, role, { requireTax }) {
   }
   const vatId = optionalText(pick(raw, ['vatId', 'vat', 'vatNumber', 'vatRegistrationId']), `${role}.vatId`);
   const taxId = optionalText(pick(raw, ['taxId', 'taxNumber', 'taxRegistrationId']), `${role}.taxId`);
-  if (requireTax && !vatId && !taxId) {
+  // A legal registration alone is only enough for category O; that is checked
+  // once the categories are known.
+  const legal = pick(raw, ['legalId', 'legalOrganization', 'legalOrganizationId', 'registrationNumber']);
+  if (requireTax && !vatId && !taxId && !legal) {
     throw new Error(`${role}.vatId or ${role}.taxId is required`);
   }
   const party = { name, country };
@@ -771,6 +789,59 @@ function normalizeParty(raw, role, { requireTax }) {
     if (value) party[field] = value;
   }
   return party;
+}
+
+function readExemption(raw, pathName) {
+  const reason = optionalText(
+    pick(raw, ['exemptionReason', 'vatExemptionReason']),
+    `${pathName}.exemptionReason`
+  );
+  const code = optionalText(
+    pick(raw, ['exemptionReasonCode', 'vatExemptionReasonCode', 'exemptionCode']),
+    `${pathName}.exemptionReasonCode`
+  );
+  return { reason, code: code ? code.toUpperCase() : undefined };
+}
+
+// EN 16931 business rules that depend on which VAT categories are present.
+// Checked here so the author hears about it before any XML exists.
+function applyCategoryRules(groups, { invoice, seller, buyer, delivery }) {
+  const has = (category) => groups.some((group) => group.category === category);
+  for (const group of groups) {
+    if (!EXEMPT_CATEGORIES.has(group.category)) {
+      if (group.reason || group.code) {
+        throw new Error(`VAT category ${group.category} must not carry an exemption reason`);
+      }
+      continue;
+    }
+    if (!group.reason && !group.code) {
+      const standard = DEFAULT_EXEMPTIONS[group.category];
+      if (!standard) {
+        throw new Error('VAT category E needs exemptionReason or exemptionReasonCode on a line or taxes entry');
+      }
+      group.reason = standard.reason;
+      group.code = standard.code;
+    }
+  }
+  if (!has('O') && !seller.vatId && !seller.taxId) {
+    throw new Error('seller.vatId or seller.taxId is required when VAT is charged or exempted');
+  }
+  if (has('O')) {
+    if (groups.length > 1) throw new Error('VAT category O cannot be mixed with other VAT categories');
+    if (seller.vatId || buyer.vatId) {
+      throw new Error('a VAT category O invoice must not carry seller.vatId or buyer.vatId');
+    }
+  }
+  for (const category of ['AE', 'K']) {
+    if (has(category) && (!seller.vatId || !buyer.vatId)) {
+      throw new Error(`VAT category ${category} needs both seller.vatId and buyer.vatId`);
+    }
+  }
+  if (has('G') && !seller.vatId) throw new Error('VAT category G needs seller.vatId');
+  if (has('K')) {
+    if (!invoice.deliveryDate) throw new Error('VAT category K needs invoice.deliveryDate');
+    invoice.deliveryCountry = delivery || buyer.country;
+  }
 }
 
 function normalizeLine(raw, index) {
@@ -834,7 +905,9 @@ function normalizeLine(raw, index) {
   }
   const id =
     optionalText(pick(raw, ['id', 'lineId', 'line']), `${pathName}.id`) ?? String(index + 1);
+  const exemption = readExemption(raw, pathName);
   return {
+    exemption,
     line: {
       id,
       description,
@@ -847,6 +920,17 @@ function normalizeLine(raw, index) {
     },
     cents: lineNetCents,
   };
+}
+
+function mergeExemption(group, exemption) {
+  for (const key of ['reason', 'code']) {
+    const value = exemption[key];
+    if (!value) continue;
+    if (group[key] && group[key] !== value) {
+      throw new Error(`VAT category ${group.category} has two different exemption ${key}s`);
+    }
+    group[key] = value;
+  }
 }
 
 function validateProvidedTaxes(rawTaxes, computed) {
@@ -877,7 +961,7 @@ function validateProvidedTaxes(rawTaxes, computed) {
     const amountRaw = pick(entry, ['amount', 'taxAmount', 'vatAmount']);
     if (amountRaw == null) throw new Error(`${field}.amount is required`);
     const amountCents = centsFromValue(amountRaw, `${field}.amount`);
-    return { category, rate, basisCents, amountCents, index };
+    return { category, rate, basisCents, amountCents, index, exemption: readExemption(entry, field) };
   });
   const seen = new Set();
   for (const item of provided) {
@@ -891,6 +975,7 @@ function validateProvidedTaxes(rawTaxes, computed) {
     const match = computed.find(
       (group) => group.category === item.category && Math.abs(group.rate - item.rate) < 1e-9
     );
+    if (match) mergeExemption(match, item.exemption);
     if (!match) {
       throw new Error(
         `taxes[${item.index}] (category ${item.category} at ${formatDecimal(item.rate, 4)}%) does not match any computed VAT group`
@@ -1021,6 +1106,7 @@ export function normalizeInvoiceData(input, options = {}) {
       groupMap.set(key, group);
     }
     group.basisCents += entry.cents;
+    mergeExemption(group, entry.exemption);
   }
   const computedTaxes = [...groupMap.values()]
     .map((group) => ({
@@ -1028,12 +1114,21 @@ export function normalizeInvoiceData(input, options = {}) {
       rate: group.rate,
       basisCents: group.basisCents,
       amountCents: Math.round((group.basisCents * group.rate) / 100 + 1e-9),
+      reason: group.reason,
+      code: group.code,
     }))
     .sort((a, b) =>
       a.category < b.category ? -1 : a.category > b.category ? 1 : a.rate - b.rate
     );
 
   if (raw.taxes != null) validateProvidedTaxes(raw.taxes, computedTaxes);
+
+  const deliveryDateRaw = metaPick(['deliveryDate', 'supplyDate']);
+  const deliveryDate = deliveryDateRaw == null ? null : normalizeDate(deliveryDateRaw, 'invoice.deliveryDate');
+  const deliveryCountry = optionalText(metaPick(['deliveryCountry']), 'invoice.deliveryCountry');
+  if (deliveryCountry && !/^[A-Za-z]{2}$/.test(deliveryCountry)) {
+    throw new Error(`invoice.deliveryCountry must be a 2-letter country code (got ${JSON.stringify(deliveryCountry)})`);
+  }
 
   const netCents = normalized.reduce((sum, entry) => sum + entry.cents, 0);
   const taxCents = computedTaxes.reduce((sum, group) => sum + group.amountCents, 0);
@@ -1046,6 +1141,18 @@ export function normalizeInvoiceData(input, options = {}) {
   const invoice = { number, issueDate, typeCode, currency };
   if (dueDate) invoice.dueDate = dueDate;
   if (buyerReference) invoice.buyerReference = buyerReference;
+  if (deliveryDate) invoice.deliveryDate = deliveryDate;
+  if (deliveryCountry) invoice.deliveryCountry = deliveryCountry.toUpperCase();
+
+  if (conformance === 'EN 16931') {
+    if (!seller.vatId && !seller.legalId) {
+      throw new Error(
+        'seller.vatId or seller.legalId is required for EN 16931 (a tax number alone does not identify the seller; ' +
+          'use legalId for a company registration number)'
+      );
+    }
+    applyCategoryRules(computedTaxes, { invoice, seller, buyer, delivery: invoice.deliveryCountry });
+  }
 
   return {
     conformance,
@@ -1059,6 +1166,8 @@ export function normalizeInvoiceData(input, options = {}) {
       rate: group.rate,
       basis: group.basisCents / 100,
       amount: group.amountCents / 100,
+      ...(group.reason ? { exemptionReason: group.reason } : {}),
+      ...(group.code ? { exemptionReasonCode: group.code } : {}),
     })),
     totals: {
       net: netCents / 100,
@@ -1180,7 +1289,7 @@ function emitInvoiceLine(lines, line, currency) {
   emit(lines, 4, '<ram:ApplicableTradeTax>');
   emit(lines, 5, '<ram:TypeCode>VAT</ram:TypeCode>');
   emit(lines, 5, `<ram:CategoryCode>${xmlEscape(line.vatCategory)}</ram:CategoryCode>`);
-  if (!EXEMPT_CATEGORIES.has(line.vatCategory)) {
+  if (line.vatCategory !== 'O') {
     emit(lines, 5, `<ram:RateApplicablePercent>${formatDecimal(line.vatRate, 4)}</ram:RateApplicablePercent>`);
   }
   emit(lines, 4, '</ram:ApplicableTradeTax>');
@@ -1237,7 +1346,26 @@ function renderInvoiceXml(data) {
     role: 'buyer',
   });
   emit(lines, 2, '</ram:ApplicableHeaderTradeAgreement>');
-  emit(lines, 2, '<ram:ApplicableHeaderTradeDelivery/>');
+  if (data.conformance === 'EN 16931' && (data.invoice.deliveryDate || data.invoice.deliveryCountry)) {
+    emit(lines, 2, '<ram:ApplicableHeaderTradeDelivery>');
+    if (data.invoice.deliveryCountry) {
+      emit(lines, 3, '<ram:ShipToTradeParty>');
+      emit(lines, 4, '<ram:PostalTradeAddress>');
+      emit(lines, 5, `<ram:CountryID>${xmlEscape(data.invoice.deliveryCountry)}</ram:CountryID>`);
+      emit(lines, 4, '</ram:PostalTradeAddress>');
+      emit(lines, 3, '</ram:ShipToTradeParty>');
+    }
+    if (data.invoice.deliveryDate) {
+      emit(lines, 3, '<ram:ActualDeliverySupplyChainEvent>');
+      emit(lines, 4, '<ram:OccurrenceDateTime>');
+      emit(lines, 5, `<udt:DateTimeString format="102">${dateToXml(data.invoice.deliveryDate)}</udt:DateTimeString>`);
+      emit(lines, 4, '</ram:OccurrenceDateTime>');
+      emit(lines, 3, '</ram:ActualDeliverySupplyChainEvent>');
+    }
+    emit(lines, 2, '</ram:ApplicableHeaderTradeDelivery>');
+  } else {
+    emit(lines, 2, '<ram:ApplicableHeaderTradeDelivery/>');
+  }
   emit(lines, 2, '<ram:ApplicableHeaderTradeSettlement>');
   emit(lines, 3, `<ram:InvoiceCurrencyCode>${currency}</ram:InvoiceCurrencyCode>`);
 
@@ -1250,13 +1378,19 @@ function renderInvoiceXml(data) {
         `<ram:CalculatedAmount>${formatCents(toCentsNumber(group.amount))}</ram:CalculatedAmount>`
       );
       emit(lines, 4, '<ram:TypeCode>VAT</ram:TypeCode>');
+      if (group.exemptionReason) {
+        emit(lines, 4, `<ram:ExemptionReason>${xmlEscape(group.exemptionReason)}</ram:ExemptionReason>`);
+      }
       emit(
         lines,
         4,
         `<ram:BasisAmount>${formatCents(toCentsNumber(group.basis))}</ram:BasisAmount>`
       );
       emit(lines, 4, `<ram:CategoryCode>${xmlEscape(group.category)}</ram:CategoryCode>`);
-      if (!EXEMPT_CATEGORIES.has(group.category)) {
+      if (group.exemptionReasonCode) {
+        emit(lines, 4, `<ram:ExemptionReasonCode>${xmlEscape(group.exemptionReasonCode)}</ram:ExemptionReasonCode>`);
+      }
+      if (group.category !== 'O') {
         emit(lines, 4, `<ram:RateApplicablePercent>${formatDecimal(group.rate, 4)}</ram:RateApplicablePercent>`);
       }
       emit(lines, 3, '</ram:ApplicableTradeTax>');
