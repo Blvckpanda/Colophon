@@ -1009,6 +1009,31 @@ function convertOptions() {
   return opts;
 }
 
+/** Why a run failed verification, one phrase per cause. */
+function describeFailure(result) {
+  const v = result.verification || {};
+  return [
+    v.blankPages?.length ? `blank page(s): ${v.blankPages.join(', ')}` : null,
+    v.clippedPages?.length ? `clipped page(s): ${v.clippedPages.join(', ')}` : null,
+    v.overflowPx > 0 ? `content ${v.overflowPx}px wider than the column` : null,
+    v.probeOk === false ? 'probe text not found on the last page' : null,
+    ...(v.assets && !v.assets.ok ? describeAssets(v.assets) : []),
+    v.content && v.content.ok === false
+      ? `missing text: ${(Math.floor(v.content.ratio * 1000) / 10).toFixed(1)}% found (${Math.round(v.content.threshold * 1000) / 10}% required)` +
+        (v.content.missingWords?.length ? ` — missing: ${v.content.missingWords.slice(0, 10).map((w) => JSON.stringify(w)).join(', ')}` : '')
+      : null,
+    v.pageBudget && v.pageBudget.ok === false
+      ? `page budget exceeded: ${v.pageBudget.pages} page(s), ${v.pageBudget.max} allowed` +
+        (result.fitPlan && result.fitPlan.chosen
+          ? ` (fit plan: strategy ${result.fitPlan.chosen.strategy}, scale ${result.fitPlan.chosen.scale})`
+          : '')
+      : null,
+    result.standardsValidation && result.standardsValidation.ok === false
+      ? `standards validation failed: ${result.standardsValidation.error || 'see receipt'}`
+      : null,
+  ].filter(Boolean);
+}
+
 /**
  * Write to stdout and wait for the flush. `process.exit()` discards a piped
  * write that has not drained yet, which would truncate a large --json report
@@ -1926,27 +1951,7 @@ if (resolved.inputs.length === 1) {
   // loop below only had `outputs` to look at and flow has none.
   let ok = result.verification ? result.verification.ok !== false : true;
   if (!ok && !args.has('--json')) {
-    const v = result.verification || {};
-    const why = [
-      v.blankPages?.length ? `blank page(s): ${v.blankPages.join(', ')}` : null,
-      v.clippedPages?.length ? `clipped page(s): ${v.clippedPages.join(', ')}` : null,
-      v.overflowPx > 0 ? `content ${v.overflowPx}px wider than the column` : null,
-      v.probeOk === false ? 'probe text not found on the last page' : null,
-      ...(v.assets && !v.assets.ok ? describeAssets(v.assets) : []),
-      v.content && v.content.ok === false
-        ? `missing text: ${(Math.floor(v.content.ratio * 1000) / 10).toFixed(1)}% found (${Math.round(v.content.threshold * 1000) / 10}% required)` +
-          (v.content.missingWords?.length ? ` — missing: ${v.content.missingWords.slice(0, 10).map((w) => JSON.stringify(w)).join(', ')}` : '')
-        : null,
-      v.pageBudget && v.pageBudget.ok === false
-        ? `page budget exceeded: ${v.pageBudget.pages} page(s), ${v.pageBudget.max} allowed` +
-          (result.fitPlan && result.fitPlan.chosen
-            ? ` (fit plan: strategy ${result.fitPlan.chosen.strategy}, scale ${result.fitPlan.chosen.scale})`
-            : '')
-        : null,
-      result.standardsValidation && result.standardsValidation.ok === false
-        ? `standards validation failed: ${result.standardsValidation.error || 'see receipt'}`
-        : null,
-    ].filter(Boolean);
+    const why = describeFailure(result);
     console.error(`colophon: ${result.master}: verification failed${why.length ? ' — ' + why.join('; ') : ''}`);
     for (const reason of (result.fitPlan && result.fitPlan.overflow) || []) {
       console.error(`colophon:   overflow: ${reason.sectionId || 'section'} — ${reason.detail}`);
@@ -2019,7 +2024,8 @@ if (args.has('--json')) {
   for (const b of batch.entries) {
     const display = b.input === resolved.stdinPath ? '-' : displayLabel(b.input);
     if (!b.ok) {
-      console.error(`[FAIL] ${display}: ${b.error || 'conversion failed'}`);
+      const why = b.result ? describeFailure(b.result).join('; ') : '';
+      console.error(`[FAIL] ${display}: ${b.error || 'conversion failed'}${why ? ` — ${why}` : ''}`);
       continue;
     }
     const pages = (b.result.verification?.outputs || []).map((o) => `${o.pages}/${o.expected} pages`).join(', ') +

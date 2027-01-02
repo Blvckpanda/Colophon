@@ -20,7 +20,7 @@ Legacy `TYMPAN_KEYS` is still read as a fallback; `COLOPHON_KEYS` wins.
 | **Queue** | Bounded FIFO, worker pool, `concurrency` jobs in flight, per-tenant ceiling; with `--state-dir` a journal re-queues incomplete work on restart (at-least-once) | External broker, cross-machine scheduling, fair-share |
 | **Results** | PDFs + submitted HTML in a temp dir, deleted with the job; with `--state-dir` they live under `payloads/` and survive | Object storage with lifecycle rules |
 | **Retention** | TTL (default 15 min) swept by a timer; `DELETE /v1/jobs/:id` releases early; the journal row is dropped with the bytes | Configurable per-plan retention, audited |
-| **Quota/billing** | Per-tenant job ceiling plus a meter (submitted/succeeded/failed, pages, bytes, convert ms), persisted with `--state-dir`, reported on `/v1/me` | Plans, invoices, rate limits, fair-share |
+| **Quota/billing** | Per-tenant ceiling on unfinished jobs (finished results are kept until the TTL, oldest dropped past eight times the ceiling) plus a meter (submitted/succeeded/failed, pages, bytes, convert ms), persisted with `--state-dir`, reported on `/v1/me` | Plans, invoices, rate limits, fair-share |
 | **Observability** | `/healthz`, startup line, job progress, and `GET /v1/jobs/:id/events` SSE stream (`status`, `progress`, terminal `done`/`failed`, `closed`) | Request logs, metrics, traces |
 | **Receipts/proofs** | Finished jobs expose deterministic receipt JSON and one-page proof sheets at `GET /v1/jobs/:id/receipt` and `GET /v1/jobs/:id/proof` (including failed-verification jobs); artifacts are tenant-isolated, redacted of server paths, kept with the job through TTL/DELETE and durable restarts, and the job report records their SHA-256/byte hashes | Signed receipts, external timestamping |
 | **Standards contracts** | Contract profiles, PDF 2.0 claims, and attachments may be requested as job options; clients cannot supply validator paths. The server owns `--validator` / `--facturx-validator` / `--pdfx-validator` (and their env fallbacks), runs the same fail-closed standards gate as the CLI/library, and records claim/verdict data in each job report (including failed gates). `maxPages` is accepted and jobs get the bounded shrink/reflow fit plan | Purchase orders / receipt artifacts, per-plan validator quotas |
@@ -87,7 +87,7 @@ the project does not already ship.
 | Route | Auth | What |
 |---|---|---|
 | `GET /healthz` | no | `{ ok, queued, active, jobs }` — for a load balancer |
-| `GET /v1/me` | yes | tenant, live job count, ceiling, concurrency, retention, meter |
+| `GET /v1/me` | yes | tenant, held and unfinished job counts, ceiling, concurrency, retention, meter |
 | `POST /v1/jobs` | yes | `{ html \| url, options? }` → `202 { id, status, ... }` |
 | `GET /v1/jobs/:id` | yes | status, report (pages, bytes, fill line, artifact hashes), `pdfUrl`, `receiptUrl`, `proofUrl` |
 | `GET /v1/jobs/:id/pdf` | yes | the PDF (`application/pdf`), or `409` while not done |
@@ -148,7 +148,7 @@ profile/claims/attachments, and client-supplied validator paths), `401`
 missing/invalid key, `404` unknown route, another tenant's job, or a deleted or
 expired job, `405` wrong method, `409` PDF/receipt/proof requested before the
 required artifact is ready (including `/pdf` for a failed job), `413` body over
-the limit (2 MB), `429` tenant over its job ceiling or open SSE-stream limit,
+the limit (2 MB), `429` tenant over its ceiling of unfinished jobs or its open SSE-stream limit,
 `503` the queue is full.
 
 A job that converts but fails its own verification is reported **failed**: the

@@ -607,7 +607,7 @@ COLOPHON_KEYS="key_live_abc:acme" colophon serve --port 8080
 | Route | Auth | Purpose |
 |---|---|---|
 | `GET /healthz` | no | `{ ok, queued, active, jobs }` |
-| `GET /v1/me` | yes | tenant, live job count, ceiling, concurrency, retention, meter |
+| `GET /v1/me` | yes | tenant, held and unfinished job counts, ceiling, concurrency, retention, meter |
 | `POST /v1/jobs` | yes | `{ html \| url, options? }` → `202 { id, status, ... }` |
 | `GET /v1/jobs/:id` | yes | status, report (including artifact hashes), `pdfUrl`, `receiptUrl`, `proofUrl` |
 | `GET /v1/jobs/:id/pdf` | yes | the PDF, or `409` while not done |
