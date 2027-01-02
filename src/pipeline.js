@@ -234,7 +234,7 @@ export async function loadAndExtract(browser, inputPath, selector, opts = {}) {
   // read is confined to the source document's own directory and is disabled
   // for untrusted inputs (URLs, replay, serve).
   const inlinedAssets = opts.localAssetRoot
-    ? await inlineLocalAssets(page, { baseDir: opts.localAssetRoot })
+    ? await inlineLocalAssets(page, { baseDir: opts.localAssetRoot, failedUrls })
     : { inlined: 0, urls: [], bytes: 0, skipped: [] };
   if (inlinedAssets.inlined) {
     // Layout heights can grow once the images actually paint (a sized img is
@@ -1002,6 +1002,9 @@ export function hashInput(inputPath, options) {
       printPayload.gutter = gutterHash;
     }
     h.update('print-einvoice\0' + JSON.stringify(printPayload));
+  }
+  if (options.showHidden) {
+    h.update('show-hidden\0' + '1');
   }
   return h.digest('hex').slice(0, 16);
 }

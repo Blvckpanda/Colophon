@@ -35,6 +35,14 @@ const MIME_BY_EXT = {
   ico: 'image/x-icon',
 };
 
+const CSS_ASSET_MIME_BY_EXT = {
+  ...MIME_BY_EXT,
+  woff: 'font/woff',
+  woff2: 'font/woff2',
+  ttf: 'font/ttf',
+  otf: 'font/otf',
+};
+
 /** DOM side: local image URLs that exist in the page but failed to load. */
 export function collectLocalBrokenImagesInPage() {
   const out = [];
@@ -42,6 +50,18 @@ export function collectLocalBrokenImagesInPage() {
     if (!img.complete || img.naturalWidth !== 0) continue;
     const src = img.currentSrc || img.src || '';
     if (/^file:/i.test(src)) out.push(src);
+  }
+  return out;
+}
+
+/** DOM side: local sibling stylesheet URLs that failed to load under the request gate. */
+export function collectLocalFailedStylesheetsInPage(failedUrls = []) {
+  const failed = new Set(failedUrls);
+  const out = [];
+  for (const link of Array.from(document.querySelectorAll('link[rel~="stylesheet"][href]'))) {
+    if (link.disabled || /^\s*print\s*$/i.test(link.media || '')) continue;
+    const href = link.href || '';
+    if ((!link.sheet || failed.has(href)) && /^file:/i.test(href)) out.push(href);
   }
   return out;
 }
@@ -59,6 +79,22 @@ export function inlineLocalImagesInPage(map) {
       img.src = map[cur];
       inlined++;
     }
+  }
+  return inlined;
+}
+
+/** DOM side: swap failed local stylesheet `<link>` tags for inline `<style>` tags in place. */
+export function inlineLocalStylesheetsInPage(map) {
+  let inlined = 0;
+  for (const link of Array.from(document.querySelectorAll('link[rel~="stylesheet"][href]'))) {
+    const href = link.href || '';
+    if (!Object.prototype.hasOwnProperty.call(map, href)) continue;
+    const style = document.createElement('style');
+    style.setAttribute('data-colophon-inlined-href', link.getAttribute('href') || href);
+    if (link.media) style.media = link.media;
+    style.textContent = map[href];
+    link.replaceWith(style);
+    inlined++;
   }
   return inlined;
 }
@@ -149,16 +185,159 @@ export function resolveLocalAssets(urls, io = {}) {
 }
 
 /**
+ * Node side: turn failing local `file:` stylesheet URLs into inline CSS text,
+ * strictly bounded to `io.baseDir`. Only `.css` regular files inside `baseReal`
+ * and under `maxBytes` are read; relative `url(...)` references to local image
+ * or font files inside `baseReal` are inlined as data URIs.
+ *
+ * @param {string[]} urls file:// URLs reported by collectLocalFailedStylesheetsInPage
+ * @param {{maxBytes?: number, read?: (p: string) => Buffer, stat?: (p: string) => fs.Stats,
+ *          realpath?: (p: string) => string, baseDir?: string}} [io]
+ * @returns {{map: Record<string,string>, inlined: string[], skipped: Array<{url: string, reason: string}>, bytes: number}}
+ */
+export function resolveLocalStylesheets(urls, io = {}) {
+  const read = io.read || ((p) => fs.readFileSync(p));
+  const statFn = io.stat || fs.statSync;
+  const realpathFn = io.realpath || fs.realpathSync;
+  const maxBytes = io.maxBytes ?? MAX_ASSET_BYTES;
+  const map = {};
+  const inlined = [];
+  const skipped = [];
+  let bytes = 0;
+  let baseReal = null;
+  if (io.baseDir) {
+    try {
+      baseReal = realpathFn(path.resolve(io.baseDir));
+    } catch {
+      baseReal = null;
+    }
+  }
+  const insideBase = (real) => {
+    const rel = path.relative(baseReal, real);
+    return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+  };
+  const inlineCssUrls = (cssText, cssDir) =>
+    cssText.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi, (full, quote, rawRef) => {
+      const ref = String(rawRef || '').trim();
+      if (!ref || /^(?:data:|blob:|about:|https?:|#|\/\/)/i.test(ref)) return full;
+      let targetPath;
+      try {
+        targetPath = /^file:/i.test(ref)
+          ? fileURLToPath(ref)
+          : path.resolve(cssDir, decodeURIComponent(ref.split(/[?#]/)[0]));
+      } catch {
+        return full;
+      }
+      const ext = path.extname(targetPath).replace('.', '').toLowerCase();
+      const mime = CSS_ASSET_MIME_BY_EXT[ext];
+      if (!mime) return full;
+      let st;
+      let realRef;
+      try {
+        st = statFn(targetPath);
+        if (!st || !st.isFile || !st.isFile() || st.size > maxBytes) return full;
+        realRef = realpathFn(targetPath);
+      } catch {
+        return full;
+      }
+      if (!insideBase(realRef)) return full;
+      const assetBuf = Buffer.from(read(realRef));
+      if (assetBuf.length > maxBytes) return full;
+      bytes += assetBuf.length;
+      return `url(${quote || '"'}data:${mime};base64,${assetBuf.toString('base64')}${quote || '"'})`;
+    });
+
+  for (const sourceUrl of urls) {
+    let p;
+    try {
+      p = fileURLToPath(sourceUrl);
+    } catch {
+      skipped.push({ url: sourceUrl, reason: 'not a file URL' });
+      continue;
+    }
+    if (!baseReal) {
+      skipped.push({ url: sourceUrl, reason: 'no source directory for local asset lookup' });
+      continue;
+    }
+    let stat = null;
+    try {
+      stat = statFn(p);
+    } catch {
+      /* missing handled below */
+    }
+    if (!stat) {
+      skipped.push({ url: sourceUrl, reason: 'file does not exist' });
+      continue;
+    }
+    if (!stat.isFile || !stat.isFile()) {
+      skipped.push({ url: sourceUrl, reason: 'not a regular file' });
+      continue;
+    }
+    if (stat.size > maxBytes) {
+      skipped.push({ url: sourceUrl, reason: `file is larger than ${maxBytes} bytes` });
+      continue;
+    }
+    const ext = path.extname(p).replace('.', '').toLowerCase();
+    if (ext !== 'css') {
+      skipped.push({ url: sourceUrl, reason: `.${ext} is not a .css stylesheet` });
+      continue;
+    }
+    let real;
+    try {
+      real = realpathFn(p);
+    } catch {
+      skipped.push({ url: sourceUrl, reason: 'file does not exist' });
+      continue;
+    }
+    if (!insideBase(real)) {
+      skipped.push({ url: sourceUrl, reason: 'outside the source document directory' });
+      continue;
+    }
+    const buf = Buffer.from(read(real));
+    if (buf.length > maxBytes) {
+      skipped.push({ url: sourceUrl, reason: `file is larger than ${maxBytes} bytes` });
+      continue;
+    }
+    bytes += buf.length;
+    map[sourceUrl] = inlineCssUrls(buf.toString('utf8'), path.dirname(real));
+    inlined.push(sourceUrl);
+  }
+  return { map, inlined, skipped, bytes };
+}
+
+/**
  * Orchestrate one inline round against an already-loaded page.
  * @param {import('playwright').Page} page the source page (fonts/images settled)
  * @param {{baseDir?: string}} [options] source document directory; required
  * @returns {Promise<{inlined: number, urls: string[], bytes: number, skipped: object[]}>}
  */
 export async function inlineLocalAssets(page, options = {}) {
-  const urls = await page.evaluate(collectLocalBrokenImagesInPage);
-  if (!urls.length) return { inlined: 0, urls: [], bytes: 0, skipped: [] };
-  const { map, inlined, skipped, bytes } = resolveLocalAssets(urls, { baseDir: options.baseDir });
-  if (!inlined.length) return { inlined: 0, urls, bytes: 0, skipped };
-  const count = await page.evaluate(inlineLocalImagesInPage, map);
-  return { inlined: count, urls, bytes, skipped };
+  let inlined = 0;
+  const urls = [];
+  let bytes = 0;
+  const skipped = [];
+
+  const cssUrls = await page.evaluate(collectLocalFailedStylesheetsInPage, options.failedUrls || []);
+  if (cssUrls.length) {
+    const css = resolveLocalStylesheets(cssUrls, { baseDir: options.baseDir });
+    urls.push(...cssUrls);
+    bytes += css.bytes;
+    skipped.push(...css.skipped);
+    if (css.inlined.length) {
+      inlined += await page.evaluate(inlineLocalStylesheetsInPage, css.map);
+    }
+  }
+
+  const imgUrls = await page.evaluate(collectLocalBrokenImagesInPage);
+  if (imgUrls.length) {
+    const img = resolveLocalAssets(imgUrls, { baseDir: options.baseDir });
+    urls.push(...imgUrls);
+    bytes += img.bytes;
+    skipped.push(...img.skipped);
+    if (img.inlined.length) {
+      inlined += await page.evaluate(inlineLocalImagesInPage, img.map);
+    }
+  }
+
+  return { inlined, urls, bytes, skipped };
 }

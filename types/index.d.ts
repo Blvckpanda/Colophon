@@ -54,9 +54,9 @@ export interface ConvertOptions {
   /** Wait for this CSS selector before printing (charts, JS-mounted sections). */
   waitFor?: string;
   /** Timeout (ms) for `waitFor`. Default 10000. */
+  waitTimeout?: number;
   /** Milliseconds before an unsettled page is abandoned. Default 120000; 0 disables. */
   pageTimeout?: number;
-  waitTimeout?: number;
   /** Override the detected content max-width (px) of the clean column. */
   contentMaxWidth?: number;
   /**
@@ -1964,11 +1964,12 @@ export declare function describeDetection(detection: SectionDetection): string;
 export declare function cleanBodyHtmlInPage(): string;
 export declare function collectVisibleRunsInPage(opts?: { excludeNav?: boolean; excludeFixed?: boolean; rootCount?: number | null }): string[];
 export declare function compactText(s: string): string;
-export declare function describeAssets(assets: { missing: { type: string; url: string; local: boolean }[]; fonts: string[] } | null): string[];
+export declare function describeAssets(assets: { missing: { type: string; url: string; local: boolean }[]; fonts: string[]; undescribed?: number } | null): string[];
 export declare function applyResourceCheck<T extends { ok: boolean } | null>(
   verification: T,
-  resources: { missing: { type: string; url: string; local: boolean }[]; fonts: string[] } | null,
-  allowMissing?: boolean
+  resources: { missing: { type: string; url: string; local: boolean }[]; fonts: string[]; undescribed?: number; printHidden?: string[] } | null,
+  allowMissing?: boolean,
+  needsDescriptions?: boolean
 ): T;
 
 export declare const CONTRAST_NORMAL: number;

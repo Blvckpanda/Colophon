@@ -134,3 +134,9 @@ test('hashInput: same input content, different files, same digest', () => {
   // determinism claim meaningful across machines. URLs are named instead.
   assert.equal(hashInput(a, { flow: true }), hashInput(b, { flow: true }));
 });
+
+test('hashInput: showHidden reaches the digest without changing default digests', () => {
+  const file = tmp();
+  assert.notEqual(hashInput(file, {}), hashInput(file, { showHidden: true }));
+  assert.equal(hashInput(file, {}), hashInput(file, { showHidden: false }));
+});

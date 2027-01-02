@@ -947,6 +947,7 @@ export async function runAcid(options = {}) {
         if (!fs.existsSync(inputPath)) fs.writeFileSync(inputPath, html);
         const convertOpts = {
           offline: true,
+          layout: job.engine === 'flow' ? 'flow' : 'deck',
           ...c.options,
           out: outPath,
           browser,
